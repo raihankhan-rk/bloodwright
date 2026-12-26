@@ -1,6 +1,7 @@
 import asyncio
 import base64
 import os
+import signal
 import socket
 import sys
 import tempfile
@@ -96,6 +97,42 @@ class LauncherTests(unittest.TestCase):
         ):
             with self.subTest(line=line):
                 self.assertIsNone(_stderr_endpoint(line))
+
+    @unittest.skipUnless(os.name == "posix", "Requires POSIX process groups")
+    def test_close_stops_browser_child_after_non_exec_wrapper_exits(self):
+        with tempfile.TemporaryDirectory() as directory:
+            wrapper = Path(directory) / "browser-wrapper"
+            child = Path(directory) / "browser-child.py"
+            stopped = Path(directory) / "child-stopped"
+            wrapper.write_text('#!/bin/sh\n"$BROWSER_PYTHON" "$BROWSER_CHILD" &\nwait "$!"\n')
+            wrapper.chmod(0o700)
+            child.write_text(
+                "import os, pathlib, signal, sys\n"
+                "def stop(*_):\n"
+                "    pathlib.Path(os.environ['BROWSER_STOPPED']).touch()\n"
+                "    sys.exit(0)\n"
+                "signal.signal(signal.SIGTERM, stop)\n"
+                "print('DevTools listening on ws://127.0.0.1:9222/devtools/browser/test',"
+                " file=sys.stderr, flush=True)\n"
+                "while True:\n"
+                "    signal.pause()\n"
+            )
+            local = launch_browser(executable_path=wrapper, timeout=3000, env={
+                "BROWSER_PYTHON": sys.executable, "BROWSER_CHILD": str(child), "BROWSER_STOPPED": str(stopped),
+            })
+            try:
+                self.assertEqual(local.endpoint, "ws://127.0.0.1:9222/devtools/browser/test")
+                local.process.terminate()
+                local.process.wait(timeout=3)
+                self.assertFalse(stopped.exists())
+                local.close()
+                self.assertTrue(stopped.exists(), "the orphaned browser child received SIGTERM")
+            finally:
+                try:
+                    os.killpg(local.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                local.close()
 
     def test_rejects_invalid_cdp_urls(self):
         for url in ("", "file:///tmp/browser", "ws://user@localhost", "ws://localhost#fragment"):

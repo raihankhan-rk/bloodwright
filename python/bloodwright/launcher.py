@@ -88,10 +88,13 @@ def timeout_seconds(timeout: float | None) -> float | None:
 
 
 class BrowserProcess:
-    def __init__(self, process: subprocess.Popen, profile: tempfile.TemporaryDirectory) -> None:
+    def __init__(
+        self, process: subprocess.Popen, profile: tempfile.TemporaryDirectory, *, process_group: int | None = None
+    ) -> None:
         self.process = process
         self.profile = profile
         self.endpoint: str
+        self._process_group = process_group
         self._lock = Lock()
         self._closed = False
 
@@ -99,23 +102,35 @@ class BrowserProcess:
     def pid(self) -> int:
         return self.process.pid
 
+    def _stop_process_group(self, group: int) -> None:
+        try:
+            os.killpg(group, signal.SIGTERM)
+            deadline = time.monotonic() + 4
+            while True:
+                self.process.poll()
+                os.killpg(group, 0)
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    os.killpg(group, signal.SIGKILL)
+                    break
+                time.sleep(min(remaining, 0.05))
+        except ProcessLookupError:
+            pass
+        self.process.wait(timeout=4)
+
     def close(self) -> None:
         with self._lock:
             if self._closed:
                 return
             try:
-                if self.process.poll() is None:
+                if self._process_group is not None:
+                    self._stop_process_group(self._process_group)
+                elif self.process.poll() is None:
                     self.process.terminate()
                     try:
                         self.process.wait(timeout=4)
                     except subprocess.TimeoutExpired:
-                        if os.name == "posix":
-                            try:
-                                os.killpg(self.pid, signal.SIGKILL)
-                            except ProcessLookupError:
-                                pass
-                        else:
-                            self.process.kill()
+                        self.process.kill()
                         self.process.wait(timeout=4)
             finally:
                 self.profile.cleanup()
@@ -189,16 +204,17 @@ def launch_browser(
     wait = timeout_seconds(timeout)
     executable, kind = discover_browser(engine=engine, executable_path=executable_path, env=env)
     profile = tempfile.TemporaryDirectory(prefix="bloodwright-")
+    start_new_session = os.name == "posix"
     try:
         flags = launch_args(kind, profile.name, headless=headless, args=args, low_memory=low_memory)
         process = subprocess.Popen(
             [executable, *flags], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-            stderr=subprocess.PIPE, env={**os.environ, **(env or {})}, start_new_session=os.name == "posix",
+            stderr=subprocess.PIPE, env={**os.environ, **(env or {})}, start_new_session=start_new_session,
         )
     except BaseException:
         profile.cleanup()
         raise
-    local = BrowserProcess(process, profile)
+    local = BrowserProcess(process, profile, process_group=process.pid if start_new_session else None)
     deadline = time.monotonic() + wait if wait is not None else math.inf
     try:
         stderr = _DevToolsStderr()

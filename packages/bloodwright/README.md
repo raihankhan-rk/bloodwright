@@ -1,4 +1,4 @@
-# @bloodwright/core
+# bloodwright-core
 
 Browser-agnostic, low-resource Playwright drop-in for Chrome, Chromium, Edge, Brave, [Blood Browser](https://github.com/context-dot-dev/blood-browser), or any CDP-compatible browser.
 
@@ -9,13 +9,13 @@ Browser-agnostic, low-resource Playwright drop-in for Chrome, Chromium, Edge, Br
 Requires Node.js 22.4+ and an installed CDP-compatible browser.
 
 ```sh
-npm install @bloodwright/core
+npm install bloodwright-core
 ```
 
 ## Use
 
 ```ts
-import { chromium } from '@bloodwright/core';
+import { chromium } from 'bloodwright-core';
 
 const browser = await chromium.launch({ engine: 'chromium' });
 const page = await browser.newPage();
@@ -28,7 +28,7 @@ Omit `engine` to auto-detect a browser (Blood Browser first, then Chrome, Chromi
 For raw CDP without Playwright:
 
 ```ts
-import { connectDirect } from '@bloodwright/core/direct';
+import { connectDirect } from 'bloodwright-core/direct';
 
 const cdp = await connectDirect(cdpUrl);
 try {

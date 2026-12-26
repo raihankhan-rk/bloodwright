@@ -19,7 +19,7 @@ concurrency:
 
 jobs:
   publish:
-    name: Publish @bloodwright/core
+    name: Publish bloodwright-core
     runs-on: ubuntu-latest
     permissions:
       contents: read

@@ -7,7 +7,7 @@ Choose a path based on whether you want to use a locally installed browser, atta
 Install the JavaScript / TypeScript package from npm (Node.js 22.4+):
 
 ```sh
-npm install @bloodwright/core
+npm install bloodwright-core
 ```
 
 The Python package is not published yet. For Python 3.10+, install `python -m pip install './python[playwright]'` from a checkout. Omit the `[playwright]` extra if you only need the Python direct CDP client.
@@ -42,7 +42,7 @@ Keep Playwright's Chromium launcher and point it at an installed Chromium-family
 
 | Binding | Import change |
 | --- | --- |
-| JS/TS | `import { chromium } from '@bloodwright/core';` |
+| JS/TS | `import { chromium } from 'bloodwright-core';` |
 | Python (sync) | `from bloodwright.sync_api import sync_playwright` |
 | Python (async) | `from bloodwright.async_api import async_playwright` |
 | Java and .NET | Use the stock bindings and connect over CDP or override the executable. |
@@ -69,7 +69,7 @@ The Playwright-protocol endpoint is **not** a CDP URL. Match the Playwright clie
 Use these clients when you need protocol commands rather than Playwright APIs such as locators. Both support a local launch or an attach; a direct attach accepts a WebSocket or HTTP discovery URL. The direct clients do not accept custom request headers.
 
 ```ts
-import { connectDirect } from '@bloodwright/core/direct';
+import { connectDirect } from 'bloodwright-core/direct';
 const cdp = await connectDirect(cdpUrl);
 try {
   console.log(await cdp.send('Browser.getVersion'));

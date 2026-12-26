@@ -9,8 +9,8 @@ import time
 from collections.abc import Mapping, Sequence
 from http.client import HTTPConnection, HTTPException
 from pathlib import Path
-from threading import Event, Lock
-from typing import Literal
+from threading import Event, Lock, Thread
+from typing import BinaryIO, Literal
 from urllib.parse import urlsplit
 
 
@@ -122,6 +122,39 @@ class BrowserProcess:
                 self._closed = True
 
 
+def _loopback_endpoint(endpoint: str, port: int | None = None) -> str | None:
+    try:
+        url = urlsplit(endpoint)
+        if (url.scheme == "ws" and url.hostname in ("localhost", "127.0.0.1")
+                and url.port and (port is None or url.port == port)
+                and url.path.startswith("/devtools/browser/") and "@" not in url.netloc and not url.fragment):
+            return url._replace(netloc=f"127.0.0.1:{url.port}").geturl()
+    except (TypeError, ValueError):
+        pass
+    return None
+
+
+def _stderr_endpoint(line: bytes) -> str | None:
+    prefix = b"DevTools listening on "
+    if not line.startswith(prefix):
+        return None
+    try:
+        return _loopback_endpoint(line[len(prefix):].strip().decode("ascii"))
+    except UnicodeDecodeError:
+        return None
+
+
+class _DevToolsStderr:
+    def __init__(self) -> None:
+        self.endpoint: str | None = None
+
+    def read(self, stream: BinaryIO) -> None:
+        with stream:
+            for line in iter(lambda: stream.readline(8192), b""):
+                if self.endpoint is None:
+                    self.endpoint = _stderr_endpoint(line)
+
+
 def _local_endpoint(profile: str, timeout: float) -> str | None:
     connection = None
     try:
@@ -133,12 +166,7 @@ def _local_endpoint(profile: str, timeout: float) -> str | None:
         response = connection.getresponse()
         if response.status != 200:
             return None
-        endpoint = json.loads(response.read(65_536))["webSocketDebuggerUrl"]
-        url = urlsplit(endpoint)
-        if (url.scheme == "ws" and url.hostname in ("localhost", "127.0.0.1") and url.port == port
-                and url.path.startswith("/devtools/browser/") and not url.username
-                and not url.password and not url.fragment):
-            return url._replace(netloc=f"127.0.0.1:{port}").geturl()
+        return _loopback_endpoint(json.loads(response.read(65_536))["webSocketDebuggerUrl"], port)
     except (OSError, ValueError, TypeError, KeyError, IndexError, HTTPException):
         return None
     finally:
@@ -165,7 +193,7 @@ def launch_browser(
         flags = launch_args(kind, profile.name, headless=headless, args=args, low_memory=low_memory)
         process = subprocess.Popen(
             [executable, *flags], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL, env={**os.environ, **(env or {})}, start_new_session=os.name == "posix",
+            stderr=subprocess.PIPE, env={**os.environ, **(env or {})}, start_new_session=os.name == "posix",
         )
     except BaseException:
         profile.cleanup()
@@ -173,12 +201,14 @@ def launch_browser(
     local = BrowserProcess(process, profile)
     deadline = time.monotonic() + wait if wait is not None else math.inf
     try:
+        stderr = _DevToolsStderr()
+        Thread(target=stderr.read, args=(process.stderr,), daemon=True).start()
         while (remaining := deadline - time.monotonic()) > 0:
             if _cancel is not None and _cancel.is_set():
                 raise RuntimeError("Browser launch cancelled")
             if process.poll() is not None:
                 raise RuntimeError(f"Browser exited ({process.returncode}) before its DevTools endpoint was ready")
-            if endpoint := _local_endpoint(profile.name, min(remaining, 0.2)):
+            if endpoint := _local_endpoint(profile.name, min(remaining, 0.2)) or stderr.endpoint:
                 local.endpoint = endpoint
                 return local
             time.sleep(min(remaining, 0.05))

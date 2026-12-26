@@ -13,7 +13,7 @@ from unittest.mock import patch
 from bloodwright import CDPError, connect_direct, launch_direct
 from bloodwright.async_api import async_playwright
 from bloodwright.cdp import _WebSocket
-from bloodwright.launcher import discover_browser, launch_args, launch_browser
+from bloodwright.launcher import _stderr_endpoint, discover_browser, launch_args, launch_browser
 from bloodwright.sync_api import sync_playwright
 
 
@@ -80,6 +80,22 @@ class LauncherTests(unittest.TestCase):
     def test_startup_failure(self):
         with self.assertRaisesRegex(RuntimeError, "exited .* before"):
             launch_direct(executable_path=sys.executable, timeout=3000)
+
+    def test_stderr_endpoint_accepts_only_loopback_browser_websockets(self):
+        self.assertEqual(
+            _stderr_endpoint(b"DevTools listening on ws://localhost:9222/devtools/browser/example\r\n"),
+            "ws://127.0.0.1:9222/devtools/browser/example",
+        )
+        for line in (
+            b"unrelated browser log",
+            b"DevTools listening on ws://0.0.0.0:9222/devtools/browser/example",
+            b"DevTools listening on ws://127.0.0.1:0/devtools/browser/example",
+            b"DevTools listening on ws://127.0.0.1:9222/devtools/page/example",
+            b"DevTools listening on ws://user@127.0.0.1:9222/devtools/browser/example",
+            b"DevTools listening on \xff",
+        ):
+            with self.subTest(line=line):
+                self.assertIsNone(_stderr_endpoint(line))
 
     def test_rejects_invalid_cdp_urls(self):
         for url in ("", "file:///tmp/browser", "ws://user@localhost", "ws://localhost#fragment"):

@@ -75,7 +75,7 @@ with connect_direct(cdp_url) as cdp:
     print(cdp.send("Browser.getVersion"))
 ```
 
-For local launch, use `launchDirect` / `launch_direct` with the same browser selection options. The JavaScript client emits `event` for CDP events; the synchronous Python client queues events received while waiting for a command.
+For local launch, use `launchDirect` / `launch_direct` with the same browser selection options. The JavaScript client emits `event` for CDP events. The synchronous Python client queues events received while waiting for a command. Both Python entry points accept `max_events` (default 256); when the queue fills, it keeps the newest events and increments `client.dropped_events`. Set `max_events=0` to count events without retaining them.
 
 ## Compatibility limits
 

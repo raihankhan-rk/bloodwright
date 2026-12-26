@@ -16,6 +16,7 @@ from .launcher import BrowserProcess, Engine, launch_browser, timeout_seconds
 
 _MAX_MESSAGE = 32 * 1024 * 1024
 _MAX_HEADERS = 16_384
+_DEFAULT_MAX_EVENTS = 256
 _RFC_GUID = b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 
 
@@ -208,16 +209,31 @@ class CDPError(RuntimeError):
         super().__init__(error.get("message", "CDP command failed"))
 
 
+def _event_capacity(max_events: int) -> int:
+    if not isinstance(max_events, int) or max_events < 0:
+        raise ValueError("max_events must be a non-negative integer")
+    return max_events
+
+
 class CDPClient:
     """A synchronous CDP client. Commands are sequential; events received during a command are queued."""
 
-    def __init__(self, websocket: _WebSocket, wait: float | None, local: BrowserProcess | None = None) -> None:
+    def __init__(
+        self, websocket: _WebSocket, wait: float | None, local: BrowserProcess | None = None,
+        *, max_events: int = _DEFAULT_MAX_EVENTS,
+    ) -> None:
         self._websocket = websocket
         self._wait = wait
         self._local = local
         self._closed = False
         self._id = 0
-        self.events: deque[dict] = deque(maxlen=256)
+        self.events: deque[dict] = deque(maxlen=_event_capacity(max_events))
+        self._dropped_events = 0
+
+    @property
+    def dropped_events(self) -> int:
+        """The lifetime number of received events lost to queue overflow."""
+        return self._dropped_events
 
     @property
     def pid(self) -> int | None:
@@ -246,6 +262,8 @@ class CDPClient:
                         raise CDPError(method, message["error"])
                     return message.get("result", {})
                 if isinstance(message.get("method"), str):
+                    if len(self.events) == self.events.maxlen:
+                        self._dropped_events += 1
                     self.events.append(message)
         except OSError:
             self.close()
@@ -267,9 +285,12 @@ class CDPClient:
         self.close()
 
 
-def connect_direct(endpoint: str, *, timeout: float | None = None) -> CDPClient:
+def connect_direct(
+    endpoint: str, *, timeout: float | None = None, max_events: int = _DEFAULT_MAX_EVENTS
+) -> CDPClient:
     wait = timeout_seconds(timeout)
-    return CDPClient(_WebSocket.connect(_websocket_url(endpoint, wait), wait), wait)
+    capacity = _event_capacity(max_events)
+    return CDPClient(_WebSocket.connect(_websocket_url(endpoint, wait), wait), wait, max_events=capacity)
 
 
 def launch_direct(
@@ -282,14 +303,16 @@ def launch_direct(
     low_memory: bool = True,
     env: Mapping[str, str] | None = None,
     timeout: float | None = None,
+    max_events: int = _DEFAULT_MAX_EVENTS,
 ) -> CDPClient:
     if cdp_url is not None:
-        return connect_direct(cdp_url, timeout=timeout)
+        return connect_direct(cdp_url, timeout=timeout, max_events=max_events)
     wait = timeout_seconds(timeout)
+    capacity = _event_capacity(max_events)
     local = launch_browser(engine=engine, executable_path=executable_path, headless=headless,
                            args=args, low_memory=low_memory, env=env, timeout=timeout)
     try:
-        return CDPClient(_WebSocket.connect(_url(local.endpoint), wait), wait, local)
+        return CDPClient(_WebSocket.connect(_url(local.endpoint), wait), wait, local, max_events=capacity)
     except BaseException:
         local.close()
         raise

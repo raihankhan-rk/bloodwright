@@ -9,9 +9,9 @@ import time
 import unittest
 from pathlib import Path
 from urllib.parse import urlsplit
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
-from bloodwright import CDPError, connect_direct, launch_direct
+from bloodwright import CDPClient, CDPError, connect_direct, launch_direct
 from bloodwright.async_api import async_playwright
 from bloodwright.cdp import _WebSocket
 from bloodwright.launcher import _stderr_endpoint, discover_browser, launch_args, launch_browser
@@ -160,6 +160,40 @@ class WebSocketTests(unittest.TestCase):
         self.assertEqual(self.websocket.read_text(time.monotonic() + 1), b"")
         with self.assertRaisesRegex(ConnectionError, "Invalid CDP WebSocket frame"):
             self.websocket.read_text(time.monotonic() + 1)
+
+
+class EventQueueTests(unittest.TestCase):
+    def test_counts_evictions_and_retains_latest_events(self):
+        websocket = Mock(spec=_WebSocket)
+        websocket.read_text.side_effect = [
+            b'{"method":"Page.first"}',
+            b'{"method":"Page.second"}',
+            b'{"method":"Page.third"}',
+            b'{"id":1,"result":{}}',
+            b'{"method":"Page.fourth"}',
+            b'{"id":2,"result":{}}',
+        ]
+        with CDPClient(websocket, 1, max_events=2) as client:
+            self.assertEqual(client.dropped_events, 0)
+            client.send("Page.enable")
+            self.assertEqual([event["method"] for event in client.events], ["Page.second", "Page.third"])
+            self.assertEqual(client.dropped_events, 1)
+            client.events.popleft()
+            client.send("Page.disable")
+            self.assertEqual([event["method"] for event in client.events], ["Page.third", "Page.fourth"])
+            self.assertEqual(client.dropped_events, 1)
+
+    def test_zero_capacity_counts_every_event(self):
+        websocket = Mock(spec=_WebSocket)
+        websocket.read_text.side_effect = [b'{"method":"Page.first"}', b'{"id":1,"result":{}}']
+        with CDPClient(websocket, 1, max_events=0) as client:
+            client.send("Page.enable")
+            self.assertFalse(client.events)
+            self.assertEqual(client.dropped_events, 1)
+
+    def test_rejects_negative_capacity_before_connecting(self):
+        with self.assertRaisesRegex(ValueError, "max_events"):
+            connect_direct("ws://127.0.0.1:9222", max_events=-1)
 
 
 @unittest.skipUnless(CHROME, "Set BLOODWRIGHT_TEST_CHROME for live Chrome tests")

@@ -68,11 +68,16 @@ export function launchArgs(engine, profile, { headless = true, args = [], lowMem
       throw new Error('Browser arguments must not override managed CDP, profile, or headless flags');
     }
   }
+  const opensPage = args.some((arg) => {
+    const value = arg.trim();
+    return /^--?app=/.test(value) || (value !== '' && !value.startsWith('-') && !(windows && value.startsWith('/')));
+  });
   return [
     '--remote-debugging-address=127.0.0.1', '--remote-debugging-port=0', '--user-data-dir=' + profile,
     ...(engine !== 'chromium' ? [] : [
       ...(headless ? ['--headless=new'] : []),
-      '--no-first-run', '--no-default-browser-check', '--no-startup-window',
+      '--no-first-run', '--no-default-browser-check',
+      ...(opensPage ? [] : ['--no-startup-window']),
       '--disable-dev-shm-usage', '--enable-features=CDPScreenshotNewSurface',
       ...(lowMemory ? chromiumLowMemoryFlags : []),
     ]),

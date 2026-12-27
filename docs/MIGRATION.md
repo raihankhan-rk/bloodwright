@@ -51,7 +51,7 @@ In `chromium.launch`, set `engine` to `'auto'` (default), `'blood'`, or `'chromi
 
 By default, local Chromium-family launches disable background networking, component updates, sync, Chrome's built-in component extensions, and Chromium's field-trial test config. Set `lowMemory: false` / `low_memory=False` to opt out. Extensions you load through `args` are unaffected.
 
-A managed Chromium-family browser starts without a window or page, as with stock Playwright, so raw CDP clients create their own with `Target.createTarget`. It also exits if the process that launched it dies (in Python, this requires `bash` on Linux or macOS). See [compatibility limits](#compatibility-limits) before migrating startup options beyond those shown here.
+A managed Chromium-family browser starts without a window or page, as with stock Playwright, unless `args` includes a URL or `--app=`, so raw CDP clients create their own with `Target.createTarget`. It also exits if the process that launched it dies (in Python, this requires `bash` on Linux or macOS). See [compatibility limits](#compatibility-limits) before migrating startup options beyond those shown here.
 
 ## 4. Use the Playwright protocol — planned (Phase 4)
 

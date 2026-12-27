@@ -62,6 +62,9 @@ test('builds isolated launch flags with opt-out memory flags and rejects conflic
   assert.ok(!launchArgs('blood', '/tmp/profile').includes('--disable-background-networking'));
   assert.ok(chrome.includes('--no-startup-window'));
   assert.ok(!chrome.includes('about:blank'));
+  for (const arg of ['https://example.com', 'about:blank', '--app=https://example.com']) {
+    assert.ok(!launchArgs('chromium', '/tmp/profile', { args: [arg] }).includes('--no-startup-window'), arg);
+  }
   assert.equal(launchArgs('blood', '/tmp/profile').at(-1), 'about:blank');
   assert.throws(() => launchArgs('blood', '/tmp/profile', { headless: false }), /only supports headless/);
   assert.throws(() => launchArgs('chromium', '/tmp/profile', { args: ['--remote-debugging-port=9222'] }), /override/);

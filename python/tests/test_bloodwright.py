@@ -79,6 +79,9 @@ class LauncherTests(unittest.TestCase):
         self.assertNotIn("--disable-background-networking", launch_args("blood", "/tmp/profile"))
         self.assertIn("--no-startup-window", chrome)
         self.assertNotIn("about:blank", chrome)
+        for arg in ("https://example.com", "about:blank", "--app=https://example.com"):
+            with self.subTest(arg=arg):
+                self.assertNotIn("--no-startup-window", launch_args("chromium", "/tmp/profile", args=[arg]))
         self.assertEqual(launch_args("blood", "/tmp/profile")[-1], "about:blank")
         with self.assertRaisesRegex(ValueError, "only supports headless"):
             launch_args("blood", "/tmp/profile", headless=False)

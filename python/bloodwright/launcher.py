@@ -78,6 +78,12 @@ def discover_browser(
     raise FileNotFoundError("No supported browser found; install one or set BLOODWRIGHT_BROWSER_PATH")
 
 
+def _opens_page(arg: str) -> bool:
+    if arg.startswith(("--app=", "-app=")):
+        return True
+    return bool(arg) and not arg.startswith("-") and not (os.name == "nt" and arg.startswith("/"))
+
+
 def launch_args(
     engine: BrowserEngine,
     profile: str,
@@ -98,9 +104,11 @@ def launch_args(
         if headless:
             flags.append("--headless=new")
         flags.extend((
-            "--no-first-run", "--no-default-browser-check", "--no-startup-window",
+            "--no-first-run", "--no-default-browser-check",
             "--disable-dev-shm-usage", "--enable-features=CDPScreenshotNewSurface",
         ))
+        if not any(_opens_page(arg.strip()) for arg in args):
+            flags.append("--no-startup-window")
         if low_memory:
             flags.extend(_LOW_MEMORY)
         return [*flags, *args]

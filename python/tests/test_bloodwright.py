@@ -16,7 +16,7 @@ from unittest.mock import Mock, patch
 from bloodwright import CDPClient, CDPError, connect_direct, launch_direct
 from bloodwright.async_api import async_playwright
 from bloodwright.cdp import _WebSocket, _websocket_url
-from bloodwright.launcher import _close_pipe, _spawn, _stderr_endpoint, discover_browser, launch_args, launch_browser
+from bloodwright.launcher import _spawn, _stderr_endpoint, discover_browser, launch_args, launch_browser
 from bloodwright.sync_api import sync_playwright
 
 
@@ -172,20 +172,31 @@ class LauncherTests(unittest.TestCase):
 class DevToolsPipeTests(unittest.TestCase):
     def test_forked_children_do_not_hold_the_devtools_pipe(self):
         process, pipe = _spawn([shutil.which("true")], True)
-        self.addCleanup(_close_pipe, pipe)
+        self.addCleanup(pipe.close)
         process.wait()
+        fds = pipe.fds
         child = os.fork()
         if child == 0:
-            held = 0
-            for fd in pipe:
-                try:
+            code = 1
+            try:
+                held = 0
+                for fd in fds:
+                    try:
+                        os.fstat(fd)
+                        held += 1
+                    except OSError:
+                        pass
+                # A stale handle must not close a new pipe that reuses its numbers.
+                new_process, new_pipe = _spawn([shutil.which("true")], True)
+                new_process.wait()
+                pipe.close()
+                for fd in new_pipe.fds:
                     os.fstat(fd)
-                    held += 1
-                except OSError:
-                    pass
-            os._exit(held)
+                code = held if set(new_pipe.fds) & set(fds) else 3
+            finally:
+                os._exit(code)
         self.assertEqual(os.waitstatus_to_exitcode(os.waitpid(child, 0)[1]), 0)
-        for fd in pipe:
+        for fd in fds:
             os.fstat(fd)
 
 

@@ -123,21 +123,30 @@ def timeout_seconds(timeout: float | None) -> float | None:
     return timeout / 1000 if timeout else None
 
 
-# Chromium only sees its parent die once no process holds these, so forked children must drop them.
-_PIPE_FDS: set[int] = set()
 _PIPE_LOCK = RLock()
+_PIPES: set["_Pipe"] = set()
 
 
-def _close_pipe(fds: tuple[int, ...]) -> None:
-    with _PIPE_LOCK:
-        for fd in fds:
-            if fd in _PIPE_FDS:
-                _PIPE_FDS.remove(fd)
+class _Pipe:
+    """The parent's ends of a DevTools pipe."""
+
+    def __init__(self, *fds: int) -> None:
+        self.fds = fds
+        if fds:
+            _PIPES.add(self)
+
+    def close(self) -> None:
+        with _PIPE_LOCK:
+            for fd in self.fds:
                 os.close(fd)
+            self.fds = ()
+            _PIPES.discard(self)
 
 
+# Chromium only sees its parent die once no process holds these, so forked children must drop them.
 def _close_pipes_in_child() -> None:
-    _close_pipe(tuple(_PIPE_FDS))
+    for pipe in tuple(_PIPES):
+        pipe.close()
     _PIPE_LOCK.release()
 
 
@@ -147,17 +156,17 @@ if hasattr(os, "register_at_fork"):
     )
 
 
-def _spawn(command: list[str], pipe: bool, **options) -> tuple[subprocess.Popen, tuple[int, ...]]:
+def _spawn(command: list[str], pipe: bool, **options) -> tuple[subprocess.Popen, _Pipe]:
     """Start the browser, returning the parent's ends of its DevTools pipe."""
     bash = shutil.which("bash") if pipe and os.name == "posix" else None
     if bash is None:
-        return subprocess.Popen(command, **options), ()
+        return subprocess.Popen(command, **options), _Pipe()
     import fcntl
 
     with _PIPE_LOCK:
         child_read, parent_write = os.pipe()
         parent_read, child_write = os.pipe()
-        _PIPE_FDS.update((parent_read, parent_write))
+        ends = _Pipe(parent_read, parent_write)
     child_fds: list[int] = []
     try:
         # Numbers above 9 cannot collide with the 3 and 4 that Chromium expects.
@@ -170,24 +179,24 @@ def _spawn(command: list[str], pipe: bool, **options) -> tuple[subprocess.Popen,
             pass_fds=child_fds, **options,
         )
     except BaseException:
-        _close_pipe((parent_read, parent_write))
+        ends.close()
         raise
     finally:
         for fd in (child_read, child_write, *child_fds):
             os.close(fd)
-    return process, (parent_read, parent_write)
+    return process, ends
 
 
 class BrowserProcess:
     def __init__(
         self, process: subprocess.Popen, profile: tempfile.TemporaryDirectory, *, process_group: int | None = None,
-        pipe: tuple[int, ...] = (),
+        pipe: _Pipe | None = None,
     ) -> None:
         self.process = process
         self.profile = profile
         self.endpoint: str
         self._process_group = process_group
-        self._pipe = pipe
+        self._pipe = pipe or _Pipe()
         self._lock = Lock()
         self._closed = False
 
@@ -226,7 +235,7 @@ class BrowserProcess:
                         self.process.kill()
                         self.process.wait(timeout=4)
             finally:
-                _close_pipe(self._pipe)
+                self._pipe.close()
                 self.profile.cleanup()
                 self._closed = True
 

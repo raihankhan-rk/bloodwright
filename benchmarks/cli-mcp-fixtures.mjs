@@ -1,5 +1,11 @@
+/** @typedef {['click', string] | ['fill', string, string] | ['snapshot', string, string?]} Step */
+/** @typedef {{ name: string, heading: string, steps: Step[], expected: Record<string, string | string[]>, markup: string, script: string }} Fixture */
+
+/** @param {string} target @returns {['click', string]} */
 const click = target => ['click', target];
+/** @param {string} target @param {string} value @returns {['fill', string, string]} */
 const fill = (target, value) => ['fill', target, value];
+/** @param {string} expected @param {string} [absent] @returns {['snapshot', string, string?]} */
 const snapshot = (expected, absent) => ['snapshot', expected, absent];
 
 const dashboard = {
@@ -152,8 +158,10 @@ const settings = {
     };`,
 };
 
+/** @type {Record<string, Fixture>} */
 export const fixtures = { dashboard, store, settings };
 
+/** @param {Fixture} fixture */
 export function fixturePage({ heading, markup, script }) {
   return `<!doctype html>
 <html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">

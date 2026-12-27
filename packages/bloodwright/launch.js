@@ -8,12 +8,15 @@ const supportedOptions = new Set([
 ]);
 
 // Chromium only takes proxy credentials per context, never from the command line.
-function defaultContextProxy(browser, proxy) {
-  const newContext = browser.newContext.bind(browser);
-  browser.newContext = (options = {}) => newContext({ ...options, proxy: options.proxy ?? proxy });
+// Playwright Test creates reused contexts through `_newContextForReuse` instead of `newContext`.
+function defaultContextProxy(browser, proxy, useProxy) {
+  for (const method of ['newContext', '_newContextForReuse']) {
+    const create = browser[method].bind(browser);
+    browser[method] = (options = {}) => create({ ...options, proxy: options.proxy ?? useProxy() ?? proxy });
+  }
 }
 
-export async function launch(browserType, options = {}) {
+export async function launch(browserType, options = {}, { useProxy = () => undefined } = {}) {
   for (const key of Object.keys(options)) {
     if (!supportedOptions.has(key)) throw new TypeError('Unsupported Bloodwright launch option: ' + key);
   }
@@ -26,7 +29,7 @@ export async function launch(browserType, options = {}) {
   }
   const connect = async (endpoint) => {
     const browser = await browserType.connectOverCDP(endpoint, connectOptions);
-    if (proxy) defaultContextProxy(browser, proxy);
+    if (proxy) defaultContextProxy(browser, proxy, useProxy);
     return browser;
   };
   if (cdpUrl !== undefined) return connect(cdpUrl);

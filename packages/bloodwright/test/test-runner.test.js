@@ -25,7 +25,7 @@ test('bloodwright-core/test runs a Playwright Test project with traces and scree
   delete env.NODE_TEST_CONTEXT;
   const { stdout } = await promisify(execFile)(process.execPath, [cli, 'test', '-c', config], { env })
     .catch(error => assert.fail(error.stdout + error.stderr));
-  assert.match(stdout, /3 passed/);
+  assert.match(stdout, /4 passed/);
   const files = await readdir(output, { recursive: true });
   assert.ok(files.some(file => file.endsWith('trace.zip')), 'trace recorded');
   assert.ok(files.some(file => file.endsWith('.png')), 'screenshot recorded');

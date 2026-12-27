@@ -26,11 +26,7 @@ export const test = base.extend({
     } else {
       const options = { ...launchOptions, ...bloodwright, headless };
       if (channel !== undefined) options.channel = channel;
-      browser = await launch(playwright.chromium, options);
-      if (options.proxy) {
-        const newContext = browser.newContext.bind(browser);
-        browser.newContext = (context = {}) => newContext({ ...context, proxy: context.proxy ?? useProxy });
-      }
+      browser = await launch(playwright.chromium, options, { useProxy: () => useProxy });
     }
     await use(browser);
     await browser.close({ reason: 'Test ended.' });

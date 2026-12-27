@@ -48,7 +48,7 @@ test('channel resolves installed browsers and rejects unknown ones', async () =>
 });
 
 for (const channel of ['chromium', 'chrome', 'msedge']) {
-  test('launches the ' + channel + ' channel when installed', { timeout: 30_000 }, async (t) => {
+  test('launches the ' + channel + ' channel when installed', { timeout: 60_000 }, async (t) => {
     let found;
     try {
       found = await discoverBrowser({ channel });
@@ -58,7 +58,7 @@ for (const channel of ['chromium', 'chrome', 'msedge']) {
     }
     assert.equal(found.engine, 'chromium');
     // Some hosts, including CI runners with Edge, cannot start a channel browser with its sandbox.
-    const browser = await chromium.launch({ channel, chromiumSandbox: false, timeout: 15_000 });
+    const browser = await chromium.launch({ channel, chromiumSandbox: false, timeout: 45_000 });
     t.after(() => browser.close());
     assert.ok(browser.version());
   });

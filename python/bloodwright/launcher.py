@@ -137,10 +137,10 @@ class _Pipe:
 
     def close(self) -> None:
         with _PIPE_LOCK:
-            for fd in self.fds:
-                os.close(fd)
-            self.fds = ()
+            fds, self.fds = self.fds, ()
             _PIPES.discard(self)
+            for fd in fds:
+                os.close(fd)
 
 
 # Chromium only sees its parent die once no process holds these, so forked children must drop them.

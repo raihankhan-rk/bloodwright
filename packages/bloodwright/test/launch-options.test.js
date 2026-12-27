@@ -57,15 +57,7 @@ for (const channel of ['chromium', 'chrome', 'msedge']) {
       return t.skip(error.message);
     }
     assert.equal(found.engine, 'chromium');
-    const browser = await chromium.launch({ channel, timeout: 15_000 }).catch(async (error) => {
-      const { spawnSync } = await import('node:child_process');
-      for (const extra of [[], ['--no-sandbox']]) {
-        const run = spawnSync(found.executablePath, [...launchArgs('chromium', '/tmp/diag-' + extra.length, {}), '--enable-logging=stderr', ...extra],
-          { encoding: 'utf8', timeout: 8000 });
-        console.error('DIAG', found.executablePath, extra, run.status, run.signal, run.stderr?.slice(-3000));
-      }
-      throw error;
-    });
+    const browser = await chromium.launch({ channel, timeout: 15_000 });
     t.after(() => browser.close());
     assert.ok(browser.version());
   });

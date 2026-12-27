@@ -57,7 +57,8 @@ for (const channel of ['chromium', 'chrome', 'msedge']) {
       return t.skip(error.message);
     }
     assert.equal(found.engine, 'chromium');
-    const browser = await chromium.launch({ channel, timeout: 15_000 });
+    // Some hosts, including CI runners with Edge, cannot start a channel browser with its sandbox.
+    const browser = await chromium.launch({ channel, chromiumSandbox: false, timeout: 15_000 });
     t.after(() => browser.close());
     assert.ok(browser.version());
   });

@@ -5,11 +5,15 @@ export * from '@playwright/test';
 export const chromium = withBloodwright(testChromium);
 
 // Launches through the runner's own `playwright` so tracing, screenshots, and `use` options keep applying.
+// The `proxy` use option of the running test or hook, which outranks a launch proxy.
+let useProxy;
+
 export const test = base.extend({
+  _bloodwrightProxy: [async ({ proxy }, use) => {
+    useProxy = proxy;
+    await use();
+  }, { auto: 'all-hooks-included' }],
   bloodwright: [{}, { option: true, scope: 'worker' }],
-  proxy: [async ({ contextOptions, launchOptions, bloodwright }, use) => {
-    await use(contextOptions.proxy ?? bloodwright.proxy ?? launchOptions.proxy);
-  }, { option: true }],
   browser: [async ({ playwright, browserName, headless, channel, launchOptions, connectOptions, bloodwright }, use) => {
     let browser;
     if (connectOptions) {
@@ -22,7 +26,11 @@ export const test = base.extend({
     } else {
       const options = { ...launchOptions, ...bloodwright, headless };
       if (channel !== undefined) options.channel = channel;
-      browser = await launch(playwright.chromium, options, { contextProxy: false });
+      browser = await launch(playwright.chromium, options);
+      if (options.proxy) {
+        const newContext = browser.newContext.bind(browser);
+        browser.newContext = (context = {}) => newContext({ ...context, proxy: context.proxy ?? useProxy });
+      }
     }
     await use(browser);
     await browser.close({ reason: 'Test ended.' });

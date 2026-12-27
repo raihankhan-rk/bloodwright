@@ -13,7 +13,7 @@ function defaultContextProxy(browser, proxy) {
   browser.newContext = (options = {}) => newContext({ ...options, proxy: options.proxy ?? proxy });
 }
 
-export async function launch(browserType, options = {}, { contextProxy = true } = {}) {
+export async function launch(browserType, options = {}) {
   for (const key of Object.keys(options)) {
     if (!supportedOptions.has(key)) throw new TypeError('Unsupported Bloodwright launch option: ' + key);
   }
@@ -26,7 +26,7 @@ export async function launch(browserType, options = {}, { contextProxy = true } 
   }
   const connect = async (endpoint) => {
     const browser = await browserType.connectOverCDP(endpoint, connectOptions);
-    if (proxy && contextProxy) defaultContextProxy(browser, proxy);
+    if (proxy) defaultContextProxy(browser, proxy);
     return browser;
   };
   if (cdpUrl !== undefined) return connect(cdpUrl);

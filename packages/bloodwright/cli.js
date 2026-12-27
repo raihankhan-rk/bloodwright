@@ -71,7 +71,7 @@ function parameters(method, [first, second], options) {
       if (options.engine !== undefined && !['auto', 'blood', 'chromium'].includes(options.engine)) {
         throw new Error('Engine must be auto, blood, or chromium');
       }
-      return { url: first, engine: options.engine, headless: !options.headed, cdpUrl: options['cdp-url'] };
+      return { url: first, engine: options.engine, headless: options.headed ? false : undefined, cdpUrl: options['cdp-url'] };
     case 'snapshot': return { diff: options.diff, interactive: options.interactive };
     case 'fill':
     case 'select': return { target: first, value: second };

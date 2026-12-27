@@ -72,3 +72,36 @@ test('uses per-tab refs and snapshots for real browser actions', {
   assert.equal((await manager.close()).closed, true);
   assert.equal((await manager.close()).closed, false);
 });
+
+test('relaunches on explicit browser changes and closes while evaluation is pending', {
+  skip: !executablePath && 'Set BLOODWRIGHT_TEST_CHROME for live Chrome tests',
+  timeout: 30_000,
+}, async (t) => {
+  const manager = new SessionManager();
+  const { promise: evaluating, resolve: markEvaluating } = Promise.withResolvers();
+  const server = createServer((request, response) => {
+    response.end('fixture');
+    if (request.url === '/evaluating') markEvaluating();
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => server.close());
+  t.after(() => manager.closeAll());
+  const url = 'http://127.0.0.1:' + server.address().port;
+
+  await manager.open({ url, executablePath, engine: 'chromium' });
+  await manager.newTab();
+  await manager.open({ url, engine: 'chromium' });
+  assert.equal((await manager.tabs()).tabs.length, 2);
+  await manager.open({ url, executablePath, engine: 'auto' });
+  assert.equal((await manager.tabs()).tabs.length, 1);
+
+  const pending = manager.eval({
+    expression: 'fetch("/evaluating").then(() => new Promise(() => {}))',
+  });
+  const rejected = assert.rejects(pending, /closed/i);
+  await evaluating;
+  const queued = assert.rejects(manager.open({ url }), /Session closed/);
+  await manager.closeAll();
+  await Promise.all([rejected, queued]);
+  assert.equal((await manager.status()).open, false);
+});

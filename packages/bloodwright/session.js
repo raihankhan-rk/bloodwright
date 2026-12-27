@@ -4,6 +4,8 @@ import { chromium } from './index.js';
 import { operationTimeout } from './launcher.js';
 import { diffSnapshots, formatAriaTree, parseRef } from './snapshot.js';
 
+const selectionOptions = ['engine', 'executablePath', 'cdpUrl', 'headless'];
+
 async function pageInfo(page, tabIndex) {
   return { url: page.url(), title: await page.title(), tabIndex };
 }
@@ -12,9 +14,10 @@ class BrowserSession {
   snapshots = new WeakMap();
   activePage;
 
-  constructor(browser, context) {
+  constructor(browser, context, launchOptions) {
     this.browser = browser;
     this.context = context;
+    this.launchOptions = { ...launchOptions, engine: launchOptions.engine ?? 'auto', headless: launchOptions.headless ?? true };
   }
 
   page() {
@@ -50,11 +53,19 @@ export class SessionManager {
   #operations = new Map();
 
   #run(name, operation) {
-    const result = (this.#operations.get(name) ?? Promise.resolve()).then(operation);
-    const pending = result.catch(() => {}).finally(() => {
-      if (this.#operations.get(name) === pending) this.#operations.delete(name);
+    let queue = this.#operations.get(name);
+    if (!queue) {
+      queue = { pending: Promise.resolve(), opening: undefined, closed: false };
+      this.#operations.set(name, queue);
+    }
+    const result = queue.pending.then(() => {
+      if (queue.closed) throw new Error('Session closed: ' + name);
+      return operation(queue);
     });
-    this.#operations.set(name, pending);
+    const pending = result.catch(() => {}).finally(() => {
+      if (this.#operations.get(name) === queue && queue.pending === pending) this.#operations.delete(name);
+    });
+    queue.pending = pending;
     return result;
   }
 
@@ -73,20 +84,40 @@ export class SessionManager {
     });
   }
 
+  async #launch(session, queue, previous, options) {
+    if (previous) {
+      this.#sessions.delete(session);
+      await previous.browser.close();
+    }
+    if (queue.closed) throw new Error('Session closed: ' + session);
+
+    const browser = await chromium.launch(options);
+    try {
+      if (queue.closed) throw new Error('Session closed: ' + session);
+      const context = await browser.newContext();
+      if (queue.closed) throw new Error('Session closed: ' + session);
+      const current = new BrowserSession(browser, context, options);
+      this.#sessions.set(session, current);
+      browser.once('disconnected', () => {
+        if (this.#sessions.get(session) === current) this.#sessions.delete(session);
+      });
+      return current;
+    } catch (error) {
+      await browser.close();
+      throw error;
+    }
+  }
+
   open({ session = 'default', url, engine, executablePath, cdpUrl, headless, lowMemory, timeout }) {
-    return this.#run(session, async () => {
+    const options = { engine, executablePath, cdpUrl, headless, lowMemory, timeout };
+    return this.#run(session, async (queue) => {
       let current = this.#sessions.get(session);
-      if (!current) {
-        const browser = await chromium.launch({ engine, executablePath, cdpUrl, headless, lowMemory, timeout });
+      if (!current || selectionOptions.some(key => options[key] !== undefined && options[key] !== current.launchOptions[key])) {
+        queue.opening = this.#launch(session, queue, current, options);
         try {
-          current = new BrowserSession(browser, await browser.newContext());
-          this.#sessions.set(session, current);
-          browser.once('disconnected', () => {
-            if (this.#sessions.get(session) === current) this.#sessions.delete(session);
-          });
-        } catch (error) {
-          await browser.close();
-          throw error;
+          current = await queue.opening;
+        } finally {
+          queue.opening = undefined;
         }
       }
       const page = current.page() ?? (current.activePage = await current.context.newPage());
@@ -277,18 +308,17 @@ export class SessionManager {
     });
   }
 
-  close({ session = 'default' } = {}) {
-    return this.#run(session, async () => {
-      const current = this.#sessions.get(session);
-      if (!current) return { session, closed: false };
-      this.#sessions.delete(session);
-      try {
-        await current.context.close();
-      } finally {
-        await current.browser.close();
-      }
-      return { session, closed: true };
-    });
+  async close({ session = 'default' } = {}) {
+    const queue = this.#operations.get(session);
+    if (queue) {
+      queue.closed = true;
+      this.#operations.delete(session);
+    }
+    const current = this.#sessions.get(session);
+    this.#sessions.delete(session);
+    if (current) await current.browser.close();
+    await queue?.opening?.catch(() => {});
+    return { session, closed: Boolean(current) };
   }
 
   async closeAll() {

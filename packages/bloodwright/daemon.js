@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { chmod, link, lstat, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { chmod, lstat, mkdir, readFile, rm, rmdir, writeFile } from 'node:fs/promises';
 import { createConnection, createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -45,30 +45,43 @@ function processAlive(pid) {
 }
 
 async function claim(dir, pidFile) {
-  const candidate = join(dir, 'daemon-' + randomUUID() + '.pid');
-  await writeFile(candidate, String(process.pid), { mode: 0o600, flag: 'wx' });
-  try {
-    for (;;) {
-      try {
-        await link(candidate, pidFile);
-        return;
-      } catch (error) {
-        if (error.code !== 'EEXIST') throw error;
-      }
-      try {
-        const original = await lstat(pidFile);
-        if (processAlive(Number(await readFile(pidFile, 'utf8')))) {
-          throw new Error('Daemon already running in ' + dir);
-        }
-        const current = await lstat(pidFile);
-        if (original.dev === current.dev && original.ino === current.ino) await rm(pidFile, { force: true });
-      } catch (error) {
-        if (error.code !== 'ENOENT') throw error;
-      }
+  const lock = join(dir, 'daemon.claim');
+  const deadline = Date.now() + 1_000;
+  for (;;) {
+    try {
+      await mkdir(lock, { mode: 0o700 });
+      break;
+    } catch (error) {
+      if (error.code !== 'EEXIST') throw error;
+      if (Date.now() >= deadline) throw new Error('Timed out claiming daemon directory: ' + dir);
+      await delay(20);
     }
-  } finally {
-    await rm(candidate, { force: true });
   }
+  try {
+    try {
+      if (processAlive(Number(await readFile(pidFile, 'utf8')))) {
+        throw new Error('Daemon already running in ' + dir);
+      }
+      await rm(pidFile, { force: true });
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw error;
+    }
+    await writeFile(pidFile, String(process.pid), { mode: 0o600, flag: 'wx' });
+  } finally {
+    await rmdir(lock);
+  }
+}
+
+function serializeResponse(response) {
+  const ancestors = [];
+  return JSON.stringify(response, function (_, value) {
+    if (typeof value === 'bigint') return value.toString();
+    if (typeof value !== 'object' || value === null) return value;
+    while (ancestors.length && ancestors.at(-1) !== this) ancestors.pop();
+    if (ancestors.includes(value)) return '[Circular]';
+    ancestors.push(value);
+    return value;
+  });
 }
 
 function listen(server, options) {
@@ -160,7 +173,7 @@ export async function startDaemonServer({ daemonDir, idleTimeoutMs = 900_000 } =
       } else {
         throw new Error('Unknown daemon method: ' + method);
       }
-      socket.write(JSON.stringify({ id, result: result ?? null }) + '\n');
+      socket.write(serializeResponse({ id, result: result ?? null }) + '\n');
     } catch (error) {
       socket.write(JSON.stringify({ id, error: { message: error.message } }) + '\n');
     } finally {

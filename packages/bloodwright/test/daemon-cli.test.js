@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { mkdtemp, rm, stat } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -45,6 +45,30 @@ test('serves local RPC errors and cleans up an idle daemon', async () => {
   }
 });
 
+test('only one daemon can claim a directory with a stale PID file', async () => {
+  const daemonDir = await mkdtemp(join(tmpdir(), 'bw-claim-'));
+  const pidFile = join(daemonDir, 'daemon.pid');
+  let servers = [];
+  try {
+    await writeFile(pidFile, '0', { mode: 0o600 });
+    const results = await Promise.allSettled(Array.from({ length: 4 },
+      () => startDaemonServer({ daemonDir, idleTimeoutMs: 0 })));
+    servers = results.filter(result => result.status === 'fulfilled').map(result => result.value);
+    assert.equal(servers.length, 1);
+    for (const { reason } of results.filter(result => result.status === 'rejected')) {
+      assert.match(reason.message, /Daemon already running/);
+    }
+    assert.equal(await readFile(pidFile, 'utf8'), String(process.pid));
+    assert.deepEqual(await getDaemonStatus({ daemonDir }), { running: true, pid: process.pid });
+  } finally {
+    try {
+      await Promise.all(servers.map(server => server.stop()));
+    } finally {
+      await rm(daemonDir, { recursive: true, force: true });
+    }
+  }
+});
+
 test('keeps CLI sessions alive across subprocesses and stops the daemon', {
   skip: !executablePath && 'Set BLOODWRIGHT_TEST_CHROME for live Chrome tests',
   timeout: 30_000,
@@ -67,6 +91,12 @@ test('keeps CLI sessions alive across subprocesses and stops the daemon', {
     const opened = JSON.parse(await cli('open', url, '--engine', 'chromium', '--session', 'fixture', '--json'));
     assert.equal(opened.title, 'Daemon fixture');
     assert.equal(opened.session, 'fixture');
+    const evaluation = JSON.parse(await cli('eval',
+      '(() => { const shared = { count: 12345678901234567890n }; const result = { a: shared, b: shared }; result.self = result; return result; })()',
+      '-s', 'fixture', '--json'));
+    assert.deepEqual(evaluation, {
+      value: { a: { count: '12345678901234567890' }, b: { count: '12345678901234567890' }, self: '[Circular]' },
+    });
     const first = await cli('snapshot', '-i', '-s', 'fixture');
     const button = first.match(/button "Update" \[ref=(e\d+)\]/)[1];
     const input = first.match(/textbox "Name" \[ref=(e\d+)\]/)[1];

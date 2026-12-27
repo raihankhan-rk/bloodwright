@@ -10,7 +10,7 @@ import time
 from collections.abc import Mapping, Sequence
 from http.client import HTTPConnection, HTTPException
 from pathlib import Path
-from threading import Event, Lock, Thread
+from threading import Event, Lock, RLock, Thread
 from typing import BinaryIO, Literal
 from urllib.parse import urlsplit
 
@@ -123,6 +123,30 @@ def timeout_seconds(timeout: float | None) -> float | None:
     return timeout / 1000 if timeout else None
 
 
+# Chromium only sees its parent die once no process holds these, so forked children must drop them.
+_PIPE_FDS: set[int] = set()
+_PIPE_LOCK = RLock()
+
+
+def _close_pipe(fds: tuple[int, ...]) -> None:
+    with _PIPE_LOCK:
+        for fd in fds:
+            if fd in _PIPE_FDS:
+                _PIPE_FDS.remove(fd)
+                os.close(fd)
+
+
+def _close_pipes_in_child() -> None:
+    _close_pipe(tuple(_PIPE_FDS))
+    _PIPE_LOCK.release()
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(
+        before=_PIPE_LOCK.acquire, after_in_parent=_PIPE_LOCK.release, after_in_child=_close_pipes_in_child,
+    )
+
+
 def _spawn(command: list[str], pipe: bool, **options) -> tuple[subprocess.Popen, tuple[int, ...]]:
     """Start the browser, returning the parent's ends of its DevTools pipe."""
     bash = shutil.which("bash") if pipe and os.name == "posix" else None
@@ -130,8 +154,10 @@ def _spawn(command: list[str], pipe: bool, **options) -> tuple[subprocess.Popen,
         return subprocess.Popen(command, **options), ()
     import fcntl
 
-    child_read, parent_write = os.pipe()
-    parent_read, child_write = os.pipe()
+    with _PIPE_LOCK:
+        child_read, parent_write = os.pipe()
+        parent_read, child_write = os.pipe()
+        _PIPE_FDS.update((parent_read, parent_write))
     child_fds: list[int] = []
     try:
         # Numbers above 9 cannot collide with the 3 and 4 that Chromium expects.
@@ -144,8 +170,7 @@ def _spawn(command: list[str], pipe: bool, **options) -> tuple[subprocess.Popen,
             pass_fds=child_fds, **options,
         )
     except BaseException:
-        os.close(parent_read)
-        os.close(parent_write)
+        _close_pipe((parent_read, parent_write))
         raise
     finally:
         for fd in (child_read, child_write, *child_fds):
@@ -201,9 +226,7 @@ class BrowserProcess:
                         self.process.kill()
                         self.process.wait(timeout=4)
             finally:
-                for fd in self._pipe:
-                    os.close(fd)
-                self._pipe = ()
+                _close_pipe(self._pipe)
                 self.profile.cleanup()
                 self._closed = True
 

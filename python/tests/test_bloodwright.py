@@ -16,7 +16,7 @@ from unittest.mock import Mock, patch
 from bloodwright import CDPClient, CDPError, connect_direct, launch_direct
 from bloodwright.async_api import async_playwright
 from bloodwright.cdp import _WebSocket, _websocket_url
-from bloodwright.launcher import _stderr_endpoint, discover_browser, launch_args, launch_browser
+from bloodwright.launcher import _close_pipe, _spawn, _stderr_endpoint, discover_browser, launch_args, launch_browser
 from bloodwright.sync_api import sync_playwright
 
 
@@ -166,6 +166,27 @@ class LauncherTests(unittest.TestCase):
         response.read.return_value = b" " * 65_537
         with self.assertRaisesRegex(ConnectionError, "too large"):
             _websocket_url(source, 1)
+
+
+@unittest.skipUnless(os.name == "posix" and shutil.which("bash"), "Requires fork and bash")
+class DevToolsPipeTests(unittest.TestCase):
+    def test_forked_children_do_not_hold_the_devtools_pipe(self):
+        process, pipe = _spawn([shutil.which("true")], True)
+        self.addCleanup(_close_pipe, pipe)
+        process.wait()
+        child = os.fork()
+        if child == 0:
+            held = 0
+            for fd in pipe:
+                try:
+                    os.fstat(fd)
+                    held += 1
+                except OSError:
+                    pass
+            os._exit(held)
+        self.assertEqual(os.waitstatus_to_exitcode(os.waitpid(child, 0)[1]), 0)
+        for fd in pipe:
+            os.fstat(fd)
 
 
 class WebSocketTests(unittest.TestCase):

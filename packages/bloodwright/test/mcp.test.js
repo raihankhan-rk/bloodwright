@@ -167,6 +167,18 @@ test('validates all MCP URLs and string lengths before dispatch', { timeout: 5_0
   assert.equal(calls.length, 4);
 });
 
+test('accepts WebSocket CDP endpoints without allowing WebSocket navigation', { timeout: 5_000 }, async (t) => {
+  const endpoints = [];
+  const { rpc } = mockServer(t, { open: ({ cdpUrl }) => { endpoints.push(cdpUrl); } });
+  const urls = ['ws://127.0.0.1:9222/devtools/browser/fixture', 'wss://example.org/devtools/browser/fixture'];
+  for (const cdpUrl of urls) {
+    assert.equal((await rpc.call('browser_open', { url: 'about:blank', cdpUrl })).isError, undefined);
+    await rejectsTool(rpc, 'open', { url: cdpUrl }, /URL scheme not allowed for url/);
+  }
+  await rejectsTool(rpc, 'open', { url: 'about:blank', cdpUrl: 'about:blank' }, /URL scheme not allowed for cdpUrl/);
+  assert.deepEqual(endpoints, urls);
+});
+
 test('allows extra MCP URL schemes only with an explicit server environment opt-in', { timeout: 5_000 }, async (t) => {
   const key = 'BLOODWRIGHT_MCP_ALLOW_UNSAFE_URLS';
   const original = process.env[key];

@@ -80,8 +80,11 @@ function matches(value, schema) {
 function validateUrl(value, field, allowUnsafeUrls) {
   const parsed = URL.parse(value);
   if (!parsed) throw new Error('Invalid URL for tool argument: ' + field);
-  if (allowUnsafeUrls || parsed.protocol === 'http:' || parsed.protocol === 'https:' || parsed.href === 'about:blank') return;
-  throw new Error('URL scheme not allowed for ' + field + ': use http:, https:, or about:blank');
+  if (allowUnsafeUrls || parsed.protocol === 'http:' || parsed.protocol === 'https:') return;
+  const isCdp = field === 'cdpUrl';
+  if (isCdp ? parsed.protocol === 'ws:' || parsed.protocol === 'wss:' : parsed.href === 'about:blank') return;
+  const schemes = isCdp ? 'http:, https:, ws:, or wss:' : 'http:, https:, or about:blank';
+  throw new Error('URL scheme not allowed for ' + field + ': use ' + schemes);
 }
 
 function inside(root, path) {

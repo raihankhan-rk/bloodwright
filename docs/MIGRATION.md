@@ -83,7 +83,7 @@ Java and .NET use the stock bindings: [attach](#attach-over-cdp) or [override th
 | `autoplay` | `true` lets audio and video play without a user gesture. Off by default, as in stock Playwright. Chromium-family launches only. |
 | `muteAudio` / `mute_audio` | `true` silences audio output; media still plays. Chromium-family launches only. |
 
-Low-memory flags disable background networking, component updates, sync, built-in component extensions, and Chromium's field-trial test config. Extensions loaded through `args` are unaffected.
+Low-memory flags disable background networking, component updates, sync, built-in component extensions, Chromium's field-trial test config, the back/forward cache, and the preloaded omnibox popup. On Linux they also run the network service inside the browser process. Extensions loaded through `args` are unaffected. Your `--enable-features` and `--disable-features` values are merged with the defaults.
 
 A browser Bloodwright launches uses a temporary profile and stops when closed. A managed Chromium-family browser also exits if the launching process dies (in Python, this requires `bash` on Linux or macOS). As in stock Playwright, a managed Chromium-family browser starts without a window or page unless `args` includes a URL or `--app=`. Raw CDP clients can create a page with `Target.createTarget`.
 

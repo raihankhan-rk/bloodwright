@@ -392,9 +392,10 @@ class DirectElement {
   selectOption(value, { timeout } = {}) {
     return this.#use(id => this.#call(id, function (value) {
       if (this.localName !== 'select') throw new Error('Target is not a select element');
-      const option = [...this.options].find(option => option.value === value && !option.matches(':disabled'));
+      const option = [...this.options].find(option =>
+        option.value === value && !option.disabled && !option.closest('optgroup')?.disabled);
       if (!option) throw new Error('No enabled option with value: ' + value);
-      this.value = value;
+      this.selectedIndex = option.index;
       this.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
       this.dispatchEvent(new Event('change', { bubbles: true }));
       return [this.value];

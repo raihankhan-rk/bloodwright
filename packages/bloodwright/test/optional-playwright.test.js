@@ -54,6 +54,12 @@ async function fixture(t) {
     .end(request.url === '/next' ? '<title>Next</title>' : `<!doctype html><title>Optional peer</title>
       <button onclick="document.querySelector('output').textContent = 'Updated'">Update</button>
       <label>Name <input></label><output>Waiting</output>
+      <select aria-label="Color">
+        <option disabled value="blue">Disabled</option>
+        <optgroup disabled label="Unavailable"><option value="blue">Unavailable</option></optgroup>
+        <option value="blue">Available</option>
+        <option disabled value="red">Disabled red</option>
+      </select>
       <a href="/next">Next</a>`));
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   t.after(() => server.close());
@@ -158,6 +164,9 @@ test('packed CLI opens, acts on refs and CSS, navigates, and closes without Play
   assert.deepEqual(JSON.parse(await run('eval', complex, '--json')), {
     value: { a: { count: '12345678901234567890' }, b: { count: '12345678901234567890' }, self: '[Circular]' },
   });
+  await run('select', 'select', 'blue');
+  assert.equal(await run('eval', 'document.querySelector("select").selectedOptions[0].textContent'), 'Available');
+  await assert.rejects(run('select', 'select', 'red'), /No enabled option with value: red/);
   await assert.rejects(run('text', '['), /not a valid selector/);
   await assert.rejects(run('click', '@e999'), /Unknown ref/);
   assert.equal(JSON.parse(await run('tab', 'new', url + '/next', '--json')).title, 'Next');

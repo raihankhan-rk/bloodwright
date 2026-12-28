@@ -35,6 +35,28 @@ _LOW_MEMORY = (
     # Saves a process. Linux only: elsewhere the separate network service is what gets sandboxed.
     *(("--enable-features=NetworkServiceInProcess2",) if sys.platform.startswith("linux") else ()),
 )
+# Playwright's own Chromium switches (playwright-core chromiumSwitches.ts), so tests that pass
+# under stock Playwright see the same timers, focus, paint, and input behavior here.
+_AUTOMATION = (
+    "--disable-background-timer-throttling", "--disable-backgrounding-occluded-windows",
+    "--disable-renderer-backgrounding", "--disable-ipc-flooding-protection", "--disable-hang-monitor",
+    "--disable-breakpad", "--disable-default-apps", "--disable-extensions", "--disable-popup-blocking",
+    "--disable-prompt-on-repost", "--disable-search-engine-choice-screen", "--disable-infobars",
+    "--allow-pre-commit-input", "--force-color-profile=srgb", "--metrics-recording-only",
+    "--password-store=basic", "--use-mock-keychain", "--no-service-autorun",
+    "--disable-features=" + ",".join((
+        "AvoidUnnecessaryBeforeUnloadCheckSync", "DestroyProfileOnBrowserClose", "HttpsUpgrades",
+        "HttpsFirstBalancedModeAutoEnable", "LensOverlay", "MediaRouter", "PaintHolding",
+        "SuppressFullscreenFromUnfocusedView", "ThirdPartyStoragePartitioning",
+        "AvoidCorsURLLoaderRestartOnRedirect", "OptimizationHints", "NetworkTimeServiceQuerying",
+        "AimEnabled", "PreconnectToSearch",
+    )),
+)
+# Playwright's headless extras: no overlay scrollbars, and a mouse-like hover/pointer.
+_HEADLESS = (
+    "--hide-scrollbars",
+    "--blink-settings=primaryHoverType=2,availableHoverTypes=2,primaryPointerType=4,availablePointerTypes=4",
+)
 _FEATURE_SWITCH = re.compile(r"--(?:enable|disable)-features=")
 _MANAGED = {
     "--remote-debugging-port", "--remote-debugging-address", "--remote-debugging-pipe",
@@ -142,9 +164,9 @@ def launch_args(
             raise ValueError("Browser arguments must not override managed CDP, profile, or headless flags")
     flags = ["--remote-debugging-address=127.0.0.1", "--remote-debugging-port=0", f"--user-data-dir={profile}"]
     if engine == "chromium":
-        defaults = ["--headless=new"] if headless else []
+        defaults = ["--headless=new", *_HEADLESS] if headless else []
         defaults.extend((
-            "--no-first-run", "--no-default-browser-check",
+            "--no-first-run", "--no-default-browser-check", *_AUTOMATION,
             "--disable-dev-shm-usage", "--enable-features=CDPScreenshotNewSurface",
         ))
         if not opens_page(args):

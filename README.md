@@ -84,11 +84,11 @@ If you only need raw CDP, use `pip install bloodwright` or `uv add bloodwright` 
 
 ![Playwright JS/TS, Python sync/async, or direct CDP → Bloodwright launcher or attach → the CDP browser you choose](docs/assets/architecture.png)
 
-**Pair it with Blood Browser.** [Blood Browser](https://github.com/context-dot-dev/blood-browser) is the optional lightweight browser engine; Bloodwright is the browser-agnostic launcher and adapter. The pairing is where the biggest measured speed and memory gains come from. You can point the same automation code at Chrome, Chromium, or another CDP browser without switching APIs. Compatibility still depends on what the browser implements in CDP and on the web platform.
+**Pair it with Blood Browser.** [Blood Browser](https://github.com/context-dot-dev/blood-browser) is the optional lightweight browser engine; Bloodwright is the browser-agnostic launcher and adapter. In the synthetic [benchmarks](benchmarks/README.md) it used the least memory, but it does not run every app yet: Blood Browser `0.1.12` refuses a page's 1,025th ES module, which breaks large unbundled apps such as Vite dev servers (see [limitations](#where-bloodwright-loses)). You can point the same automation code at Chrome, Chromium, or another CDP browser without switching APIs. Compatibility still depends on what the browser implements in CDP and on the web platform.
 
 **Keep Playwright or go direct.** The drop-in adapter reuses Playwright over CDP. For supported workflows, a one-line import change keeps your existing APIs, locators, auto-waiting, assertions, and `@playwright/test` suites instead of making you rewrite them for another tool. When you only need protocol commands, use `bloodwright-core/direct` in JS/TS or `connect_direct` and `launch_direct` from `bloodwright` in Python (no `[playwright]` extra). Direct CDP gives you protocol-level control without running the Playwright driver.
 
-- **Auto-detect:** Omit `engine` to prefer Blood Browser when installed, then fall back to Chrome, Chromium, Edge, or Brave.
+- **Auto-detect:** Omit `engine` to prefer Blood Browser when installed, then fall back to Chrome, Chromium, Edge, or Brave. Set `engine: 'chromium'` when you compare against stock Playwright so both runs use a Chromium-family browser.
 - **Launch a specific binary:** Set `executablePath` / `executable_path`. Local Chromium-family launches use low-memory flags by default.
 - **Attach to a running browser:** Pass `cdpUrl` / `cdp_url` to connect without launching anything.
 
@@ -124,6 +124,8 @@ These are end-to-end comparisons, not driver-only measurements: Playwright's def
 The default adapter still uses Playwright's driver and attaches over CDP. It is not the direct CDP path, and a memory win does not guarantee a speedup. Stick with stock Playwright if you need its native protocol or don't need Bloodwright's browser selection and launch controls.
 
 - **Launch options:** Managed `chromium.launch` rejects Playwright options it does not handle, such as `firefoxUserPrefs` or `tracesDir`. The Python package does not support `downloads_path` or `proxy`.
+- **Blood Browser compatibility:** Blood Browser `0.1.12` loads at most 1,024 ES modules per page and stops at an import depth of 192. Apps served unbundled, such as a Vite dev server, can exceed that: lazy routes then fail with `Failed to fetch dynamically imported module` and the tests time out. Run such suites on Chrome or Chromium, or against a production build. Its web-platform and CDP coverage is still incomplete; check your suite before you compare timings.
+- **Real test suites:** The adapter keeps Playwright's driver and test runner, so on stock Chromium expect a suite to take about as long as stock Playwright. Measure your own suite with the [suite benchmark](benchmarks/README.md#real-playwright-test-suites).
 - **Low-memory tradeoffs:** The defaults change browser behavior, including disabling the back/forward cache. Use `lowMemory: false` / `low_memory=False` if your tests depend on behavior changed by those flags.
 - **Media and codecs:** `autoplay` and `muteAudio` / `mute_audio` apply only when Bloodwright launches a Chromium-family browser, not when it attaches to an existing CDP endpoint. Codec availability depends on the browser build. Blood Browser ignores these options; its media playback and codec support depend on the upstream browser.
 - **Persistent contexts and other engines:** `launchPersistentContext` (`launch_persistent_context` in Python), Firefox, and WebKit still use stock Playwright.

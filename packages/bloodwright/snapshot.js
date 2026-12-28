@@ -37,7 +37,7 @@ export function formatAriaTree(nodes, { interactive = false } = {}) {
     }
     return texts;
   };
-  const textOf = nodes => normalizeText(nodes.map(node => node.name?.value ?? '').join(''));
+  const rawTextOf = nodes => nodes.map(node => node.name?.value ?? '').join('');
   const roots = nodes.filter(node => !childIds.has(node.nodeId));
   const pending = [...roots].reverse().map(node => [node, 0]);
   while (pending.length) {
@@ -52,12 +52,14 @@ export function formatAriaTree(nodes, { interactive = false } = {}) {
     const identifiable = actionable || identifiableRoles.has(role);
     const canReference = identifiable && node.backendDOMNodeId !== undefined;
     const emit = !node.ignored && !structuralRoles.has(role) && (role !== 'generic' || name)
-      && (role !== 'StaticText' || normalizeText(name)) && (!interactive || (actionable && canReference));
+      && (role !== 'StaticText' || /\S|\n/.test(name)) && (!interactive || (actionable && canReference));
 
     const texts = emit && !interactive && role !== 'StaticText' ? textChildren(node) : null;
     const value = node.value?.value;
-    const text = texts?.length ? textOf(texts) : '';
-    const inlineText = !name && value == null && text ? text : '';
+    const rawText = texts?.length ? rawTextOf(texts) : '';
+    const text = normalizeText(rawText);
+    const inline = !name && value == null && text && texts.every(child => children.get(node.nodeId).has(child.nodeId));
+    const inlineText = inline ? rawText : '';
     if (texts?.length && (inlineText || text === normalizeText(name) || text === normalizeText(String(value ?? '')))) {
       for (const child of texts) visited.add(child.nodeId);
     }

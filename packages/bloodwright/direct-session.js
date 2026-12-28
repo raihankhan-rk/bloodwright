@@ -312,6 +312,11 @@ class DirectElement {
     return this.#use(async id => {
       const point = await this.#point(id);
       await this.page.send('Input.dispatchMouseEvent', { ...point, type: 'mouseMoved' });
+      const receivesClick = await this.#call(id, function (x, y) {
+        const hit = this.ownerDocument.elementFromPoint(x, y);
+        return hit === this || this.contains(hit);
+      }, point.x, point.y);
+      if (!receivesClick) throw new Error('Cannot click target: another element obscures it');
       for (const type of ['mousePressed', 'mouseReleased']) {
         await this.page.send('Input.dispatchMouseEvent', { ...point, type, button: 'left', clickCount: 1 });
       }

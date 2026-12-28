@@ -132,6 +132,16 @@ test('packed CLI opens, acts on refs and CSS, navigates, and closes without Play
   assert.equal(JSON.parse(await run('open', url, '--engine', 'chromium', '--json')).title, 'Optional peer');
   const snapshot = await run('snapshot');
   const [, ref] = snapshot.match(/button "Update" \[ref=(e\d+)\]/);
+  await run('eval', `(${() => {
+    const overlay = document.createElement('div');
+    overlay.id = 'overlay';
+    overlay.style.cssText = 'position:fixed;inset:0';
+    overlay.onclick = () => { document.querySelector('output').textContent = 'Wrong target'; };
+    document.body.append(overlay);
+  }})()`);
+  await assert.rejects(run('click', '@' + ref), /another element obscures it/);
+  assert.equal(await run('text', 'output'), 'Waiting');
+  await run('eval', 'document.querySelector("#overlay").remove()');
   await run('click', '@' + ref);
   await run('fill', 'input', 'Ada');
   await run('type', 'input', '!');

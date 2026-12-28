@@ -117,6 +117,13 @@ function proxyArgs(proxy) {
   ];
 }
 
+function mediaArgs(autoplay, muteAudio) {
+  return [
+    ...(autoplay ? ['--autoplay-policy=no-user-gesture-required'] : []),
+    ...(muteAudio ? ['--mute-audio'] : []),
+  ];
+}
+
 function opensPage(args = []) {
   return args.some((arg) => {
     const value = arg.trim();
@@ -126,6 +133,7 @@ function opensPage(args = []) {
 
 export function launchArgs(engine, profile, {
   headless = true, args = [], lowMemory = true, chromiumSandbox, ignoreDefaultArgs = false, proxy,
+  autoplay = false, muteAudio = false,
 } = {}) {
   if (typeof ignoreDefaultArgs !== 'boolean' && !Array.isArray(ignoreDefaultArgs)) {
     throw new TypeError('ignoreDefaultArgs must be a boolean or an array of flags');
@@ -144,6 +152,7 @@ export function launchArgs(engine, profile, {
     '--remote-debugging-address=127.0.0.1', '--remote-debugging-port=0', '--user-data-dir=' + profile,
     ...(chromiumSandbox === false ? ['--no-sandbox'] : []),
     ...(proxy ? proxyArgs(proxy) : []),
+    ...(engine === 'chromium' ? mediaArgs(autoplay, muteAudio) : []),
     ...defaults(engine !== 'chromium' ? [] : [
       ...(headless ? ['--headless=new'] : []),
       '--no-first-run', '--no-default-browser-check',

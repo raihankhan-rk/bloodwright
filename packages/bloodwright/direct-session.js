@@ -96,6 +96,9 @@ class DirectPage extends EventEmitter {
     const onEvent = message => {
       if (message.sessionId !== sessionId) return;
       const { method, params } = message;
+      if (method === 'Page.javascriptDialogOpening' && params.hasBrowserHandler !== false) {
+        void this.client.send('Page.handleJavaScriptDialog', { accept: false }, sessionId).catch(() => {});
+      }
       if (method === 'Page.frameNavigated' && !params.frame.parentId) {
         this.#frameId = params.frame.id;
         this.#url = params.frame.url + (params.frame.urlFragment ?? '');

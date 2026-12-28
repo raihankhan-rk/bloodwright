@@ -142,6 +142,8 @@ class LauncherTests(unittest.TestCase):
         self.assertIn("--disable-renderer-backgrounding", options["args"])
         self.assertEqual(options["ignore_default_args"], ["--mute-audio"])
         self.assertEqual(pipe_launch_options("/usr/bin/chrome", mute_audio=True)["ignore_default_args"], [])
+        self.assertEqual(pipe_launch_options("/usr/bin/chrome", mute_audio=True, low_memory=False)["ignore_default_args"],
+                         ["--disable-back-forward-cache"])
         self.assertTrue(options["chromium_sandbox"])
         self.assertEqual((options["env"]["A"], options["timeout"]), ("1", 5000))
 

@@ -153,4 +153,6 @@ test('local Chromium launches through Playwright over a pipe with Bloodwright fl
   assert.deepEqual(options.ignoreDefaultArgs, ['--disable-sync', '--mute-audio']);
   assert.equal(options.chromiumSandbox, true);
   assert.equal(options.env.A, '1');
+  const full = await launch({ launch: async (options) => options }, { executablePath: process.execPath, engine: 'chromium', lowMemory: false });
+  assert.ok(full.ignoreDefaultArgs.includes('--disable-back-forward-cache'));
 });

@@ -209,8 +209,10 @@ def pipe_launch_options(
         "executable_path": executable_path,
         "headless": headless,
         "args": [flag for flag in flags if not _PIPE_MANAGED.match(flag)],
-        # Playwright mutes headless audio, which Bloodwright leaves to `mute_audio`.
-        "ignore_default_args": [] if mute_audio else ["--mute-audio"],
+        # Playwright mutes headless audio and disables the back/forward cache, which Bloodwright leaves
+        # to `mute_audio` and `low_memory`.
+        "ignore_default_args": ([] if mute_audio else ["--mute-audio"])
+        + ([] if low_memory else ["--disable-back-forward-cache"]),
         "chromium_sandbox": True,
         "env": {**os.environ, **(env or {})},
         "timeout": timeout,

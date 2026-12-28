@@ -29,15 +29,20 @@ const pipeManaged = /^--(?:remote-debugging-(?:address|port)|user-data-dir|headl
 // Playwright's own launch talks CDP over a pipe. Attaching over a WebSocket made Chromium page loads with
 // hundreds of ES modules ~1.5x slower, so local Chromium launches go through it with Bloodwright's flags.
 function launchOverPipe(browserType, executablePath, options) {
-  const { headless = true, chromiumSandbox, ignoreDefaultArgs, muteAudio = false } = options;
+  const { headless = true, chromiumSandbox, ignoreDefaultArgs, muteAudio = false, lowMemory = true } = options;
   const args = launchArgs('chromium', '', { ...options, chromiumSandbox: true, proxy: undefined })
     .filter(flag => !pipeManaged.test(flag));
   return browserType.launch({
     executablePath,
     headless,
     args,
-    // Playwright mutes headless audio, which Bloodwright leaves to `muteAudio`.
-    ignoreDefaultArgs: [...(Array.isArray(ignoreDefaultArgs) ? ignoreDefaultArgs : []), ...(muteAudio ? [] : ['--mute-audio'])],
+    // Playwright mutes headless audio and disables the back/forward cache, which Bloodwright leaves to
+    // `muteAudio` and `lowMemory`.
+    ignoreDefaultArgs: [
+      ...(Array.isArray(ignoreDefaultArgs) ? ignoreDefaultArgs : []),
+      ...(muteAudio ? [] : ['--mute-audio']),
+      ...(lowMemory ? [] : ['--disable-back-forward-cache']),
+    ],
     chromiumSandbox: chromiumSandbox !== false,
     env: { ...process.env, ...options.env },
     timeout: operationTimeout(options.timeout),

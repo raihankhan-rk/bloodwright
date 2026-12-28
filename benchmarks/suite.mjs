@@ -59,6 +59,12 @@ async function runOnce(configuration, run, cwd, logs) {
   // A process group lets us stop dev servers the suite leaves behind; wait for `exit`, since
   // they can hold the output pipes open.
   const child = spawn('bash', ['-c', configuration.command], { cwd, detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
+  // Detached, so Ctrl+C would not reach the suite on its own.
+  const interrupt = () => {
+    try { process.kill(-(/** @type {number} */ (child.pid)), 'SIGKILL'); } catch { /* group already gone */ }
+    process.exit(130);
+  };
+  process.once('SIGINT', interrupt).once('SIGTERM', interrupt);
   let output = '';
   child.stdout.on('data', data => { output += data; });
   child.stderr.on('data', data => { output += data; });
@@ -76,6 +82,7 @@ async function runOnce(configuration, run, cwd, logs) {
   /** @type {number | null} */
   const exitCode = await new Promise(resolve => child.once('exit', code => resolve(code)));
   const elapsedSeconds = (performance.now() - started) / 1000;
+  process.off('SIGINT', interrupt).off('SIGTERM', interrupt);
   sampling = false;
   await sampler;
   try { process.kill(-(/** @type {number} */ (child.pid)), 'SIGKILL'); } catch { /* group already gone */ }

@@ -270,6 +270,11 @@ test('keeps CLI sessions alive across subprocesses and stops the daemon', {
     assert.match(diff.text, /\+ .*value="Jo"/);
     assert.equal(await cli('text', 'output', '-s', 'fixture'), 'Updated');
     assert.equal(await cli('snapshot', '-i', '-d', '-s', 'fixture'), '(no changes)');
+    await cli('tab', 'new', url, '-s', 'fixture');
+    await assert.rejects(cli('wait', '.never-present', '--timeout', '150', '-s', 'fixture'), {
+      code: 1, stderr: /locator\.waitFor: Timeout 150ms exceeded/,
+    });
+    assert.equal(JSON.parse(await cli('tabs', '-s', 'fixture', '--json')).tabs.length, 2);
     assert.equal(await cli('sessions'), 'fixture');
     await assert.rejects(cli('click', '@e999', '-s', 'fixture'), { code: 1, stderr: /Unknown ref/ });
     assert.equal(JSON.parse(await cli('daemon', 'status', '--json')).running, true);

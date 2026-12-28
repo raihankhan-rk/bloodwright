@@ -87,10 +87,16 @@ function processAlive(pid) {
 }
 
 async function removeEmptyClaim(lock) {
-  try {
-    await rmdir(lock);
-  } catch (error) {
-    if (!['ENOENT', 'ENOTEMPTY', 'EEXIST'].includes(error.code)) throw error;
+  // Windows reports EBUSY or EPERM while another claimer has the directory open.
+  for (let attempt = 0; ; attempt++) {
+    try {
+      await rmdir(lock);
+      return;
+    } catch (error) {
+      if (['ENOENT', 'ENOTEMPTY', 'EEXIST'].includes(error.code)) return;
+      if (!['EBUSY', 'EPERM'].includes(error.code) || attempt >= 50) throw error;
+      await delay(20);
+    }
   }
 }
 

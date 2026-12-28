@@ -101,17 +101,24 @@ def _features(flags: Sequence[str], kind: str) -> list[str]:
     return [name for flag in flags if flag.startswith(prefix) for name in flag[len(prefix):].split(",") if name]
 
 
+def _feature_name(feature: str) -> str:
+    """Drop the field trial and parameters from `Name<Trial:key/value`."""
+    return re.split(r"[:<]", feature, maxsplit=1)[0]
+
+
 def _merge_features(defaults: Sequence[str], args: Sequence[str]) -> list[str]:
     """Chromium reads only the last --enable-features and --disable-features, so pass each once."""
     enabled = _features(args, "enable")
+    overridden = {_feature_name(name) for name in enabled}
     merged = {
         "enable": [*_features(defaults, "enable"), *enabled],
-        "disable": [*(name for name in _features(defaults, "disable") if name not in enabled),
+        "disable": [*(name for name in _features(defaults, "disable") if _feature_name(name) not in overridden),
                     *_features(args, "disable")],
     }
     return [
         *(flag for flag in defaults if not _FEATURE_SWITCH.match(flag)),
-        *(f"--{kind}-features={','.join(dict.fromkeys(names))}" for kind, names in merged.items() if names),
+        *(f"--{kind}-features={','.join({_feature_name(name): name for name in names}.values())}"
+          for kind, names in merged.items() if names),
         *(flag for flag in args if not _FEATURE_SWITCH.match(flag)),
     ]
 

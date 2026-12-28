@@ -91,6 +91,22 @@ test('passes each Chromium feature switch once, with caller features taking part
   assert.deepEqual(switches(launchArgs('blood', '/tmp/profile'), 'disable'), []);
 });
 
+test('matches Chromium features by name when they carry trials or parameters', () => {
+  const flags = launchArgs('chromium', '/tmp/profile', {
+    args: [
+      '--enable-features=WebUIOmniboxPopup:param/val,Caller:a/1,CDPScreenshotNewSurface<Trial',
+      '--enable-features=Caller<Study.Group:a/2',
+      '--disable-features=Translate<Trial,Translate',
+    ],
+  });
+  assert.deepEqual(flags.filter(flag => /^--(?:enable|disable)-features=/.test(flag)), [
+    '--enable-features=CDPScreenshotNewSurface<Trial,'
+      + (process.platform === 'linux' ? 'NetworkServiceInProcess2,' : '')
+      + 'WebUIOmniboxPopup:param/val,Caller<Study.Group:a/2',
+    '--disable-features=WebUIOmniboxAimPopup,Translate',
+  ]);
+});
+
 test('reports invalid and unavailable direct endpoints', async (t) => {
   await assert.rejects(connectDirect('file:///tmp/browser'), /CDP URL/);
   const server = createServer((_, response) => response.writeHead(404).end());

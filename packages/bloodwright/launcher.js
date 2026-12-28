@@ -136,13 +136,19 @@ function features(flags, kind) {
   return flags.filter(flag => flag.startsWith(prefix)).flatMap(flag => flag.slice(prefix.length).split(',')).filter(Boolean);
 }
 
+// Drops the field trial and parameters from `Name<Trial:key/value`.
+function featureName(feature) {
+  return feature.split(/[:<]/, 1)[0];
+}
+
 // Chromium reads only the last --enable-features and --disable-features, so pass each once.
 function mergeFeatures(defaults, args) {
   const enabled = features(args, 'enable');
+  const overridden = new Set(enabled.map(featureName));
   const merged = Object.entries({
     enable: [...features(defaults, 'enable'), ...enabled],
-    disable: [...features(defaults, 'disable').filter(name => !enabled.includes(name)), ...features(args, 'disable')],
-  }).flatMap(([kind, names]) => names.length ? ['--' + kind + '-features=' + [...new Set(names)].join(',')] : []);
+    disable: [...features(defaults, 'disable').filter(name => !overridden.has(featureName(name))), ...features(args, 'disable')],
+  }).flatMap(([kind, names]) => names.length ? ['--' + kind + '-features=' + [...new Map(names.map(name => [featureName(name), name])).values()].join(',')] : []);
   const others = flags => flags.filter(flag => !featureSwitch.test(flag));
   return [...others(defaults), ...merged, ...others(args)];
 }

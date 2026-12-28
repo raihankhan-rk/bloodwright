@@ -104,6 +104,19 @@ class LauncherTests(unittest.TestCase):
         self.assertEqual(switches(stock, "enable"), ["--enable-features=CDPScreenshotNewSurface"])
         self.assertEqual(switches(stock, "disable"), [])
 
+    def test_features_match_by_name_with_trials_or_parameters(self):
+        flags = launch_args("chromium", "/tmp/profile", args=[
+            "--enable-features=WebUIOmniboxPopup:param/val,Caller:a/1,CDPScreenshotNewSurface<Trial",
+            "--enable-features=Caller<Study.Group:a/2",
+            "--disable-features=Translate<Trial,Translate",
+        ])
+        network = "NetworkServiceInProcess2," if sys.platform.startswith("linux") else ""
+        self.assertEqual([flag for flag in flags if "-features=" in flag], [
+            f"--enable-features=CDPScreenshotNewSurface<Trial,{network}WebUIOmniboxPopup:param/val,"
+            "Caller<Study.Group:a/2",
+            "--disable-features=WebUIOmniboxAimPopup,Translate",
+        ])
+
     def test_startup_failure(self):
         with self.assertRaisesRegex(RuntimeError, "exited .* before"):
             launch_direct(executable_path=sys.executable, timeout=3000)

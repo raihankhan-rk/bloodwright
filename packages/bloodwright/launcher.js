@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process';
 import { constants } from 'node:fs';
-import { access, mkdtemp, readFile, rm, stat } from 'node:fs/promises';
+import { access, mkdtemp, readdir, readFile, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, delimiter, isAbsolute, join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -240,19 +240,35 @@ function signalProcess(child, signal, group = false) {
   }
 }
 
-function groupAlive(pid) {
+export async function linuxGroupHasLiveProcesses(pgid, proc = '/proc') {
+  const pids = (await readdir(proc)).filter(name => /^\d+$/.test(name));
+  for (let i = 0; i < pids.length; i += 64) {
+    const stats = await Promise.all(pids.slice(i, i + 64).map(pid =>
+      readFile(join(proc, pid, 'stat'), 'utf8').catch(error => {
+        if (['ENOENT', 'ESRCH', 'EACCES', 'EPERM'].includes(error.code)) return '';
+        throw error;
+      })));
+    for (const stat of stats) {
+      const [state, , group] = stat.slice(stat.lastIndexOf(')') + 2).split(' ');
+      if (Number(group) === pgid && state !== 'Z' && state !== 'X') return true;
+    }
+  }
+  return false;
+}
+
+async function groupAlive(pid) {
   try {
     process.kill(-pid, 0);
-    return true;
   } catch (error) {
     if (error.code !== 'ESRCH') throw error;
     return false;
   }
+  return process.platform !== 'linux' || linuxGroupHasLiveProcesses(pid);
 }
 
 async function groupExitsWithin(pid, ms) {
   const deadline = performance.now() + ms;
-  while (groupAlive(pid)) {
+  while (await groupAlive(pid)) {
     const remaining = deadline - performance.now();
     if (remaining <= 0) return false;
     await delay(Math.min(50, remaining));

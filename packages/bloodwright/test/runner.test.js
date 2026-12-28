@@ -104,6 +104,16 @@ test('runner exercises workflow locators, hook order, and fresh contexts in a si
         await input.type('Boots');
         await button.click();
         await expect(input).toHaveValue('');
+        await input.fill(' ABC  DEF ');
+        await expect(input).toHaveValue(' ABC  DEF ');
+        await expect(input).not.toHaveValue('ABC DEF', { timeout: 100 });
+        await expect(input).toHaveValue(/^ ABC  DEF $/);
+        await page.evaluate(() => document.querySelector('input').setAttribute('data-value', ' x  y '));
+        await expect(input).toHaveAttribute('data-value', ' x  y ');
+        await expect(input).not.toHaveAttribute('data-value', 'x y', { timeout: 100 });
+        await expect(input).toHaveAttribute('data-value', /^ x  y $/);
+        await expect(input).not.toHaveAttribute('data-missing');
+        await input.fill('');
         const rows = page.locator('ul').getByRole('listitem');
         await expect(rows).toHaveCount(3);
         expect(await rows.allTextContents()).toEqual([' Passport', 'Zoë', 'Boots']);

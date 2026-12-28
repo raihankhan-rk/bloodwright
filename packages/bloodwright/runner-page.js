@@ -11,6 +11,10 @@ function matches(actual, expected, contains = false) {
   return contains ? normalize(actual).includes(normalize(expected)) : normalize(actual) === normalize(expected);
 }
 
+function matchesExact(actual, expected) {
+  return expected instanceof RegExp ? new RegExp(expected).test(actual) : actual === expected;
+}
+
 async function poll(probe, timeout, message, signal) {
   const ms = operationTimeout(timeout);
   const deadline = ms ? performance.now() + ms : Infinity;
@@ -360,10 +364,10 @@ export function expect(actual, negated = false) {
       toContainText: web('toContainText', async expected => Array.isArray(expected)
         ? compareTexts(await actual.allTextContents(), expected, true)
         : read(result => matches(result.text, expected, true))),
-      toHaveValue: web('toHaveValue', expected => read(result => result.value === undefined ? undefined : matches(result.value, expected))),
+      toHaveValue: web('toHaveValue', expected => read(result => result.value === undefined ? undefined : matchesExact(result.value, expected))),
       toHaveCount: web('toHaveCount', async expected => await actual.count() === expected),
       toHaveAttribute: (name, expected, { timeout } = {}) => retry('toHaveAttribute', name, timeout,
-        () => read(({ attribute }) => attribute !== null && (expected === undefined || matches(attribute, expected)), name)),
+        () => read(({ attribute }) => attribute !== null && (expected === undefined || matchesExact(attribute, expected)), name)),
       toBeChecked: state('toBeChecked', () => read(result => result.checked)),
       toBeDisabled: state('toBeDisabled', () => read(result => !result.enabled)),
       toBeEnabled: state('toBeEnabled', () => read(result => result.enabled)),

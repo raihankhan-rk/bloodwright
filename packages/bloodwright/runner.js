@@ -198,7 +198,7 @@ async function execute(cases, options) {
   const results = [];
   if (!cases.length) return results;
   const { timeout, ...launchOptions } = options;
-  const client = await launchDirect({ ...launchOptions, timeout });
+  const client = await launchDirect(launchOptions);
   const remaining = new Map();
   const started = new Map();
   for (const { groups } of cases) for (const group of groups) remaining.set(group, (remaining.get(group) ?? 0) + 1);

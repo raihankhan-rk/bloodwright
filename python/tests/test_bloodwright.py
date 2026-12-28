@@ -91,6 +91,19 @@ class LauncherTests(unittest.TestCase):
             with self.subTest(flag=flag), self.assertRaisesRegex(ValueError, "override"):
                 launch_args("chromium", "/tmp/profile", args=[flag])
 
+    def test_feature_switches_are_passed_once(self):
+        def switches(flags, kind):
+            return [flag for flag in flags if flag.startswith(f"--{kind}-features=")]
+
+        flags = launch_args("chromium", "/tmp/profile",
+                            args=["--enable-features=Caller,WebUIOmniboxPopup", "--disable-features=Translate"])
+        [enabled] = switches(flags, "enable")
+        self.assertRegex(enabled, r"CDPScreenshotNewSurface.*Caller,WebUIOmniboxPopup$")
+        self.assertEqual(switches(flags, "disable"), ["--disable-features=WebUIOmniboxAimPopup,Translate"])
+        stock = launch_args("chromium", "/tmp/profile", low_memory=False)
+        self.assertEqual(switches(stock, "enable"), ["--enable-features=CDPScreenshotNewSurface"])
+        self.assertEqual(switches(stock, "disable"), [])
+
     def test_startup_failure(self):
         with self.assertRaisesRegex(RuntimeError, "exited .* before"):
             launch_direct(executable_path=sys.executable, timeout=3000)

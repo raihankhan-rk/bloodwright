@@ -129,7 +129,7 @@ async function claim(dir, pidFile) {
           await rename(candidate, lock);
           break;
         } catch (error) {
-          if (!['EEXIST', 'ENOTEMPTY', 'EPERM'].includes(error.code)) throw error;
+          if (!['EBUSY', 'EEXIST', 'ENOTEMPTY', 'EPERM'].includes(error.code)) throw error;
         }
       }
       if (Date.now() >= deadline) throw new Error('Timed out claiming daemon directory: ' + dir);

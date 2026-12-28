@@ -117,7 +117,7 @@ function proxyArgs(proxy) {
   ];
 }
 
-export function opensPage(args = []) {
+function opensPage(args = []) {
   return args.some((arg) => {
     const value = arg.trim();
     return /^--?app=/.test(value) || (value !== '' && !value.startsWith('-') && !(windows && value.startsWith('/')));
@@ -196,10 +196,13 @@ export async function launchBrowser(options = {}) {
   const browser = await discoverBrowser(options);
   const profile = await mkdtemp(join(tmpdir(), 'bloodwright-'));
   let child;
+  let startupPage;
   try {
     // Chromium exits when this pipe closes, so it cannot outlive a killed or crashed parent.
     const pipe = browser.engine === 'chromium';
     const flags = launchArgs(browser.engine, profile, options);
+    // Blood Browser's own `about:blank` does not count; only a page the caller asked for does.
+    startupPage = pipe ? !flags.includes('--no-startup-window') : opensPage(options.args);
     child = spawn(browser.executablePath, pipe ? ['--remote-debugging-pipe', ...flags] : flags, {
       env: { ...process.env, ...options.env },
       stdio: ['ignore', 'ignore', 'pipe', ...(pipe ? ['pipe', 'pipe'] : [])],
@@ -257,7 +260,7 @@ export async function launchBrowser(options = {}) {
       });
       const [port, path = ''] = activePort.trim().split(/\r?\n/);
       const endpoint = localEndpoint(port, path) ?? advertised;
-      if (endpoint) return { endpoint, pid: child.pid, close };
+      if (endpoint) return { endpoint, pid: child.pid, close, startupPage };
       const poll = new AbortController();
       await Promise.race([
         announced,

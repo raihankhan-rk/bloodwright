@@ -1,6 +1,6 @@
 import { mkdir } from 'node:fs/promises';
 import { resolve } from 'node:path';
-import { launchBrowser, opensPage } from './launcher.js';
+import { launchBrowser } from './launcher.js';
 
 const supportedOptions = new Set([
   'engine', 'executablePath', 'channel', 'cdpUrl', 'headless', 'args', 'ignoreDefaultArgs', 'chromiumSandbox',
@@ -43,8 +43,8 @@ export async function launch(browserType, options = {}, { useProxy = () => undef
   const local = await launchBrowser(options);
   try {
     const browser = await connect(local.endpoint);
-    // A page opened by `args` lives in the default context, so it has to stay reachable.
-    if (!opensPage(options.args)) hideDefaultContext(browser);
+    // A startup page lives in the default context, so it has to stay reachable.
+    if (!local.startupPage) hideDefaultContext(browser);
     browser.once('disconnected', () => { void local.close().catch(() => {}); });
     const close = browser.close.bind(browser);
     browser.close = async (...args) => {

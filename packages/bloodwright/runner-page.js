@@ -21,6 +21,7 @@ async function poll(probe, timeout, message, signal) {
   for (let interval = 8;; interval = Math.min(100, interval * 2)) {
     signal?.throwIfAborted();
     const result = await probe();
+    signal?.throwIfAborted();
     if (result !== undefined) return result;
     const remaining = deadline - performance.now();
     if (remaining <= 0) throw new Error(message);

@@ -1,4 +1,4 @@
-import { AsyncLocalStorage } from 'node:async_hooks';
+import { AsyncLocalStorage, createHook } from 'node:async_hooks';
 import { fork } from 'node:child_process';
 import { readdir, realpath, stat } from 'node:fs/promises';
 import { register } from 'node:module';
@@ -12,6 +12,15 @@ export { expect, Locator, Page } from './runner-page.js';
 
 const hookNames = ['beforeEach', 'afterEach', 'beforeAll', 'afterAll'];
 const runtime = new AsyncLocalStorage();
+const timerHook = createHook({
+  init(id, type, _trigger, timer) {
+    if (type !== 'Timeout') return;
+    const scope = runtime.getStore();
+    if (!scope) return;
+    if (scope.timedOut) timer.unref();
+    else scope.timers?.add(timer);
+  },
+});
 class Skip extends Error {}
 let current;
 let collection = 0;
@@ -133,15 +142,21 @@ async function collect(files) {
 
 async function withTimeout(fn, timeout, title) {
   const controller = new AbortController();
-  const timer = timeout ? setTimeout(() => controller.abort(new Error('Timed out after ' + timeout + ' ms: ' + title)), timeout) : undefined;
+  const scope = { signal: controller.signal, timers: timeout ? new Set() : undefined, timedOut: false };
+  const timer = timeout ? setTimeout(() => {
+    scope.timedOut = true;
+    controller.abort(new Error('Timed out after ' + timeout + ' ms: ' + title));
+    for (const pending of scope.timers) clearTimeout(pending);
+  }, timeout) : undefined;
   let abort;
   const canceled = new Promise((_, reject) => {
     abort = () => reject(controller.signal.reason);
     controller.signal.addEventListener('abort', abort, { once: true });
   });
-  try { return await Promise.race([canceled, runtime.run(controller.signal, fn, controller.signal)]); }
+  try { return await Promise.race([canceled, runtime.run(scope, fn, controller.signal)]); }
   finally {
     clearTimeout(timer);
+    scope.timers = undefined;
     controller.signal.removeEventListener('abort', abort);
     controller.abort();
   }
@@ -177,7 +192,7 @@ async function execute(cases, options) {
     let page;
     try {
       const pageOptions = Object.assign({ timeout }, ...groups.map(group => group.options));
-      page = await Page.create(client, browserContextId, pageOptions, () => runtime.getStore());
+      page = await Page.create(client, browserContextId, pageOptions, () => runtime.getStore()?.signal);
       const fixtures = { page };
       const entered = [];
       const errors = [];
@@ -210,6 +225,7 @@ async function execute(cases, options) {
       await client.send('Target.disposeBrowserContext', { browserContextId });
     }
   }
+  timerHook.enable();
   try {
     for (const entry of cases) {
       let result;
@@ -230,7 +246,10 @@ async function execute(cases, options) {
       }
       results.push(result);
     }
-  } finally { await client.close(); }
+  } finally {
+    timerHook.disable();
+    await client.close();
+  }
   return results;
 }
 

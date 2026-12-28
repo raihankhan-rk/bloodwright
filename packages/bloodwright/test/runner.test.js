@@ -178,3 +178,24 @@ test('runner shards selected tests over two child processes and reports assertio
     return true;
   });
 });
+
+test('timed-out in-process tests and workers release live timers and stop polling', live, async (t) => {
+  const { path } = await spec(t, `
+    import { setInterval } from 'node:timers';
+    import { test, expect } from '@playwright/test';
+    test('interval', async ({ page }) => {
+      setInterval(() => {}, 10);
+      setTimeout(() => {}, 60_000);
+      await expect(page.getByText('never')).toBeVisible({ timeout: 0 });
+    });
+    test('second', () => {});
+  `);
+  for (const workers of ['1', '2']) {
+    await assert.rejects(run(path, '--workers', workers, '--executable-path', executablePath, '--timeout', '200'), error => {
+      assert.equal(error.code, 1);
+      assert.match(error.stderr, /Timed out after 200 ms: .*interval/);
+      assert.match(error.stdout, /1 passed, 1 failed, 0 skipped/);
+      return true;
+    });
+  }
+});

@@ -139,7 +139,29 @@ class DirectPage extends EventEmitter {
   bringToFront() { return this.send('Page.bringToFront'); }
 
   async evaluate(expression) {
-    return evaluated(await this.send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true }));
+    const response = await this.send('Runtime.evaluate', { expression, awaitPromise: true });
+    const value = evaluated(response);
+    const objectId = response.result.objectId;
+    if (!objectId) return value;
+    try {
+      const json = evaluated(await this.send('Runtime.callFunctionOn', {
+        objectId, returnByValue: true,
+        functionDeclaration: function () {
+          const ancestors = [];
+          return JSON.stringify(this, function (_, item) {
+            if (typeof item === 'bigint') return item.toString();
+            if (!item || typeof item !== 'object') return item;
+            while (ancestors.length && ancestors.at(-1) !== this) ancestors.pop();
+            if (ancestors.includes(item)) return '[Circular]';
+            ancestors.push(item);
+            return item;
+          });
+        }.toString(),
+      }));
+      return json === undefined ? undefined : JSON.parse(json);
+    } finally {
+      await this.release(objectId);
+    }
   }
 
   title() { return this.evaluate('document.title'); }

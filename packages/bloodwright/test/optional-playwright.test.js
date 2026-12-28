@@ -149,6 +149,15 @@ test('packed CLI opens, acts on refs and CSS, navigates, and closes without Play
   assert.match(await run('snapshot', '--diff'), /\+ .*value="Ada"/);
   assert.equal(await run('text', 'output'), 'Updated');
   assert.equal(await run('eval', 'confirm("Continue?")', '--timeout', '2000'), 'false');
+  const complex = `(${() => {
+    const shared = { count: 12345678901234567890n };
+    const value = { a: shared, b: shared };
+    value.self = value;
+    return value;
+  }})()`;
+  assert.deepEqual(JSON.parse(await run('eval', complex, '--json')), {
+    value: { a: { count: '12345678901234567890' }, b: { count: '12345678901234567890' }, self: '[Circular]' },
+  });
   await assert.rejects(run('text', '['), /not a valid selector/);
   await assert.rejects(run('click', '@e999'), /Unknown ref/);
   assert.equal(JSON.parse(await run('tab', 'new', url + '/next', '--json')).title, 'Next');

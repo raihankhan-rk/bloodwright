@@ -222,6 +222,25 @@ test('contains MCP screenshot paths inside the configured directory', { timeout:
   }
 });
 
+test('queues a screenshot with an output path before a later tab switch in the batch', { timeout: 5_000 }, async (t) => {
+  let activeTab = 0;
+  let capturedTab;
+  const { input, rpc } = mockServer(t, {
+    screenshot({ path }) { capturedTab = activeTab; return { path }; },
+    switchTab({ index }) { activeTab = index; },
+  });
+  const call = (id, name, args) => ({ jsonrpc: '2.0', id, method: 'tools/call', params: { name, arguments: args } });
+  input.write(JSON.stringify([
+    call('shot', 'browser_screenshot', { path: 'fixture.png' }),
+    call('switch', 'browser_switch_tab', { index: 1 }),
+  ]) + '\n');
+  const responses = await rpc.read();
+  assert.deepEqual(responses.map(({ id }) => id), ['shot', 'switch']);
+  assert.equal(responses.some(({ result }) => result?.isError), false);
+  assert.equal(capturedTab, 0);
+  assert.equal(activeTab, 1);
+});
+
 test('limits JSON-RPC lines by bytes and recovers after discarding oversized input', { timeout: 5_000 }, async (t) => {
   const { input, rpc } = mockServer(t);
   const ping = JSON.stringify({ jsonrpc: '2.0', id: 'limit', method: 'ping' });

@@ -1,4 +1,4 @@
-import { lstat, realpath } from 'node:fs/promises';
+import { lstatSync, realpathSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import manifest from './package.json' with { type: 'json' };
 import { SessionManager } from './session.js';
@@ -89,24 +89,16 @@ function inside(root, path) {
   return subpath !== '..' && !subpath.startsWith('..' + sep) && !isAbsolute(subpath);
 }
 
-async function statIfPresent(path) {
+function canonicalPath(path) {
   try {
-    return await lstat(path);
+    return realpathSync(path);
   } catch (error) {
-    if (error.code !== 'ENOENT') throw error;
+    if (error.code !== 'ENOENT' || dirname(path) === path || lstatSync(path, { throwIfNoEntry: false })) throw error;
+    return join(canonicalPath(dirname(path)), basename(path));
   }
 }
 
-async function canonicalPath(path) {
-  try {
-    return await realpath(path);
-  } catch (error) {
-    if (error.code !== 'ENOENT' || dirname(path) === path || await statIfPresent(path)) throw error;
-    return join(await canonicalPath(dirname(path)), basename(path));
-  }
-}
-
-async function screenshotPath(path, root) {
+function screenshotPath(path, root) {
   const target = resolve(root, path);
   const parts = path.split(process.platform === 'win32' ? /[\\/]/ : '/');
   const validParts = process.platform !== 'win32' || relative(root, target).split(sep)
@@ -115,11 +107,11 @@ async function screenshotPath(path, root) {
   if (!path || path.includes('\0') || parts.includes('..') || !validParts || target === root || !inside(root, target)) {
     throw new Error(message);
   }
-  const canonicalRoot = await canonicalPath(root);
-  const parent = await canonicalPath(dirname(target));
+  const canonicalRoot = canonicalPath(root);
+  const parent = canonicalPath(dirname(target));
   if (!inside(canonicalRoot, parent)) throw new Error(message);
   const output = join(parent, basename(target));
-  const existing = await statIfPresent(output);
+  const existing = lstatSync(output, { throwIfNoEntry: false });
   if (existing && (!existing.isFile() || existing.nlink > 1)) throw new Error(message);
   return output;
 }
@@ -162,7 +154,7 @@ async function callTool(manager, defaults, policy, params) {
     if (args.url !== undefined) validateUrl(args.url, 'url', policy.allowUnsafeUrls);
     if (args.cdpUrl !== undefined) validateUrl(args.cdpUrl, 'cdpUrl', policy.allowUnsafeUrls);
     const options = { session: defaults.defaultSession, timeout: defaults.defaultTimeout, ...args };
-    if (args.path !== undefined) options.path = await screenshotPath(args.path, policy.outputDir);
+    if (args.path !== undefined) options.path = screenshotPath(args.path, policy.outputDir);
     if (method === 'open') {
       options.engine ??= defaults.defaultEngine;
       options.headless ??= defaults.defaultHeadless;

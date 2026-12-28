@@ -76,7 +76,8 @@ test('builds isolated launch flags with opt-out memory flags and rejects conflic
 const playwrightDisabled = '--disable-features=AvoidUnnecessaryBeforeUnloadCheckSync,DestroyProfileOnBrowserClose,'
   + 'HttpsUpgrades,HttpsFirstBalancedModeAutoEnable,LensOverlay,MediaRouter,PaintHolding,'
   + 'SuppressFullscreenFromUnfocusedView,ThirdPartyStoragePartitioning,AvoidCorsURLLoaderRestartOnRedirect,'
-  + 'OptimizationHints,NetworkTimeServiceQuerying,AimEnabled,PreconnectToSearch';
+  + 'OptimizationHints,NetworkTimeServiceQuerying,AimEnabled,PreconnectToSearch,TcpPortRandomizationWin,'
+  + 'msForceBrowserSignIn,msEdgeUpdateLaunchServicesPreferredVersion';
 
 test('passes each Chromium feature switch once, with caller features taking part', () => {
   const switches = (flags, kind) => flags.filter(flag => flag.startsWith('--' + kind + '-features='));
@@ -90,7 +91,7 @@ test('passes each Chromium feature switch once, with caller features taking part
   assert.match(disabled, /^--disable-features=\w.*PaintHolding,.*,WebUIOmniboxAimPopup,Translate$/);
 
   const stock = launchArgs('chromium', '/tmp/profile', { lowMemory: false });
-  assert.deepEqual(switches(stock, 'enable'), ['--enable-features=CDPScreenshotNewSurface']);
+  assert.deepEqual(switches(stock, 'enable'), ['--enable-features=CDPScreenshotNewSurface,SkipListAccountsWithoutGaiaCookies']);
   assert.deepEqual(switches(stock, 'disable'), [playwrightDisabled]);
   assert.ok(!stock.includes('--disable-back-forward-cache'));
   assert.deepEqual(switches(launchArgs('blood', '/tmp/profile'), 'disable'), []);
@@ -105,7 +106,7 @@ test('matches Chromium features by name when they carry trials or parameters', (
     ],
   });
   assert.deepEqual(flags.filter(flag => /^--(?:enable|disable)-features=/.test(flag)), [
-    '--enable-features=CDPScreenshotNewSurface<Trial,'
+    '--enable-features=CDPScreenshotNewSurface<Trial,SkipListAccountsWithoutGaiaCookies,'
       + (process.platform === 'linux' ? 'NetworkServiceInProcess2,' : '')
       + 'WebUIOmniboxPopup:param/val,Caller<Study.Group:a/2',
     playwrightDisabled + ',WebUIOmniboxAimPopup,Translate',

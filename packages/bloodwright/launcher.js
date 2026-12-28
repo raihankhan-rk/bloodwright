@@ -35,7 +35,8 @@ const chromiumAutomationFlags = [
     'HttpsFirstBalancedModeAutoEnable', 'LensOverlay', 'MediaRouter', 'PaintHolding',
     'SuppressFullscreenFromUnfocusedView', 'ThirdPartyStoragePartitioning',
     'AvoidCorsURLLoaderRestartOnRedirect', 'OptimizationHints', 'NetworkTimeServiceQuerying',
-    'AimEnabled', 'PreconnectToSearch',
+    'AimEnabled', 'PreconnectToSearch', 'TcpPortRandomizationWin', 'msForceBrowserSignIn',
+    'msEdgeUpdateLaunchServicesPreferredVersion',
   ].join(','),
 ];
 // Playwright's headless extras: no overlay scrollbars, and a mouse-like hover/pointer.
@@ -153,7 +154,7 @@ function mediaArgs(autoplay, muteAudio) {
   ];
 }
 
-function opensPage(args = []) {
+export function opensPage(args = []) {
   return args.some((arg) => {
     const value = arg.trim();
     return /^--?app=/.test(value) || (value !== '' && !value.startsWith('-') && !(windows && value.startsWith('/')));
@@ -209,7 +210,7 @@ export function launchArgs(engine, profile, {
       '--no-first-run', '--no-default-browser-check',
       ...chromiumAutomationFlags,
       ...(opensPage(args) ? [] : ['--no-startup-window']),
-      '--disable-dev-shm-usage', '--enable-features=CDPScreenshotNewSurface',
+      '--disable-dev-shm-usage', '--enable-features=CDPScreenshotNewSurface,SkipListAccountsWithoutGaiaCookies',
       ...(lowMemory ? chromiumLowMemoryFlags : []),
     ]), args)),
   ];

@@ -73,6 +73,21 @@ test('runner restores normal ESM imports after discovery succeeds or throws', as
   }
 });
 
+test('runner rejects repeat in-process runs instead of dropping setup registrations', async (t) => {
+  const { path, root } = await spec(t, 'import "./setup.mjs";');
+  await writeFile(join(root, 'setup.mjs'), `
+    import { test } from '@playwright/test';
+    test.skip('registered by setup', () => {});
+  `);
+  await exec(process.execPath, ['--input-type=module', '--eval', `
+    import assert from 'node:assert/strict';
+    import { runTests } from 'bloodwright-core/runner';
+    const paths = [${JSON.stringify(path)}];
+    assert.deepEqual(await runTests(paths), { passed: 0, failed: 0, skipped: 1 });
+    await assert.rejects(runTests(paths), /one run per process/);
+  `], { cwd: fileURLToPath(new URL('../', import.meta.url)), timeout: 10_000 });
+});
+
 test('runner exercises workflow locators, hook order, and fresh contexts in a single process', live, async (t) => {
   const { path } = await spec(t, `
     import { test, expect } from '@playwright/test';

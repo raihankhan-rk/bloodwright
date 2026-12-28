@@ -110,6 +110,7 @@ export const test: TestDefinition & {
   afterAll: Hook<Record<string, never>>;
 };
 export default test;
+/** Runs specs once per process. Start a new process for another run. */
 export function runTests(paths?: string[], options?: LaunchOptions & { workers?: number }): Promise<{
   passed: number;
   failed: number;

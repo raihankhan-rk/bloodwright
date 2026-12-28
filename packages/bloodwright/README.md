@@ -70,6 +70,8 @@ The package is ES modules only: on Node.js older than 22.12, set `"type": "modul
 
 This runner supports the `page` fixture, CSS and basic DOM role/text locators, hooks, and `test.use({ viewport, baseURL })`. It does not load Playwright configs or support Playwright projects, custom fixtures, or the full Playwright API. Keep using `playwright test` with the adapter for those features.
 
+The programmatic `runTests()` entry point supports one run per process. Start a new process for each run so imported setup modules execute again.
+
 For raw CDP without Playwright:
 
 ```ts

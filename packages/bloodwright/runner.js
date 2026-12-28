@@ -25,7 +25,7 @@ const timerHook = createHook({
 });
 class Skip extends Error {}
 let current;
-let collection = 0;
+let collected = false;
 
 function activeSuite() {
   if (!current) throw new Error('Register tests and hooks while loading a spec with bloodwright test');
@@ -108,7 +108,6 @@ async function specFiles(paths) {
 }
 
 let loaderPort;
-let collecting = false;
 async function setLoaderActive(active) {
   if (!loaderPort) {
     const { port1, port2 } = new MessageChannel();
@@ -124,28 +123,24 @@ async function setLoaderActive(active) {
 }
 
 async function collect(files) {
-  if (collecting) throw new Error('Cannot collect multiple lightweight runs concurrently');
-  collecting = true;
+  if (collected) throw new Error('The lightweight runner supports one run per process; start a new process to run again');
+  collected = true;
   try {
     await setLoaderActive(true);
     return await importSpecs(files);
   } finally {
-    try { if (loaderPort) await setLoaderActive(false); }
-    finally { collecting = false; }
+    if (loaderPort) await setLoaderActive(false);
   }
 }
 
 async function importSpecs(files) {
-  const run = ++collection;
   const cases = [];
   const ids = new Set();
   for (const file of files) {
     const root = suite(relative(process.cwd(), file));
     current = root;
     try {
-      const url = pathToFileURL(file);
-      if (run > 1) url.searchParams.set('bloodwright-run', run);
-      await import(url.href);
+      await import(pathToFileURL(file).href);
     } finally { current = undefined; }
     function walk(group, parents, skipped, focused) {
       const groups = [...parents, group];

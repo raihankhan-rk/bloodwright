@@ -114,6 +114,43 @@ test('recovers stale claims, but preserves profiles with live owners', async () 
   }
 });
 
+test('starts the daemon while preserving an old profile still in use', {
+  skip: process.platform !== 'linux' && 'Requires Linux /proc',
+  timeout: 15_000,
+}, async () => {
+  const daemonDir = await mkdtemp(join(tmpdir(), 'bw-retained-'));
+  const profiles = join(daemonDir, 'profiles');
+  const held = 'chromium-0-ABC123';
+  const unused = 'chromium-0-DEF456';
+  const profile = join(profiles, held, 'profile');
+  let server;
+  let processExited;
+  let holder;
+  try {
+    await mkdir(profile, { recursive: true, mode: 0o700 });
+    await mkdir(join(profiles, unused));
+    holder = spawn(process.execPath, [
+      '-e', 'console.log("ready"); setInterval(() => {}, 60_000)', '--', '--user-data-dir=' + profile,
+    ], { stdio: ['ignore', 'pipe', 'inherit'] });
+    processExited = once(holder, 'exit');
+    await once(holder.stdout, 'data');
+    server = await startDaemonServer({ daemonDir });
+    assert.equal((await getDaemonStatus({ daemonDir })).running, true);
+    assert.deepEqual(await readdir(profiles), [held]);
+
+    holder.kill();
+    await processExited;
+    await server.stop();
+    server = await startDaemonServer({ daemonDir });
+    assert.deepEqual(await readdir(profiles), []);
+  } finally {
+    holder?.kill();
+    await processExited;
+    await server?.stop();
+    await rm(daemonDir, { recursive: true, force: true });
+  }
+});
+
 test('cancels timed-out queued and running work and handles client disconnects', {
   ...live, skip: live.skip || (process.platform === 'win32' && 'Requires a Unix socket'),
 }, async () => {

@@ -125,7 +125,8 @@ async function removeDirectories(paths) {
   for (const path of paths) await rm(path, { recursive: true, force: true, maxRetries: 3 });
 }
 
-async function chromiumUsesProfiles(profiles) {
+async function chromiumProfilesInUse(profiles) {
+  const inUse = new Set();
   const pids = (await readdir('/proc')).filter(name => /^\d+$/.test(name));
   for (let i = 0; i < pids.length; i += 64) {
     const cmdlines = await Promise.all(pids.slice(i, i + 64)
@@ -133,21 +134,27 @@ async function chromiumUsesProfiles(profiles) {
         if (!['ENOENT', 'ESRCH', 'EACCES', 'EPERM'].includes(error.code)) throw error;
         return '';
       })));
-    if (cmdlines.some(cmdline => cmdline.split('\0').some(arg => profiles.has(arg)))) return true;
+    for (const cmdline of cmdlines) {
+      for (const arg of cmdline.split('\0')) {
+        if (profiles.has(arg)) inUse.add(profiles.get(arg));
+      }
+    }
   }
-  return false;
+  return inUse;
 }
 
 async function cleanupProfiles(profileDir) {
   const stale = await deadDirectories(profileDir, /^chromium-(\d+)-[\da-z]{6}$/i);
   if (stale.length && process.platform === 'linux') {
     // Pipe EOF stops Chrome asynchronously. Removing a profile while Chrome still uses it can leave new files behind.
-    const profiles = new Set(stale.map(path => '--user-data-dir=' + join(path, 'profile')));
+    const profiles = new Map(stale.map(path => ['--user-data-dir=' + join(path, 'profile'), path]));
     const deadline = performance.now() + 4_000;
-    while (await chromiumUsesProfiles(profiles)) {
-      if (performance.now() >= deadline) throw new Error('Previous daemon Chromium processes did not exit');
+    let inUse = await chromiumProfilesInUse(profiles);
+    while (inUse.size && performance.now() < deadline) {
       await delay(50);
+      inUse = await chromiumProfilesInUse(profiles);
     }
+    return removeDirectories(stale.filter(path => !inUse.has(path)));
   }
   await removeDirectories(stale);
 }

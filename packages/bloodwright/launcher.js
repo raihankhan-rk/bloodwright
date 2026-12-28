@@ -240,6 +240,26 @@ function signalProcess(child, signal, group = false) {
   }
 }
 
+function groupAlive(pid) {
+  try {
+    process.kill(-pid, 0);
+    return true;
+  } catch (error) {
+    if (error.code !== 'ESRCH') throw error;
+    return false;
+  }
+}
+
+async function groupExitsWithin(pid, ms) {
+  const deadline = performance.now() + ms;
+  while (groupAlive(pid)) {
+    const remaining = deadline - performance.now();
+    if (remaining <= 0) return false;
+    await delay(Math.min(50, remaining));
+  }
+  return true;
+}
+
 async function exitsWithin(exited, ms) {
   const controller = new AbortController();
   try {
@@ -298,11 +318,17 @@ export async function launchBrowser(options = {}) {
   function close() {
     return cleanup ??= (async () => {
       try {
-        signalProcess(child, 'SIGTERM');
-        if (!await exitsWithin(closed, 4000)) {
-          signalProcess(child, 'SIGKILL', true);
-          if (!await exitsWithin(closed, 4000)) throw new Error('Browser did not exit');
+        if (child.pid && !windows) {
+          signalProcess(child, 'SIGTERM', true);
+          if (!await groupExitsWithin(child.pid, 4000)) {
+            signalProcess(child, 'SIGKILL', true);
+            if (!await groupExitsWithin(child.pid, 4000)) throw new Error('Browser process group did not exit');
+          }
+        } else {
+          signalProcess(child, 'SIGTERM');
+          if (!await exitsWithin(closed, 4000)) signalProcess(child, 'SIGKILL');
         }
+        if (!await exitsWithin(closed, 4000)) throw new Error('Browser did not exit');
       } finally {
         await rm(profile, { recursive: true, force: true, maxRetries: 3 });
       }

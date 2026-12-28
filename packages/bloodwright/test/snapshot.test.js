@@ -31,6 +31,38 @@ test('formats a tree, flattening ignored and structural nodes without losing des
   assert.deepEqual(formatAriaTree([]), { text: '', lines: [], refs: new Map() });
 });
 
+test('drops text that repeats its parent and inlines lone text into unnamed parents', () => {
+  const text = (nodeId, name) => ({ nodeId, role: { value: 'StaticText' }, name: { value: name }, childIds: [nodeId + 'i'] });
+  const { lines } = formatAriaTree([
+    { nodeId: '1', role: { value: 'RootWebArea' }, name: { value: 'Shop' }, childIds: ['2', '4', '5', '9', '11', '13'] },
+    { nodeId: '2', role: { value: 'link' }, name: { value: 'Add Ceramic mug' }, backendDOMNodeId: 2, childIds: ['3a', '3b'] },
+    text('3a', 'Add '), text('3b', 'Ceramic mug'),
+    { nodeId: '3ai', role: { value: 'InlineTextBox' }, name: { value: 'Add ' } },
+    text('4', ' \n '),
+    { nodeId: '5', role: { value: 'paragraph' }, childIds: ['6', '7'] },
+    text('6', '0 in '), text('7', 'cart'),
+    { nodeId: '9', role: { value: 'searchbox' }, name: { value: 'Search' }, backendDOMNodeId: 9, value: { value: 'mug' }, childIds: ['10'] },
+    { nodeId: '10', role: { value: 'generic' }, childIds: ['10t'] },
+    text('10t', 'mug'),
+    { nodeId: '11', role: { value: 'button' }, name: { value: 'Close' }, backendDOMNodeId: 11, childIds: ['12'] },
+    text('12', '×'),
+    { nodeId: '13', role: { value: 'listitem' }, childIds: ['14', '15'] },
+    text('14', 'Oak spoon'),
+    { nodeId: '15', role: { value: 'button' }, name: { value: 'Add Oak spoon' }, backendDOMNodeId: 15 },
+  ]);
+  assert.deepEqual(lines, [
+    '- RootWebArea "Shop"',
+    '  - link "Add Ceramic mug" [ref=e1]',
+    '  - paragraph: "0 in cart"',
+    '  - searchbox "Search" [ref=e2] value="mug"',
+    '  - button "Close" [ref=e3]',
+    '    - StaticText "×"',
+    '  - listitem',
+    '    - StaticText "Oak spoon"',
+    '    - button "Add Oak spoon" [ref=e4]',
+  ]);
+});
+
 test('interactive mode lists actionable refs only, including focusable nodes with parent links', () => {
   const { lines, refs } = formatAriaTree([
     ...nodes,

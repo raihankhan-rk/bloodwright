@@ -175,18 +175,27 @@ test('runner shards selected tests over two child processes and reports assertio
     import { test, expect } from '@playwright/test';
     test('not focused', () => { throw new Error('unfocused test ran'); });
     test.describe.only('focused', () => {
-      test('works', async ({ page }) => {
+      const works = async ({ page }) => {
         expect(process.send).toBeTruthy();
         console.log('worker=' + process.pid);
         await page.setContent('<b>works</b>');
         await expect(page.locator('b')).toBeVisible();
-      });
-      test('fails', async ({ page }) => {
+      };
+      const fails = async ({ page }) => {
         expect(process.send).toBeTruthy();
         console.log('worker=' + process.pid);
         await expect(page.locator('b')).toHaveText('missing', { timeout: 50 });
-      });
-      test.skip('excluded', () => { throw new Error('skipped test ran'); });
+      };
+      const excluded = () => { throw new Error('skipped test ran'); };
+      if (process.send) {
+        test.skip('excluded', excluded);
+        test('works', works);
+        test('fails', fails);
+      } else {
+        test('works', works);
+        test('fails', fails);
+        test.skip('excluded', excluded);
+      }
     });
   `);
   await assert.rejects(run(path, '--workers', '2', '--executable-path', executablePath), error => {
@@ -197,6 +206,15 @@ test('runner shards selected tests over two child processes and reports assertio
     assert.equal(new Set([...error.stdout.matchAll(/worker=(\d+)/g)].map(match => match[1])).size, 2);
     return true;
   });
+});
+
+test('runner rejects duplicate titles in the same suite before starting Chrome', async (t) => {
+  const { path } = await spec(t, `
+    import { test } from '@playwright/test';
+    test('duplicate', () => {});
+    test('duplicate', () => {});
+  `);
+  await assert.rejects(run(path), error => error.code === 1 && /Duplicate test title: .*duplicate/.test(error.stderr));
 });
 
 test('timed-out in-process tests and workers release live timers and stop polling', live, async (t) => {

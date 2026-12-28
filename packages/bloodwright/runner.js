@@ -138,6 +138,7 @@ async function collect(files) {
 async function importSpecs(files) {
   const run = ++collection;
   const cases = [];
+  const ids = new Set();
   for (const file of files) {
     const root = suite(relative(process.cwd(), file));
     current = root;
@@ -152,11 +153,17 @@ async function importSpecs(files) {
       focused ||= group.mode === 'only';
       for (const entry of group.entries) {
         if (entry.entries) walk(entry, groups, skipped, focused);
-        else cases.push({
-          ...entry, groups, id: cases.length, skipped: skipped || entry.mode === 'skip',
-          focused: focused || entry.mode === 'only',
-          name: [...groups.map(group => group.title), entry.title].join(' › '),
-        });
+        else {
+          const titles = [...groups.slice(1).map(group => group.title), entry.title];
+          const id = JSON.stringify([file, ...titles]);
+          const name = [root.title, ...titles].join(' › ');
+          if (ids.has(id)) throw new Error('Duplicate test title: ' + name);
+          ids.add(id);
+          cases.push({
+            ...entry, groups, id, skipped: skipped || entry.mode === 'skip',
+            focused: focused || entry.mode === 'only', name,
+          });
+        }
       }
     }
     walk(root, [], false, false);
@@ -305,7 +312,7 @@ function workerMain() {
       const cases = await collect(files);
       const byId = new Map(cases.map(entry => [entry.id, entry]));
       const selected = ids.map(id => byId.get(id));
-      if (selected.some(entry => !entry)) throw new Error('Worker and parent discovered different tests');
+      if (selected.some(entry => !entry || entry.skipped)) throw new Error('Worker and parent discovered different tests');
       reply = { results: await execute(selected, options) };
     } catch (error) { reply = { error: errorText(error) }; }
     process.send(reply, () => process.disconnect());

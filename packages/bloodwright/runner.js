@@ -1,9 +1,11 @@
 import { AsyncLocalStorage, createHook } from 'node:async_hooks';
 import { fork } from 'node:child_process';
+import { once } from 'node:events';
 import { readdir, realpath, stat } from 'node:fs/promises';
 import { register } from 'node:module';
 import { join, relative, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { MessageChannel } from 'node:worker_threads';
 import { launchDirect } from './direct.js';
 import { operationTimeout } from './launcher.js';
 import { Page } from './runner-page.js';
@@ -105,13 +107,35 @@ async function specFiles(paths) {
   return [...files];
 }
 
-let loaderRegistered = false;
-async function collect(files) {
-  if (current) throw new Error('Cannot collect multiple lightweight runs concurrently');
-  if (!loaderRegistered) {
-    register('./runner-loader.js', import.meta.url);
-    loaderRegistered = true;
+let loaderPort;
+let collecting = false;
+async function setLoaderActive(active) {
+  if (!loaderPort) {
+    const { port1, port2 } = new MessageChannel();
+    register('./runner-loader.js', import.meta.url, { data: { port: port2 }, transferList: [port2] });
+    loaderPort = port1;
   }
+  const ack = once(loaderPort, 'message');
+  loaderPort.ref();
+  try {
+    loaderPort.postMessage(active);
+    await ack;
+  } finally { loaderPort.unref(); }
+}
+
+async function collect(files) {
+  if (collecting) throw new Error('Cannot collect multiple lightweight runs concurrently');
+  collecting = true;
+  try {
+    await setLoaderActive(true);
+    return await importSpecs(files);
+  } finally {
+    try { if (loaderPort) await setLoaderActive(false); }
+    finally { collecting = false; }
+  }
+}
+
+async function importSpecs(files) {
   const run = ++collection;
   const cases = [];
   for (const file of files) {

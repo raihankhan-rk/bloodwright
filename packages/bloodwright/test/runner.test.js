@@ -53,6 +53,26 @@ test('runner loads TypeScript imports with no Playwright package in the spec tre
   assert.equal(stdout.trim(), '0 passed, 0 failed, 1 skipped');
 });
 
+test('runner restores normal ESM imports after discovery succeeds or throws', async (t) => {
+  const { path, root } = await spec(t, `
+    import { test } from '@playwright/test';
+    test.skip('browser not needed', () => {});
+  `);
+  const broken = join(root, 'broken.spec.ts');
+  await writeFile(broken, 'throw new Error("broken spec");');
+  for (const [file, fails] of [[path, false], [broken, true]]) {
+    await exec(process.execPath, ['--input-type=module', '--eval', `
+      import assert from 'node:assert/strict';
+      import { runTests, test } from 'bloodwright-core/runner';
+      const run = runTests([${JSON.stringify(file)}]);
+      ${fails ? "await assert.rejects(run, /broken spec/);" : "await run;"}
+      for (const entry of ['@playwright/test', 'bloodwright-core/test']) {
+        assert.notEqual((await import(entry)).test, test);
+      }
+    `], { cwd: fileURLToPath(new URL('../', import.meta.url)), timeout: 10_000 });
+  }
+});
+
 test('runner exercises workflow locators, hook order, and fresh contexts in a single process', live, async (t) => {
   const { path } = await spec(t, `
     import { test, expect } from '@playwright/test';

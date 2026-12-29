@@ -25,11 +25,27 @@ const timerHook = createHook({
 });
 class Skip extends Error {}
 let current;
+let specRoots;
 let collected = false;
+
+function callingSpec() {
+  const previous = Error.prepareStackTrace;
+  try {
+    Error.prepareStackTrace = (_, stack) => stack;
+    const { stack } = new Error();
+    for (const frame of stack) {
+      const source = frame.getFileName();
+      if (specRoots.has(source)) return specRoots.get(source);
+    }
+  } finally {
+    Error.prepareStackTrace = previous;
+  }
+}
 
 function activeSuite() {
   if (!current) throw new Error('Register tests and hooks while loading a spec with bloodwright test');
-  return current;
+  const root = callingSpec();
+  return root && root.file !== current.file ? root : current;
 }
 
 function suite(title, mode) {
@@ -44,12 +60,14 @@ function define(title, body, mode, fixtures) {
 function describe(title, body, mode) {
   if (typeof title !== 'string' || typeof body !== 'function') throw new TypeError('Expected a suite title and callback');
   const parent = activeSuite();
+  const previous = current;
   const child = suite(title, mode);
+  child.file = parent.file;
   parent.entries.push(child);
   current = child;
   try {
     if (body()?.then) throw new Error('test.describe callbacks must be synchronous');
-  } finally { current = parent; }
+  } finally { current = previous; }
 }
 
 function createTest(fixtures = new Map()) {
@@ -86,11 +104,13 @@ function createTest(fixtures = new Map()) {
   test.extend = definitions => {
     const extended = new Map(fixtures);
     for (const [name, value] of Object.entries(definitions)) {
-      const [setup, { scope = 'test', auto = false } = {}] = Array.isArray(value) ? value : [value];
+      const inherited = fixtures.get(name);
+      const [setup, { scope = inherited?.scope ?? 'test', auto = inherited?.auto ?? false } = {}] =
+        Array.isArray(value) ? value : [value];
       if (name === 'page' || typeof setup !== 'function' || !['test', 'worker'].includes(scope)) {
         throw new TypeError('Invalid lightweight runner fixture: ' + name);
       }
-      extended.set(name, { setup, scope, auto });
+      extended.set(name, { setup, scope, auto, inherited });
     }
     return createTest(extended);
   };
@@ -137,26 +157,37 @@ async function setLoaderActive(active) {
   } finally { loaderPort.unref(); }
 }
 
-async function collect(files) {
+async function collect(files, knownFiles = files) {
   if (collected) throw new Error('The lightweight runner supports one run per process; start a new process to run again');
   collected = true;
   try {
     await setLoaderActive(true);
-    return await importSpecs(files);
+    return await importSpecs(files, knownFiles);
   } finally {
+    specRoots = undefined;
     if (loaderPort) await setLoaderActive(false);
   }
 }
 
-async function importSpecs(files) {
+async function importSpecs(files, knownFiles) {
   const cases = [];
   const ids = new Set();
-  for (const file of files) {
-    const root = suite(relative(process.cwd(), file));
-    current = root;
-    try {
+  specRoots = new Map();
+  for (const file of knownFiles) {
+    const root = { ...suite(relative(process.cwd(), file)), file };
+    specRoots.set(pathToFileURL(file).href, root);
+    specRoots.set(file, root);
+  }
+  try {
+    for (const file of files) {
+      current = specRoots.get(file);
       await import(pathToFileURL(file).href);
-    } finally { current = undefined; }
+    }
+  } finally {
+    current = undefined;
+  }
+  for (const file of files) {
+    const root = specRoots.get(file);
     function walk(group, parents, skipped, focused) {
       const groups = [...parents, group];
       skipped ||= group.mode === 'skip';
@@ -229,12 +260,13 @@ function fixtureNames(callback) {
   if (parameterNames.has(callback)) return parameterNames.get(callback);
   const source = Function.prototype.toString.call(callback).replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, '').trim();
   const match = /^[^(=]*\(\s*(?:\{([^{}]*)\}\s*(?=[,)])|\))/.exec(source);
-  if (!match) throw new Error('Fixture callbacks must destructure their first parameter');
-  const names = (match[1] ?? '').split(',').map(part => part.trim()).filter(Boolean).map(part => {
+  const named = /^(?:async\s+)?[$\w]+\s*=>/.test(source) || /^[^(=]*\(\s*[$\w]+\s*(?=[,)])/.test(source);
+  if (!match && !named) throw new Error('Unsupported fixture callback parameters');
+  const names = match ? (match[1] ?? '').split(',').map(part => part.trim()).filter(Boolean).map(part => {
     const binding = /^([$\w]+)(?:\s*:\s*[$\w]+)?$/.exec(part);
     if (!binding) throw new Error('Unsupported fixture binding: ' + part);
     return binding[1];
-  });
+  }) : null;
   parameterNames.set(callback, names);
   return names;
 }
@@ -318,19 +350,23 @@ async function execute(cases, options, workerIndex) {
       }));
     }
 
-    async function resolveFixture(name, fixtures, chain = [], worker = false) {
+    async function resolveFixture(name, fixtures, chain = [], worker = false, definition = fixtures.get(name)) {
       runtime.getStore().signal.throwIfAborted();
       if (name === 'page' && !worker) return { instance: getPage, value: await getPage() };
-      const definition = fixtures.get(name);
       if (!definition) throw new Error(worker && name === 'page'
         ? 'Worker fixture cannot depend on test fixture: page' : 'Unknown fixture: ' + name);
       if (worker && definition.scope !== 'worker') throw new Error('Worker fixture cannot depend on test fixture: ' + name);
-      if (chain.includes(name)) throw new Error('Fixture dependency cycle: ' + [...chain, name].join(' -> '));
+      if (chain.some(item => item.definition === definition)) {
+        throw new Error('Fixture dependency cycle: ' + [...chain.map(item => item.name), name].join(' -> '));
+      }
       const isWorker = definition.scope === 'worker';
       const dependencies = [];
       const args = [];
-      for (const dep of fixtureNames(definition.setup)) {
-        const { instance, value } = await resolveFixture(dep, fixtures, [...chain, name], isWorker);
+      const names = fixtureNames(definition.setup);
+      if (!names) throw new Error('Fixture setup must destructure its dependencies: ' + name);
+      for (const dep of names) {
+        const next = dep === name && definition.inherited ? definition.inherited : fixtures.get(dep);
+        const { instance, value } = await resolveFixture(dep, fixtures, [...chain, { name, definition }], isWorker, next);
         dependencies.push(instance);
         args.push([dep, value]);
       }
@@ -348,12 +384,15 @@ async function execute(cases, options, workerIndex) {
     }
 
     return {
-      async auto() {
-        for (const [name, definition] of entry.fixtures) if (definition.auto) await resolveFixture(name, entry.fixtures);
+      async auto(scope, fixtures = entry.fixtures) {
+        for (const [name, definition] of fixtures) {
+          if (definition.scope === scope && definition.auto) await resolveFixture(name, fixtures);
+        }
       },
       async invoke(callback, fixtures = entry.fixtures) {
         const args = [];
-        for (const name of fixtureNames(callback)) args.push([name, (await resolveFixture(name, fixtures)).value]);
+        const names = fixtureNames(callback) ?? ['page', ...fixtures.keys()];
+        for (const name of names) args.push([name, (await resolveFixture(name, fixtures)).value]);
         runtime.getStore().signal.throwIfAborted();
         return callback(Object.fromEntries(args), info);
       },
@@ -371,9 +410,12 @@ async function execute(cases, options, workerIndex) {
     };
   }
 
+  function hookFixtures(entry, fixtures) {
+    return fixtures === entry.fixtures || !fixtures.size ? entry.fixtures : new Map([...fixtures, ...entry.fixtures]);
+  }
+
   function invokeHook(scope, entry, { callback, fixtures }) {
-    const available = fixtures === entry.fixtures || !fixtures.size ? entry.fixtures : new Map([...fixtures, ...entry.fixtures]);
-    return scope.invoke(callback, available);
+    return scope.invoke(callback, hookFixtures(entry, fixtures));
   }
 
   async function allHooks(entry, info, group, kind) {
@@ -393,6 +435,17 @@ async function execute(cases, options, workerIndex) {
 
   async function run(entry, info) {
     const { groups, body, name } = entry;
+    const scope = testScope(entry, info);
+    await withTimeout(async () => {
+      await scope.auto('worker');
+      for (const group of groups) {
+        for (const kind of hookNames) {
+          for (const hook of group.hooks[kind]) {
+            if (hook.fixtures !== entry.fixtures) await scope.auto('worker', hookFixtures(entry, hook.fixtures));
+          }
+        }
+      }
+    }, timeout, name + ' worker fixture setup');
     for (const group of groups) {
       if (!started.has(group)) {
         started.set(group, null);
@@ -401,12 +454,11 @@ async function execute(cases, options, workerIndex) {
       }
       if (started.get(group)) throw started.get(group).error;
     }
-    const scope = testScope(entry, info);
     const entered = [];
     const errors = [];
     try {
       await withTimeout(async signal => {
-        await scope.auto();
+        await scope.auto('test');
         for (const group of groups) {
           entered.push(group);
           for (const hook of group.hooks.beforeEach) {
@@ -468,7 +520,7 @@ async function execute(cases, options, workerIndex) {
 }
 
 const workerFlag = '--bloodwright-test-worker';
-function worker(files, ids, options, workerIndex) {
+function worker(files, knownFiles, ids, options, workerIndex) {
   return new Promise((resolve, reject) => {
     const child = fork(fileURLToPath(import.meta.url), [workerFlag], { execArgv: [] });
     let reply;
@@ -479,7 +531,7 @@ function worker(files, ids, options, workerIndex) {
       else if (code !== 0 || !reply?.results) reject(new Error('Test worker exited with ' + (signal ?? code)));
       else resolve(reply.results);
     });
-    child.send({ files, ids, options, workerIndex }, (error) => {
+    child.send({ files, knownFiles, ids, options, workerIndex }, (error) => {
       if (error) {
         child.kill();
         reject(error);
@@ -489,10 +541,10 @@ function worker(files, ids, options, workerIndex) {
 }
 
 function workerMain() {
-  process.once('message', async ({ files, ids, options, workerIndex }) => {
+  process.once('message', async ({ files, knownFiles, ids, options, workerIndex }) => {
     let reply;
     try {
-      const cases = await collect(files);
+      const cases = await collect(files, knownFiles);
       const byId = new Map(cases.map(entry => [entry.id, entry]));
       const selected = ids.map(id => byId.get(id));
       if (selected.some(entry => !entry || entry.skipped)) throw new Error('Worker and parent discovered different tests');
@@ -537,7 +589,7 @@ export async function runTests(paths = [], { workers = 1, timeout, ...options } 
   else if (active.length) {
     const slices = assignments(active, workers, files.length === 1);
     const batches = await Promise.allSettled(slices.map((entries, index) => worker(
-      [...new Set(entries.map(entry => entry.file))], entries.map(entry => entry.id), execution, index,
+      [...new Set(entries.map(entry => entry.file))], files, entries.map(entry => entry.id), execution, index,
     )));
     const error = batches.find(batch => batch.status === 'rejected');
     if (error) throw error.reason;

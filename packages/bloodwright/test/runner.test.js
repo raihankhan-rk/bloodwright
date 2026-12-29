@@ -374,6 +374,81 @@ test('multiple workers balance whole files and import only their assignments', a
   assert.match(stdout, /6 passed, 0 failed, 0 skipped/);
 });
 
+test('named fixture parameters still receive a page', live, async (t) => {
+  const { path } = await spec(t, `
+    import { test, expect } from '@playwright/test';
+    test.beforeEach(async fixtures => { await fixtures.page.setContent('<title>named page</title>'); });
+    test('named', async (fixtures, info) => {
+      expect(info.title).toBe('named');
+      await expect(fixtures.page).toHaveTitle('named page');
+    });
+  `);
+  const { stdout } = await run(path, '--executable-path', executablePath);
+  assert.equal(stdout.trim(), '1 passed, 0 failed, 0 skipped');
+});
+
+test('specs imported across worker assignments retain their own registration roots', async (t) => {
+  const { root } = await spec(t, `
+    import { test, expect } from '@playwright/test';
+    import { value } from './b.spec.ts';
+    test.describe('group', () => {
+      test('same title', ({}, info) => {
+        expect(info.file).toMatch(/a[.]spec[.]ts$/);
+        expect(value).toBe(42);
+        console.log('a:' + info.workerIndex);
+      });
+    });
+  `, 'a.spec.ts');
+  await writeFile(join(root, 'b.spec.ts'), `
+    import { test, expect } from '@playwright/test';
+    export const value = 42;
+    test.describe('group', () => {
+      test.beforeAll(({}, info) => expect(info.file).toMatch(/b[.]spec[.]ts$/));
+      test('same title', ({}, info) => {
+        expect(info.file).toMatch(/b[.]spec[.]ts$/);
+        console.log('b:' + info.workerIndex);
+      });
+    });
+  `);
+  const { stdout } = await run(root, '--workers', '2', '--executable-path', '/missing-browser');
+  assert.deepEqual(stdout.trim().split('\n').sort(), ['2 passed, 0 failed, 0 skipped', 'a:0', 'b:1']);
+});
+
+test('automatic worker fixtures start before beforeAll, unlike automatic test fixtures', async (t) => {
+  const { path } = await spec(t, `
+    import { test as base, expect } from '@playwright/test';
+    const events = [];
+    const test = base.extend({
+      worker: [async ({}, use) => { events.push('worker'); await use(); }, { scope: 'worker', auto: true }],
+      attempt: [async ({}, use) => { events.push('attempt'); await use(); }, { auto: true }],
+    });
+    test.beforeAll(() => expect(events).toEqual(['worker']));
+    test('first', () => expect(events).toEqual(['worker', 'attempt']));
+    test('second', () => expect(events).toEqual(['worker', 'attempt', 'attempt']));
+  `);
+  const { stdout } = await run(path, '--executable-path', '/missing-browser');
+  assert.equal(stdout.trim(), '2 passed, 0 failed, 0 skipped');
+});
+
+test('fixture overrides resolve their inherited version and cache it at worker scope', async (t) => {
+  const { path } = await spec(t, `
+    import { test as base, expect } from '@playwright/test';
+    let setups = 0;
+    const parent = base.extend({
+      value: [async ({}, use) => { setups++; await use('base'); }, { scope: 'worker' }],
+    });
+    const child = parent.extend({ value: async ({ value }, use) => { await use(value + '+child'); } });
+    const test = child.extend({ value: async ({ value }, use) => { await use(value + '+test'); } });
+    for (const title of ['first', 'second']) test(title, ({ value }) => {
+      expect(value).toBe('base+child+test');
+      expect(setups).toBe(1);
+    });
+    parent('parent', ({ value }) => expect(value).toBe('base'));
+  `);
+  const { stdout } = await run(path, '--executable-path', '/missing-browser');
+  assert.equal(stdout.trim(), '3 passed, 0 failed, 0 skipped');
+});
+
 test('timed-out in-process tests and workers release live timers and stop polling', live, async (t) => {
   const { path } = await spec(t, `
     import { setInterval } from 'node:timers';

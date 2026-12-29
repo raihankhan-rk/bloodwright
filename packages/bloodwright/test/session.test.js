@@ -118,6 +118,8 @@ test('limits tabs by activation recency and supports a single active tab', live,
   await manager.newTab({ url: url('B') });
   await manager.newTab({ url: url('C') });
   await manager.switchTab({ index: 0 });
+  await assert.rejects(manager.newTab({ url: 'http://[', timeout: 1_000 }));
+  assert.deepEqual((await manager.tabs()).tabs.map(tab => [tab.title, tab.active]), [['A', true], ['B', false], ['C', false]]);
   await manager.newTab({ url: url('D') });
   assert.deepEqual((await manager.tabs()).tabs.map(tab => [tab.title, tab.active]), [['A', false], ['C', false], ['D', true]]);
   await manager.open({ url: url('E'), maxTabs: 1 });

@@ -527,11 +527,17 @@ export class SessionManager {
   newTab({ session = 'default', url, timeout, signal } = {}) {
     return this.#run(session, async () => {
       const current = this.#get(session);
-      const page = current.activate(await current.context.newPage());
+      const page = await current.context.newPage();
+      try {
+        await current.configureMedia(page);
+        if (current.capturing) await current.devtools(page);
+        if (url !== undefined) await page.goto(url, { timeout });
+      } catch (error) {
+        await page.close().catch(() => {});
+        throw error;
+      }
+      current.activate(page);
       await current.trimTabs();
-      await current.configureMedia(page);
-      if (current.capturing) await current.devtools(page);
-      if (url !== undefined) await page.goto(url, { timeout });
       return { session, ...await current.info(page) };
     }, signal);
   }

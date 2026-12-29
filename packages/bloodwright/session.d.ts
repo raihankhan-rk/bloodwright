@@ -52,7 +52,8 @@ export interface SessionSnapshot {
 }
 
 type SessionPage = PageInfo & { session: string };
-type Observation = { snapshot: SessionSnapshot };
+type Observation = { snapshot: SessionSnapshot; snapshotError?: undefined }
+  | { snapshot?: undefined; snapshotError: string };
 type PressOptions = TimedOptions & { target?: string; key: string };
 type FillOptions = TargetOptions & { value: string };
 type TypeOptions = TargetOptions & { text: string };
@@ -94,6 +95,7 @@ interface BatchSuccess {
   stepsCompleted: number;
   results: (SessionPage | Observation | string[] | BatchError | null)[];
   snapshot?: SessionSnapshot;
+  snapshotError?: string;
 }
 
 export type BatchResult = BatchSuccess & (BatchError | { error?: never });

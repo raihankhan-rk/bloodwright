@@ -186,6 +186,10 @@ function humanOutput(method, result) {
     const { snapshot, ...action } = result;
     return [humanOutput(method, action), snapshot.text].join('\n');
   }
+  if (method !== 'batch' && fusedCommands.has(method) && result?.snapshotError !== undefined) {
+    const { snapshotError, ...action } = result;
+    return [humanOutput(method, action), 'Snapshot unavailable: ' + snapshotError].join('\n');
+  }
   switch (method) {
     case 'batch': return JSON.stringify(result);
     case 'snapshot':

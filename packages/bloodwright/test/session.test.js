@@ -98,6 +98,21 @@ test('batches work atomically, with ordered results and explicit failure policy'
   assert.equal((await manager.eval({ expression: 'document.querySelector("input").value' })).value, 'continued');
 });
 
+test('preserves completed action and batch results when a click removes its snapshot scope', live, async (t) => {
+  const manager = new SessionManager();
+  t.after(() => manager.closeAll());
+  const url = await serve(t, (_, response) => response.writeHead(200, { 'Content-Type': 'text/html' })
+    .end('<div id="scope"><button onclick="this.parentElement.remove()">Remove</button></div>'));
+  const selector = '#scope';
+  await manager.open({ url, engine: 'chromium', executablePath, snapshot: 'full', selector });
+  assert.deepEqual(await manager.click({ target: 'button', snapshot: 'diff', selector }),
+    { snapshotError: 'Snapshot selector did not match: #scope' });
+  await manager.open({ url, snapshot: 'full', selector });
+  assert.deepEqual(await manager.batch('default', { steps: [{ action: 'click', target: 'button' }], snapshot: 'diff', selector }),
+    { stepsCompleted: 1, results: [null], snapshotError: 'Snapshot selector did not match: #scope' });
+  await assert.rejects(manager.snapshot({ selector }), /Snapshot selector did not match/);
+});
+
 test('blocks media before navigation without blocking scripts, and allows opt-out', live, async (t) => {
   const requested = [];
   const url = await serve(t, (request, response) => {

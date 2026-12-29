@@ -38,7 +38,7 @@ export async function checkSession(daemonDir: string, url: string): Promise<Sess
   await manager.closeAll();
   const initial = formatAriaTree([], { maxNodes: 20 }).lines;
   diffSnapshots(initial, snapshot.text.split('\n'));
-  diffSnapshots(opened.text.split('\n'), batch.snapshot?.text.split('\n') ?? []);
+  diffSnapshots(opened?.text.split('\n') ?? [], batch.snapshot?.text.split('\n') ?? []);
   const ref: string | null = parseRef('@e1');
   const server = await startDaemonServer({ daemonDir, idleTimeoutMs: 0 });
   await getDaemonStatus({ daemonDir });

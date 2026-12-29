@@ -429,12 +429,18 @@ export class SessionManager {
     return { mode, options: snapshotOptions(options), page, baseline: page && current.state(page).lastSnapshot };
   }
 
-  #observe(session, observation, signal) {
-    return this.#onPage(session, async (current, page) => {
-      await settle(await current.cdp(page), signal);
-      const diff = observation.mode === 'diff' && observation.page === page && observation.baseline !== undefined;
-      return this.#snapshot(session, current, page, observation.options, diff, observation.baseline);
-    });
+  async #observe(session, observation, signal) {
+    try {
+      const snapshot = await this.#onPage(session, async (current, page) => {
+        await settle(await current.cdp(page), signal);
+        const diff = observation.mode === 'diff' && observation.page === page && observation.baseline !== undefined;
+        return this.#snapshot(session, current, page, observation.options, diff, observation.baseline);
+      });
+      return { snapshot };
+    } catch (error) {
+      signal?.throwIfAborted();
+      return { snapshotError: error instanceof Error ? error.message : String(error) };
+    }
   }
 
   async #action(session, queue, action, params, signal) {
@@ -442,8 +448,8 @@ export class SessionManager {
     const result = action === 'open' ? await this.#open(session, queue, params, signal)
       : await this.#onPage(session, (current, page) => this.#pageAction(session, current, page, action, params, signal));
     if (!observation) return result;
-    const snapshot = await this.#observe(session, observation, signal);
-    return Array.isArray(result) ? { values: result, snapshot } : { ...result, snapshot };
+    const observed = await this.#observe(session, observation, signal);
+    return { ...(Array.isArray(result) ? { values: result } : result), ...observed };
   }
 
   async #pageAction(session, current, page, action, { target, timeout, value, text, key }, signal) {
@@ -508,8 +514,7 @@ export class SessionManager {
         }
       }
       const result = { stepsCompleted, results };
-      if (observation) result.snapshot = await this.#observe(session, observation, signal);
-      return result;
+      return observation ? { ...result, ...await this.#observe(session, observation, signal) } : result;
     }, signal);
   }
 

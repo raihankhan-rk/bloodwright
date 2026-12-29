@@ -48,7 +48,7 @@ bloodwright snapshot --max-nodes 80 --max-chars 4000 --selector main --viewport-
 ```
 
 - `--snap` adds a full snapshot to a mutation's response; `--snap-diff` compares with the latest compatible snapshot for that tab, falling back to a full snapshot if there is no matching baseline or the diff does not fit the budget. Use the same snapshot options across calls to keep the baseline compatible. These flags work with `open`, `click`, `fill`, `type`, `press`, `hover`, `select`, `back`, `forward`, and `reload`.
-- `batch` accepts a JSON array of those actions and `wait`. Steps run in order without interleaving with other requests for that session. It stops at the first error and reports the zero-based step index; add `--snap` or `--snap-diff` to observe the final state after a successful batch.
+- `batch` accepts a JSON array of those actions and `wait`. Steps run in order without interleaving with other requests for that session. It stops at the first error and reports the zero-based step index; add `--snap` or `--snap-diff` to observe the final state after a successful batch. If the action succeeds but the snapshot fails (for example, the action removes the scoped element), the response preserves the action result and reports `snapshotError`.
 - Snapshot limits and filters work on standalone and fused snapshots: `--max-nodes` and `--max-chars` bound the returned text, `--selector` scopes it to the first matching CSS element in the main document, and `--viewport-only` omits nodes without a box intersecting the viewport. A truncation marker signals omission; only included refs can be used. Output budgets do not bound Chrome's full accessibility-tree collection.
 - `open --block-media` blocks common image, font, and media file extensions before navigation and leaves scripts enabled. It is opt-in because it can change page rendering.
 - `open --max-tabs N` or `BLOODWRIGHT_MAX_TABS` sets a cap enforced by Bloodwright tab creation, evicting the least recently active tab other than the new active tab. Daemon sessions expire after 15 idle minutes by default; set `BLOODWRIGHT_IDLE_TIMEOUT_MS` to override session expiry (`0` disables per-session expiry). Queued and active requests keep a session alive.
@@ -65,7 +65,7 @@ try {
     steps: [{ action: 'reload' }, { action: 'wait', target: 'h1' }],
     snapshot: 'diff', maxNodes: 80,
   });
-  console.log(result.error ?? result.snapshot?.text);
+  console.log(result.error ?? result.snapshotError ?? result.snapshot?.text);
 } finally {
   await manager.closeAll();
 }

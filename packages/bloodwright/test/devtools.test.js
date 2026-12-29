@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -93,11 +93,16 @@ test('DevTools helpers work on a Playwright page', live, async (t) => {
   const memory = await tools.memory();
   assert.ok(memory.jsHeapUsedBytes > 0 && memory.domNodes > 0);
   const heap = join(directory, 'page.heapsnapshot');
+  await writeFile(heap, '', { mode: 0o644 });
   await tools.heapSnapshot(heap);
   assert.ok(JSON.parse(await readFile(heap, 'utf8')).snapshot);
   const trace = join(directory, 'trace.json');
+  await writeFile(trace, '', { mode: 0o644 });
   await tools.stopTrace(trace);
   assert.ok(JSON.parse(await readFile(trace, 'utf8')).traceEvents.length > 0);
+  if (process.platform !== 'win32') {
+    for (const file of [heap, trace]) assert.equal((await stat(file)).mode & 0o777, 0o600);
+  }
 
   await page.goto(url + '/second');
   const { messages } = await tools.console({ clear: true });

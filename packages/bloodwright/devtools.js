@@ -113,6 +113,18 @@ function lowContrast(limit) {
   return issues;
 }
 
+// The mode passed to open() only applies to new files, and these outputs can contain credentials.
+async function openPrivate(path, flags) {
+  const file = await open(path, flags, 0o600);
+  try {
+    if ((await file.stat()).isFile()) await file.chmod(0o600);
+  } catch (error) {
+    await file.close();
+    throw error;
+  }
+  return file;
+}
+
 class DevTools {
   #send;
   #subscribe;
@@ -297,7 +309,7 @@ class DevTools {
   }
 
   async heapSnapshot(path) {
-    const file = await open(path, 'w', 0o600);
+    const file = await openPrivate(path, 'w');
     let written = Promise.resolve();
     const off = this.#subscribe('HeapProfiler.addHeapSnapshotChunk', ({ chunk }) => {
       written = written.then(() => file.writeFile(chunk));
@@ -325,7 +337,7 @@ class DevTools {
     try {
       await this.#send('Tracing.end');
       const { stream } = await promise;
-      const file = await open(path, 'w', 0o600);
+      const file = await openPrivate(path, 'w');
       try {
         for (;;) {
           const { data, base64Encoded, eof } = await this.#send('IO.read', { handle: stream });

@@ -180,6 +180,23 @@ test('runner TodoMVC locator actions, accessible names and assertions', live, as
   assert.match((await run(path, '--executable-path', executablePath)).stdout, /1 passed, 0 failed, 0 skipped/);
 });
 
+test('runner ARIA snapshots use raw link destinations', live, async (t) => {
+  const { path } = await spec(t, `
+    import { test, expect } from '@playwright/test';
+    test('link destinations', async ({ page }) => {
+      await page.setContent('<base href="https://example.invalid/"><nav>'
+        + '<a href="./guide">Guide</a><a href="">Home</a><span role="link">No URL</span></nav>');
+      const guide = page.getByRole('link', { name: 'Guide' });
+      await expect(guide).toMatchAriaSnapshot('- link "Guide":\\n  - /url: "./guide"');
+      await expect(page.locator('nav')).toMatchAriaSnapshot('- navigation:\\n'
+        + '  - link "Guide":\\n    - /url: "./guide"\\n  - link "Home":\\n    - /url: ""');
+      await expect(guide).not.toMatchAriaSnapshot('- link "Guide":\\n  - /url: "https://example.invalid/guide"');
+      await expect(page.getByRole('link', { name: 'No URL' })).not.toMatchAriaSnapshot('- link "No URL":\\n  - /url: ""');
+    });
+  `);
+  assert.match((await run(path, '--executable-path', executablePath)).stdout, /1 passed, 0 failed, 0 skipped/);
+});
+
 test('runner click waits for the button to settle and rechecks the hit after moving the mouse', live, async (t) => {
   const { path } = await spec(t, `
     import assert from 'node:assert/strict';

@@ -612,7 +612,17 @@ export class Locator {
     try {
       const { node } = await this.page.send('DOM.describeNode', { objectId: result.objectId });
       const { nodes } = await this.page.send('Accessibility.queryAXTree', { backendNodeId: node.backendNodeId });
-      return { nodes, root: node.backendNodeId };
+      const hrefs = new Map();
+      await Promise.all(nodes.map(async ({ ignored, role, backendDOMNodeId }) => {
+        if (ignored || role?.value !== 'link' || backendDOMNodeId === undefined) return;
+        const link = backendDOMNodeId === node.backendNodeId ? node
+          : (await this.page.send('DOM.describeNode', { backendNodeId: backendDOMNodeId })).node;
+        const attributes = link.attributes ?? [];
+        for (let i = 0; i < attributes.length; i += 2) {
+          if (attributes[i] === 'href') hrefs.set(backendDOMNodeId, attributes[i + 1]);
+        }
+      }));
+      return { nodes, root: node.backendNodeId, hrefs };
     } finally {
       await this.page.release(result.objectId);
     }

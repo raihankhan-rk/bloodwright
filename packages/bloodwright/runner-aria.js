@@ -87,7 +87,7 @@ function matchNode(actual, expected, mode) {
     && matchChildren(actual.children, expected, mode);
 }
 
-export function matchesAriaSnapshot({ nodes, root }, template) {
+export function matchesAriaSnapshot({ nodes, root, hrefs }, template) {
   const byId = new Map(nodes.map(node => [node.nodeId, node]));
   function convert(node) {
     let children = (node.childIds ?? []).flatMap(id => byId.has(id) ? convert(byId.get(id)) : []);
@@ -98,6 +98,7 @@ export function matchesAriaSnapshot({ nodes, root }, template) {
     if (role === 'text' && !name) return [];
     if (name && children.length === 1 && children[0].role === 'text' && children[0].name === name) children = [];
     const props = Object.fromEntries((node.properties ?? []).map(({ name, value }) => [name, String(value.value)]));
+    if (hrefs.has(node.backendDOMNodeId)) props.url = hrefs.get(node.backendDOMNodeId);
     return [{ role, name, props, children }];
   }
   const rootNode = nodes.find(node => node.backendDOMNodeId === root);

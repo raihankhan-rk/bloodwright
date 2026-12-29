@@ -16,6 +16,20 @@ const cli = fileURLToPath(new URL('../cli.js', import.meta.url));
 const executablePath = process.env.BLOODWRIGHT_TEST_CHROME;
 const live = { skip: !executablePath && 'Set BLOODWRIGHT_TEST_CHROME for live Chrome tests', timeout: 90_000 };
 const pixel = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64');
+test('clearCookies deletes exactly the cookies it returns', async () => {
+  const lists = [[{ name: 'first', domain: 'a.example', path: '/' }], [{ name: 'redirected', domain: 'b.example', path: '/' }]];
+  const deleted = [];
+  const session = {
+    send: async (method, params) => {
+      if (method === 'Network.getCookies') return { cookies: lists.shift() };
+      deleted.push(params.name);
+    },
+  };
+  const tools = await attachDevTools({ context: () => ({ newCDPSession: async () => session }) });
+  assert.deepEqual((await tools.clearCookies()).map(cookie => cookie.name), ['first']);
+  assert.deepEqual(deleted, ['first']);
+});
+
 const html = `<!doctype html><title>Diagnostics</title><main>
   <img id="hero" src="/hero.png" width="400" height="300" loading="lazy" alt="">
   <img id="unlabelled" src="/hero.png?2">
@@ -130,7 +144,8 @@ test('DevTools helpers work on a Playwright page', live, async (t) => {
   const clean = await attachDevTools(await other.newPage());
   assert.deepEqual(await clean.cookies({ all: true }), []);
   await context.addCookies([{ name: 'kept', value: '1', url: 'https://other.example/' }]);
-  await tools.clearCookies();
+  const listed = await tools.cookies();
+  assert.deepEqual(await tools.clearCookies(), listed);
   assert.deepEqual((await tools.cookies({ all: true })).map(cookie => cookie.name), ['kept']);
   await tools.clearCookies({ all: true });
   assert.deepEqual(await tools.cookies({ all: true }), []);

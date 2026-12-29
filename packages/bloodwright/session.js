@@ -413,8 +413,7 @@ export class SessionManager {
 
   cookies({ session = 'default', all, clear, signal } = {}) {
     return this.#devtools(session, async (tools) => {
-      const cookies = await tools.cookies({ all });
-      if (clear) await tools.clearCookies({ all });
+      const cookies = clear ? await tools.clearCookies({ all }) : await tools.cookies({ all });
       return { session, cookies };
     }, signal);
   }

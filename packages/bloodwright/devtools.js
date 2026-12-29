@@ -253,10 +253,12 @@ class DevTools {
   }
 
   async clearCookies({ all = false } = {}) {
-    if (all) return void await this.#send('Network.clearBrowserCookies');
-    for (const { name, domain, path, partitionKey } of await this.cookies()) {
+    const cookies = await this.cookies({ all });
+    if (all) await this.#send('Network.clearBrowserCookies');
+    else for (const { name, domain, path, partitionKey } of cookies) {
       await this.#send('Network.deleteCookies', { name, domain, path, partitionKey });
     }
+    return cookies;
   }
 
   lcp() {

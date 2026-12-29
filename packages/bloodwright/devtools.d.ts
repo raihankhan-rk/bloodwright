@@ -67,8 +67,8 @@ export interface DevTools {
   network(options?: { clear?: boolean }): Promise<NetworkReport>;
   /** Cookies for the current page, or every cookie in its browser context with `all`. */
   cookies(options?: { all?: boolean }): Promise<Cookie[]>;
-  /** Deletes the current page's cookies, or every cookie in its browser context with `all`. */
-  clearCookies(options?: { all?: boolean }): Promise<void>;
+  /** Deletes the current page's cookies, or every cookie in its browser context with `all`, and returns them. */
+  clearCookies(options?: { all?: boolean }): Promise<Cookie[]>;
   lcp(): Promise<LcpReport>;
   a11y(): Promise<A11yReport>;
   memory(): Promise<MemoryReport>;

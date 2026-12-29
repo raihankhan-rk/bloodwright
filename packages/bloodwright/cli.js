@@ -101,6 +101,23 @@ function hasCommandTimeout(method, params) {
     || (method === 'newTab' && params.url !== undefined);
 }
 
+function batchRequestTimeout(steps, timeout) {
+  let budget = 1_000;
+  for (const step of Array.isArray(steps) ? steps : []) {
+    const target = step?.target;
+    if (step?.action === 'wait' && (typeof target === 'number' || typeof target === 'string' && /^\d+$/.test(target))) {
+      const duration = Number(target);
+      if (Number.isSafeInteger(duration) && duration >= 0) budget += duration;
+    } else {
+      const duration = step?.timeout ?? timeout;
+      if (duration === 0) return 0;
+      if (Number.isSafeInteger(duration) && duration > 0) budget += duration * (step?.action === 'open' ? 2 : 1);
+    }
+    budget += 1_000;
+  }
+  return Math.min(2_147_483_647, budget);
+}
+
 function tabIndex(value) {
   if (value === undefined) return;
   const index = Number(value);
@@ -308,11 +325,11 @@ async function main() {
           selector: values.selector, viewportOnly: values['viewport-only'],
         });
       }
-      const timed = hasCommandTimeout(method, params);
+      const timed = method === 'batch' || hasCommandTimeout(method, params);
       const commandTimeout = timed ? operationTimeout(timeout) : timeout;
       // Let the browser report its own timeout before the RPC disconnects and retires the session.
-      const requestTimeout = timed && commandTimeout
-        ? Math.min(2_147_483_647, commandTimeout + 1_000) : timeout;
+      const requestTimeout = method === 'batch' ? batchRequestTimeout(params.steps, commandTimeout)
+        : timed && commandTimeout ? Math.min(2_147_483_647, commandTimeout + 1_000) : timeout;
       result = await sendDaemonRequest(method, {
         ...params, session: values.session, timeout: commandTimeout,
       }, { daemonDir, timeout: requestTimeout });

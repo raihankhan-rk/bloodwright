@@ -125,16 +125,58 @@ priv fn print_line(line: str) -> u8 needs { std.sys.Stdio } {
     }
 }
 
+// The help in cli.js; a test there keeps the two the same.
+priv fn help_text() -> str {
+    std.text.join([
+        "Usage: bloodwright [global options] <command>",
+        "",
+        "  open <url> [--engine auto|blood|chromium] [--headed] [--cdp-url <url>] [--capture] [--block-media] [--max-tabs N]",
+        "  snapshot [--diff|-d] [--interactive|-i]",
+        "  batch '<json array>' [--snap|--snap-diff]",
+        "  click <target>           fill <target> <value>   type <target> <text>",
+        "  press [target] <key>     hover <target>          select <target> <value>",
+        "  text [target]            eval <expression>       screenshot [path] [--full-page]",
+        "  back | forward | reload",
+        "  tabs | tab new [url] | tab switch <index> | tab close [index]",
+        "  wait <ms-or-selector>",
+        "  console [--clear]        network [--clear]       cookies [--all] [--clear]",
+        "  perf                     a11y                    memory",
+        "  heap-snapshot <path>     trace start | trace stop <path>",
+        "  status | sessions | close",
+        "  daemon start | stop | status",
+        "  mcp [--engine auto|blood|chromium] [--headed] [--cdp-url <url>] [--warm]",
+        "  test [paths...] [--workers N] [--grep|-g PATTERN] [--durations] [--executable-path PATH] [--headless] [--no-sandbox] [--share-browser] [--timeout MS]",
+        "",
+        "Targets can be snapshot refs (@e1 or e1), CSS selectors, or text=... selectors.",
+        "Mutations also accept --snap or --snap-diff to include a snapshot.",
+        "Snapshot options: --interactive  --max-nodes N  --max-chars N  --selector CSS  --viewport-only",
+        "Other Playwright selectors require the optional playwright package and BLOODWRIGHT_DRIVER=playwright.",
+        "BLOODWRIGHT_DRIVER=direct|playwright picks the CLI/MCP driver (default: direct).",
+        " Tab indexes are zero-based.",
+        "Global options: --session, -s <name>  --json  --timeout <ms>  --daemon-dir <dir>",
+        "                --help, -h            --version, -v"
+    ], "\n")
+}
+
 pub fn main() -> u8
-    needs { std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Random }
+    needs { std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Clock, std.sys.Random }
 {
     let verb = std.sys.Env.arg(0) ?? "--help"
-    if verb == "--help" {
-        return print_line("Usage: bloodwright probe [--no-sandbox]")
+    if (verb == "--help" || verb == "-h") && std.sys.Env.arg(1) is .None {
+        return print_line(help_text())
+    }
+    if verb != "probe" {
+        let args: Vec<str> = Vec.new()
+        let i = 0u64
+        while std.sys.Env.arg(i) is .Some(arg) {
+            args.push(move arg)
+            i = i + 1u64
+        }
+        return client(args)
     }
     let flag = std.sys.Env.arg(1)
     let no_sandbox = (flag ?? "") == "--no-sandbox"
-    if verb != "probe" || (flag is .Some(_) && !no_sandbox) || std.sys.Env.arg(2) is .Some(_) {
+    if (flag is .Some(_) && !no_sandbox) || std.sys.Env.arg(2) is .Some(_) {
         std.sys.Stdio.eprintln("Usage: bloodwright probe [--no-sandbox]")
         return 2
     }

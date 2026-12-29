@@ -66,6 +66,30 @@ test('runner resolves extensionless spec imports and runs nested steps', async (
   await assert.rejects(run(missing), /Cannot find module .*does-not-exist/);
 });
 
+test('runner keeps array fixture values distinct from fixture option tuples', async (t) => {
+  const { path } = await spec(t, `
+    import assert from 'node:assert/strict';
+    import { test as base } from '@playwright/test';
+    const test = base.extend({
+      statuses: ['active', 'completed'],
+      empty: [],
+      records: ['first', { label: 'second' }],
+      nested: ['first', ['second']],
+      nullable: ['first', null],
+      option: [['active', 'completed'], { option: true }],
+    });
+    test('fixture values', ({ statuses, empty, records, nested, nullable, option }) => {
+      assert.deepEqual(statuses, ['active', 'completed']);
+      assert.deepEqual(empty, []);
+      assert.deepEqual(records, ['first', { label: 'second' }]);
+      assert.deepEqual(nested, ['first', ['second']]);
+      assert.deepEqual(nullable, ['first', null]);
+      assert.deepEqual(option, statuses);
+    });
+  `);
+  assert.match((await run(path)).stdout, /1 passed, 0 failed, 0 skipped/);
+});
+
 test('runner overrides built-in fixtures and accepts option values', live, async (t) => {
   const { path } = await spec(t, `
     import assert from 'node:assert/strict';

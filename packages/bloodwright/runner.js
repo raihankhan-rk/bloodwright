@@ -119,8 +119,12 @@ function createTest(fixtures = new Map()) {
     const extended = new Map(fixtures);
     for (const [name, value] of Object.entries(definitions)) {
       const inherited = fixtures.get(name);
+      const options = Array.isArray(value) && value[1];
+      const isTuple = Array.isArray(value) && value.length === 2 && options
+        && typeof options === 'object' && !Array.isArray(options)
+        && ['option', 'scope', 'auto', 'box', 'timeout', 'title'].some(key => Object.hasOwn(options, key));
       const [valueOrSetup, { scope = inherited?.scope ?? (name === 'browser' ? 'worker' : 'test'), auto = inherited?.auto ?? false } = {}] =
-        Array.isArray(value) ? value : [value];
+        isTuple ? value : [value];
       const setup = typeof valueOrSetup === 'function' ? valueOrSetup : async ({}, use) => use(valueOrSetup);
       if (!['test', 'worker'].includes(scope)) {
         throw new TypeError('Invalid lightweight runner fixture: ' + name);

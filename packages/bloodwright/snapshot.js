@@ -61,8 +61,8 @@ export function formatAriaTree(nodes, { interactive = false, maxNodes, maxChars 
 
     const role = node.role?.value ?? 'none';
     const name = node.name?.value ?? '';
-    const properties = new Map(node.properties?.map(({ name, value }) => [name, value.value]));
-    const actionable = interactiveRoles.has(role) || properties.get('focusable') === true;
+    const property = key => node.properties?.find(entry => entry.name === key)?.value.value;
+    const actionable = interactiveRoles.has(role) || property('focusable') === true;
     const identifiable = actionable || identifiableRoles.has(role);
     const canReference = identifiable && node.backendDOMNodeId !== undefined;
     const emit = !node.ignored && !structuralRoles.has(role) && (role !== 'generic' || name)
@@ -86,7 +86,7 @@ export function formatAriaTree(nodes, { interactive = false, maxNodes, maxChars 
         line += ' [ref=' + ref + ']';
       }
       for (const state of ['focused', 'checked', 'disabled', 'expanded', 'selected', 'pressed']) {
-        const flag = properties.get(state);
+        const flag = property(state);
         if (flag === true || flag === 'true') line += ' [' + state + ']';
         else if (flag === 'mixed') line += ' [' + state + '=mixed]';
       }

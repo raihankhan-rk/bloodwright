@@ -64,6 +64,12 @@ test('negotiates MCP, lists tools, and handles notifications and JSON-RPC errors
   assert.deepEqual(result.tools[0].inputSchema.required, ['url']);
   assert.deepEqual(result.tools[0].inputSchema.properties.engine.enum, ['auto', 'blood', 'chromium']);
   assert.equal(result.tools.every(tool => tool.inputSchema.type === 'object' && tool.description), true);
+  assert.ok(JSON.stringify(result.tools).length < 13_000);
+  const { items } = result.tools.at(-1).inputSchema.properties.steps;
+  assert.deepEqual(items.required, ['action']);
+  assert.deepEqual(items.properties.action.enum, [
+    'open', 'click', 'fill', 'type', 'press', 'hover', 'select', 'back', 'forward', 'reload', 'wait',
+  ]);
 
   rpc.notify('unknown-notification');
   assert.deepEqual((await rpc.request('unknown')).error, { code: -32601, message: 'Method not found' });

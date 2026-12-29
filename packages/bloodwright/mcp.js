@@ -90,6 +90,36 @@ tools.push(tool('batch', 'batch', 'Run ordered actions in one browser session an
   stopOnError: { ...boolean, description: 'Stop at the first failed action (default: true).' },
   ...fusedOptions,
 }, ['steps']));
+// What tools/list sends. Calls are still checked against the full schemas above.
+function advertised({ definition }) {
+  const { properties } = definition.inputSchema;
+  const brief = Object.fromEntries(Object.entries(properties).map(([key, value]) => {
+    if (definition.name !== 'browser_snapshot' && Object.hasOwn(fusedOptions, key)) {
+      const { description, ...rest } = value;
+      return [key, rest];
+    }
+    return [key, value];
+  }));
+  if (definition.name === 'browser_batch') {
+    const stepProperties = Object.assign({}, ...stepSchemas.map(schema => schema.properties));
+    for (const key of Object.keys(fusedOptions)) delete stepProperties[key];
+    brief.steps = {
+      type: 'array', maxItems: maxBatchSteps,
+      items: {
+        type: 'object',
+        description: 'action plus the arguments of the matching browser_<action> tool.',
+        properties: {
+          ...stepProperties,
+          action: { type: 'string', enum: stepSchemas.flatMap(schema => schema.properties.action.enum) },
+          target: { anyOf: [{ type: 'string' }, { type: 'integer' }] },
+        },
+        required: ['action'],
+      },
+    };
+  }
+  return { ...definition, inputSchema: { ...definition.inputSchema, properties: brief } };
+}
+const advertisedTools = tools.map(advertised);
 const toolsByName = new Map(tools.map(entry => [entry.definition.name, entry]));
 
 function isRecord(value) {
@@ -255,7 +285,7 @@ function dispatch(request, manager, defaults, policy) {
       result = {};
       break;
     case 'tools/list':
-      result = { tools: tools.map(entry => entry.definition) };
+      result = { tools: advertisedTools };
       break;
     case 'tools/call':
       return callTool(manager, defaults, policy, params).then(result => ({ jsonrpc: '2.0', id, result }));

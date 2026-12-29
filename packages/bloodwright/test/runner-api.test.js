@@ -44,6 +44,12 @@ test('expect.poll retries until the matcher passes and reports the last value', 
   await assert.rejects(expect.poll(() => { throw new Error('probe failed'); }).toBe(1), /probe failed/);
 });
 
+test('expect.poll fails a probe that resolves after the timeout or never', async () => {
+  const late = () => new Promise(resolve => setTimeout(resolve, 200, 1));
+  await assert.rejects(expect.poll(late, { timeout: 50 }).toBe(1), /Expected polled/);
+  await assert.rejects(expect.poll(() => new Promise(() => {}), { timeout: 50 }).toBe(1), /Expected polled/);
+});
+
 test('runner page, keyboard, mouse, locator, and matcher APIs drive a real browser', live, async (t) => {
   const path = await spec(t, `
     import { test, expect } from '@playwright/test';
@@ -114,6 +120,12 @@ test('runner page, keyboard, mouse, locator, and matcher APIs drive a real brows
       await page.mouse.wheel(0, 200);
       await expect.poll(() => page.evaluate('scrollY')).toBeGreaterThan(0);
     });
+    test('waitForFunction rejects a late predicate', async ({ page }) => {
+      for (const predicate of [() => new Promise(resolve => setTimeout(resolve, 300, true)), () => new Promise(() => {})]) {
+        const message = await page.waitForFunction(predicate, undefined, { timeout: 50 }).then(() => 'passed', error => error.message);
+        expect(message).toContain('Timed out waiting for function');
+      }
+    });
     test('waitForFunction times out', async ({ page }) => {
       await page.waitForFunction(() => false, undefined, { timeout: 50 });
     });
@@ -121,7 +133,7 @@ test('runner page, keyboard, mouse, locator, and matcher APIs drive a real brows
   const failure = await run(path, '--durations', '--executable-path', executablePath).then(() => assert.fail('expected a failure'), error => error);
   assert.match(failure.stdout, /PASS .* apis \(\d+ ms\)/, failure.stderr);
   assert.match(failure.stderr, /FAIL .* waitForFunction times out \(\d+ ms\)\n.*Timed out waiting for function/);
-  assert.match(failure.stdout, /1 passed, 1 failed, 0 skipped/);
+  assert.match(failure.stdout, /2 passed, 1 failed, 0 skipped/);
 });
 
 test('runner filters tests by title and reports a duration for each', async (t) => {

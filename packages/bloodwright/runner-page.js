@@ -17,14 +17,26 @@ function matchesExact(actual, expected) {
   return expected instanceof RegExp ? new RegExp(expected).test(actual) : actual === expected;
 }
 
-async function poll(probe, timeout, message, signal) {
+async function within(promise, ms, signal) {
+  const timer = new AbortController();
+  const aborted = signal ? AbortSignal.any([signal, timer.signal]) : timer.signal;
+  try {
+    return await Promise.race([promise, delay(ms, undefined, { signal: aborted })]);
+  } finally {
+    timer.abort();
+  }
+}
+
+// `strict` fails a probe that has not passed by the deadline, for probes that run user code.
+async function poll(probe, timeout, message, signal, strict = false) {
   const ms = operationTimeout(timeout);
   const deadline = ms ? performance.now() + ms : Infinity;
   for (let interval = 8;; interval = Math.min(100, interval * 2)) {
     signal?.throwIfAborted();
-    const result = await probe(deadline - performance.now());
+    const attempt = probe(deadline - performance.now());
+    const result = await (strict && ms ? within(attempt, Math.max(0, deadline - performance.now()), signal) : attempt);
     signal?.throwIfAborted();
-    if (result !== undefined) return result;
+    if (result !== undefined && (!strict || performance.now() < deadline)) return result;
     const remaining = deadline - performance.now();
     if (remaining <= 0) break;
     await delay(Math.min(interval, remaining), undefined, { signal });
@@ -382,7 +394,7 @@ export class Page extends DirectPage {
       } catch (error) {
         if (!/context was destroyed|Cannot find context|navigated or closed/i.test(error.message)) throw error;
       }
-    }, timeout, 'Timed out waiting for function', this.signal)).value);
+    }, timeout, 'Timed out waiting for function', this.signal, true)).value);
   }
 
   setContent(html, { timeout = this.options.timeout } = {}) {
@@ -670,7 +682,7 @@ function pollValue(probe, options, negated) {
         try { return Boolean(matcher(actual, expected)) !== negated || undefined; }
         catch { return undefined; }
       }, timeout, () => (message ? message + ': ' : '') + 'Expected polled ' + format(actual) + ' '
-        + (negated ? 'not ' : '') + name + (expected === undefined ? '' : ' ' + format(expected)));
+        + (negated ? 'not ' : '') + name + (expected === undefined ? '' : ' ' + format(expected)), undefined, true);
     }])),
   };
 }

@@ -86,12 +86,15 @@ const pages = {
   '/enterprise': enterprise, '/app': taskboard,
 };
 let committed = '';
+/** @type {{ items?: string[], name?: string } | undefined} */
+let order;
 const server = createServer((request, response) => {
   if (request.method === 'POST') {
     let body = '';
     request.on('data', chunk => { body += chunk; });
     request.on('end', () => {
       if (request.url === '/commit') committed = body;
+      if (request.url === '/store') order = JSON.parse(body);
       response.end('{}');
     });
     return;
@@ -120,6 +123,7 @@ async function dashboard(call) {
 
 /** @param {Call} call @param {string[]} products */
 async function checkout(call, products) {
+  order = undefined;
   await call('click', { target: '#category-camping' });
   for (const product of products) await call('click', { target: product });
   await call('click', { target: '#open-cart' });
@@ -128,6 +132,9 @@ async function checkout(call, products) {
   await call('fill', { target: '#address', value: '10 Pine Street' });
   await call('click', { target: '#place-order' });
   assert.match(await call('snapshot'), /Order confirmed for Ada Example/);
+  // The page posts the order after it shows the confirmation.
+  for (let attempt = 0; !order && attempt < 500; attempt++) await delay(10);
+  assert.deepEqual(order?.items, ['Lantern', 'Camp mug']);
 }
 
 /** @param {Call} call */

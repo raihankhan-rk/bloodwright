@@ -9,7 +9,7 @@ import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
-import { expect } from 'bloodwright-core/runner';
+import { expect, Page } from 'bloodwright-core/runner';
 
 const exec = promisify(execFile);
 const cli = fileURLToPath(new URL('../cli.js', import.meta.url));
@@ -185,6 +185,112 @@ test('runner locator timeouts distinguish missing, invisible, disabled, and cove
         requestAnimationFrame(move);
       });
       await assert.rejects(button.click({ timeout: 150 }), /element position not stable/);
+    });
+  `);
+  const { stdout } = await run(path, '--executable-path', executablePath);
+  assert.match(stdout, /1 passed, 0 failed, 0 skipped/);
+});
+
+test('runner pipelines independent session setup only after creating and attaching the page', async () => {
+  const calls = [];
+  const client = {
+    on() {},
+    off() {},
+    send(method, params, sessionId) {
+      const pending = Promise.withResolvers();
+      calls.push({ method, params, sessionId, ...pending });
+      return pending.promise;
+    },
+  };
+  const opening = Page.create(client, 'context', { colorScheme: 'dark' }, () => undefined);
+  assert.deepEqual(calls.map(call => call.method), ['Target.createTarget']);
+  assert.equal(calls[0].params.browserContextId, 'context');
+  calls[0].resolve({ targetId: 'target' });
+  await Promise.resolve();
+  assert.deepEqual(calls.map(call => call.method), ['Target.createTarget', 'Target.attachToTarget']);
+  calls[1].resolve({ sessionId: 'session' });
+  await Promise.resolve();
+  const commands = calls.slice(2);
+  assert.deepEqual(commands.map(call => call.method), [
+    'Page.enable', 'Page.setLifecycleEventsEnabled', 'Page.getFrameTree', 'Runtime.enable',
+    'Emulation.setDeviceMetricsOverride', 'Emulation.setEmulatedMedia',
+  ]);
+  assert(commands.every(call => call.sessionId === 'session'));
+  for (const call of commands) call.resolve(call.method === 'Page.getFrameTree'
+    ? { frameTree: { frame: { id: 'main', url: 'about:blank' } } } : {});
+  const page = await opening;
+  assert.equal(page.url(), 'about:blank');
+  page.dispose();
+});
+
+test('runner caches the inspector without exposing it to page code', live, async (t) => {
+  const { path } = await spec(t, `
+    import assert from 'node:assert/strict';
+    import { test, expect } from '@playwright/test';
+    test('cached inspector', async ({ page }) => {
+      let installs = 0;
+      const send = page.client.send.bind(page.client);
+      page.client.send = (method, params, sessionId) => {
+        if (method === 'Runtime.evaluate' && params.expression.startsWith('(async function inspect(')) installs++;
+        return send(method, params, sessionId);
+      };
+      for (const text of ['first document', 'second document']) {
+        await page.goto('data:text/html,<p>' + text + '</p>');
+        const globals = () => Reflect.ownKeys(globalThis).map(String);
+        const before = await page.evaluate(globals);
+        const paragraph = page.locator('p');
+        await expect(paragraph).toHaveText(text);
+        assert.equal(await paragraph.evaluate(el => el.textContent), text);
+        assert.equal(await paragraph.count(), 1);
+        assert.deepEqual(await page.evaluate(globals), before);
+      }
+      assert.equal(installs, 2);
+    });
+  `);
+  const { stdout } = await run(path, '--executable-path', executablePath);
+  assert.match(stdout, /1 passed, 0 failed, 0 skipped/);
+});
+
+test('runner click checks one frame, pipelines a simple press, and rechecks after mouse movement', live, async (t) => {
+  const { path } = await spec(t, `
+    import assert from 'node:assert/strict';
+    import { test } from '@playwright/test';
+    test('click ordering', async ({ page }) => {
+      await page.setContent('<button onclick="window.clicked = true">Click</button>');
+      await page.evaluate(() => {
+        const native = requestAnimationFrame;
+        window.framesObserved = 0;
+        window.requestAnimationFrame = callback => { window.framesObserved++; return native(callback); };
+      });
+      const send = page.client.send.bind(page.client);
+      let pressedAck, pipelined;
+      page.client.send = async (method, params, sessionId) => {
+        if (method !== 'Input.dispatchMouseEvent') return send(method, params, sessionId);
+        if (params.type === 'mousePressed') {
+          pressedAck = false;
+          const response = await send(method, params, sessionId);
+          pressedAck = true;
+          return response;
+        }
+        if (params.type === 'mouseReleased') pipelined = !pressedAck;
+        return send(method, params, sessionId);
+      };
+      const button = page.locator('button');
+      await button.click();
+      assert.equal(await page.evaluate('window.framesObserved'), 1);
+      assert.equal(await page.evaluate('window.clicked'), true);
+      assert.equal(pipelined, true);
+      await button.click({ delay: 1 });
+      assert.equal(pipelined, false);
+      await button.click({ clickCount: 2 });
+      assert.equal(pipelined, false);
+      await page.setContent('<button style="position:absolute;left:150px;top:50px">Click</button>'
+        + '<aside hidden style="position:fixed;inset:0" onmousedown="window.wrongTarget=true"></aside>');
+      await page.evaluate(() => document.querySelector('button').addEventListener('mouseenter', () => {
+        document.querySelector('aside').hidden = false;
+      }));
+      await assert.rejects(button.click({ timeout: 150 }), /element covered by <aside>/);
+      assert.equal(await page.evaluate('window.wrongTarget'), undefined);
     });
   `);
   const { stdout } = await run(path, '--executable-path', executablePath);
@@ -517,15 +623,23 @@ test('fixture cycles, missing use and teardown errors fail without stopping subs
   });
 });
 
-test('multiple workers balance whole files and import only their assignments', async (t) => {
+test('multiple workers queue whole files with suite hooks and import only assigned files', async (t) => {
   const source = (file, count) => `
     import { test, expect } from '@playwright/test';
+    import { existsSync, writeFileSync } from 'node:fs';
+    import { setTimeout as delay } from 'node:timers/promises';
     const file = ${JSON.stringify(file)};
+    const released = new URL('./released', import.meta.url);
     const report = (event, index) => console.log(event + ':' + file + ':' + index);
     if (process.send) report('import', process.pid);
     test.beforeAll(({}, info) => report('before', info.workerIndex));
     test.afterAll(({}, info) => report('after', info.workerIndex));
-    for (let i = 0; i < ${count}; i++) test('test ' + i, ({}, info) => {
+    for (let i = 0; i < ${count}; i++) test('test ' + i, async ({}, info) => {
+      if (file === 'a' && i === 0) {
+        for (let tries = 0; !existsSync(released) && tries < 500; tries++) await delay(10);
+        expect(existsSync(released)).toBeTruthy();
+      }
+      if (file === 'c') writeFileSync(released, '');
       expect(process.send).toBeTruthy();
       expect(info.workerIndex).toBe(info.parallelIndex);
       report('test', info.workerIndex);
@@ -550,6 +664,55 @@ test('multiple workers balance whole files and import only their assignments', a
   }
   assert.deepEqual(counts, [3, 3]);
   assert.match(stdout, /6 passed, 0 failed, 0 skipped/);
+});
+
+test('an idle worker takes more tests while a sibling in the same file is still running', async (t) => {
+  const { root } = await spec(t, `
+    import { test, expect } from '@playwright/test';
+    import { existsSync } from 'node:fs';
+    import { setTimeout as delay } from 'node:timers/promises';
+    test('blocked', async ({}, info) => {
+      const marker = new URL('./released', import.meta.url);
+      for (let tries = 0; !existsSync(marker) && tries < 500; tries++) await delay(10);
+      expect(existsSync(marker)).toBeTruthy();
+      console.log('blocked:' + info.workerIndex);
+    });
+    test('independent', ({}, info) => console.log('independent:' + info.workerIndex));
+  `, 'a.spec.ts');
+  await writeFile(join(root, 'b.spec.ts'), `
+    import { test } from '@playwright/test';
+    import { writeFileSync } from 'node:fs';
+    test('release', ({}, info) => {
+      console.log('release:' + info.workerIndex);
+      writeFileSync(new URL('./released', import.meta.url), '');
+    });
+  `);
+  const { stdout } = await run(root, '--workers', '2');
+  assert.match(stdout, /blocked:0/);
+  assert.match(stdout, /independent:1/);
+  assert.match(stdout, /release:1/);
+  assert.match(stdout, /3 passed, 0 failed, 0 skipped/);
+});
+
+test('a serial suite keeps its entire spec on one worker in declaration order', async (t) => {
+  const { root } = await spec(t, `
+    import { test } from '@playwright/test';
+    const report = name => ({}, info) => console.log('serial:' + name + ':' + info.workerIndex);
+    test('before', report('before'));
+    test.describe.serial('serial', () => {
+      test('inside', report('inside'));
+    });
+    test('after', report('after'));
+  `, 'a.spec.ts');
+  await writeFile(join(root, 'b.spec.ts'), `
+    import { test } from '@playwright/test';
+    test('other', ({}, info) => console.log('other:' + info.workerIndex));
+  `);
+  const { stdout } = await run(root, '--workers', '2');
+  assert.deepEqual(stdout.split('\n').filter(line => line.startsWith('serial:')),
+    ['serial:before:0', 'serial:inside:0', 'serial:after:0']);
+  assert.match(stdout, /other:1/);
+  assert.match(stdout, /4 passed, 0 failed, 0 skipped/);
 });
 
 test('named fixture parameters still receive a page', live, async (t) => {

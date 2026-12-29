@@ -218,17 +218,22 @@ async function inspect({ selectors, operation, value, remaining, previous }) {
   }
   if (initial.reason) return initial;
   const stable = await new Promise(resolve => {
+    const initialBox = operation === 'click' ? box() : undefined;
     const timer = remaining === undefined ? undefined : setTimeout(() => {
       cancelAnimationFrame(frame);
       resolve();
     }, Math.max(0, remaining));
+    const compare = first => {
+      clearTimeout(timer);
+      const second = box();
+      resolve(sameBox(first, second) ? second : undefined);
+    };
     let frame = requestAnimationFrame(() => {
-      const first = box();
-      frame = requestAnimationFrame(() => {
-        clearTimeout(timer);
-        const second = box();
-        resolve(sameBox(first, second) ? second : undefined);
-      });
+      if (initialBox) compare(initialBox);
+      else {
+        const first = box();
+        frame = requestAnimationFrame(() => compare(first));
+      }
     });
   });
   if (!el.isConnected) return { count: 0 };
@@ -303,13 +308,36 @@ function thrown(exceptionDetails) {
   return new Error(exceptionDetails.exception?.description ?? exceptionDetails.text);
 }
 
+const inspectSource = '(' + inspect + ')';
+const callInspector = 'function (args) { return (0, this)(args); }';
+
+function mediaParams({ media, colorScheme, reducedMotion }) {
+  return {
+    media: media ?? '',
+    features: [
+      { name: 'prefers-color-scheme', value: colorScheme ?? '' },
+      { name: 'prefers-reduced-motion', value: reducedMotion ?? '' },
+    ],
+  };
+}
+
 export class Page extends DirectPage {
+  #inspector;
+
   constructor(client, targetId, options, getScope) {
     super(client, targetId);
     this.options = options;
     this.getScope = getScope;
     this.mouse = new Mouse(this);
     this.media = {};
+    this.on('protocol', (method, params) => {
+      if (method === 'Runtime.executionContextsCleared'
+          || method === 'Page.frameNavigated' && !params.frame.parentId) {
+        const inspector = this.#inspector;
+        this.#inspector = undefined;
+        if (inspector) void inspector.then(id => this.release(id), () => {});
+      }
+    });
     Object.assign(this.keyboard, {
       insertText: text => this.send('Input.insertText', { text }),
       type: async (text, { delay: pause = 0 } = {}) => {
@@ -336,14 +364,17 @@ export class Page extends DirectPage {
     const page = new Page(client, targetId, options, getScope);
     try {
       const viewport = options.viewport === undefined ? { width: 1280, height: 720 } : options.viewport;
-      if (viewport) await page.send('Emulation.setDeviceMetricsOverride', {
+      const commands = [['Runtime.enable', {}]];
+      if (viewport) commands.push(['Emulation.setDeviceMetricsOverride', {
         ...viewport, deviceScaleFactor: 1, mobile: false,
-      });
-      else await page.attach();
+      }]);
       const { colorScheme, reducedMotion } = options;
       if (colorScheme !== undefined || reducedMotion !== undefined) {
-        await page.emulateMedia({ colorScheme, reducedMotion });
+        if (colorScheme !== undefined) page.media.colorScheme = colorScheme;
+        if (reducedMotion !== undefined) page.media.reducedMotion = reducedMotion;
+        commands.push(['Emulation.setEmulatedMedia', mediaParams(page.media)]);
       }
+      await page.attach(commands);
       return page;
     } catch (error) {
       page.dispose();
@@ -365,16 +396,36 @@ export class Page extends DirectPage {
     return decode(result);
   }
 
+  async #installInspector() {
+    const { result, exceptionDetails } = await this.send('Runtime.evaluate', { expression: inspectSource });
+    if (exceptionDetails) throw thrown(exceptionDetails);
+    return result.objectId;
+  }
+
+  async inspect(args, { returnByValue = true, userGesture = true } = {}) {
+    for (let attempt = 0; ; attempt++) {
+      const inspector = this.#inspector ??= this.#installInspector();
+      let response;
+      try {
+        response = await this.send('Runtime.callFunctionOn', {
+          objectId: await inspector, functionDeclaration: callInspector,
+          arguments: [{ value: args }], awaitPromise: true, returnByValue, userGesture,
+        });
+      } catch (error) {
+        if (this.#inspector === inspector) this.#inspector = undefined;
+        if (attempt || !/Could not find object with given id|Cannot find context with|Execution context was destroyed/.test(error.message)) {
+          throw error;
+        }
+        continue;
+      }
+      if (response.exceptionDetails) throw thrown(response.exceptionDetails);
+      return returnByValue ? decode(response.result) : response.result;
+    }
+  }
+
   async emulateMedia(options = {}) {
     Object.assign(this.media, Object.fromEntries(Object.entries(options).filter(([, value]) => value !== undefined)));
-    const { media, colorScheme, reducedMotion } = this.media;
-    await this.send('Emulation.setEmulatedMedia', {
-      media: media ?? '',
-      features: [
-        { name: 'prefers-color-scheme', value: colorScheme ?? '' },
-        { name: 'prefers-reduced-motion', value: reducedMotion ?? '' },
-      ],
-    });
+    await this.send('Emulation.setEmulatedMedia', mediaParams(this.media));
   }
 
   async setViewportSize({ width, height }) {
@@ -453,7 +504,7 @@ export class Locator {
   getByTestId(id) { return this.#add('testId', id); }
 
   inspect(operation, value, options) {
-    return this.page.evaluate(inspect, { selectors: this.selectors, operation, value, ...options });
+    return this.page.inspect({ selectors: this.selectors, operation, value, ...options });
   }
 
   #unique(state) {
@@ -479,7 +530,7 @@ export class Locator {
     return this.#retry(() => this.inspect(operation, value), timeout, step);
   }
 
-  async #click(operation, value, { timeout = this.page.options.timeout } = {}, step) {
+  async #click(operation, value, { timeout = this.page.options.timeout, delay: hold = 0, clickCount = 1 } = {}, step) {
     const { point } = await this.#retry(async remaining => {
       const state = await this.inspect(operation, value, { remaining: Number.isFinite(remaining) ? remaining : undefined });
       if (!state.point) return state;
@@ -489,8 +540,16 @@ export class Locator {
       return operation === 'hover' && moved.count === 0 ? state : moved;
     }, timeout, step);
     if (!point || operation === 'hover') return;
-    await this.page.mouse.down();
-    await this.page.mouse.up();
+    const { mouse } = this.page;
+    if (operation === 'click' && hold === 0 && clickCount === 1) {
+      await Promise.all([mouse.down(), mouse.up()]);
+    } else {
+      for (let count = 1; count <= clickCount; count++) {
+        await mouse.down({ clickCount: count });
+        if (hold) await delay(hold, undefined, { signal: this.page.signal });
+        await mouse.up({ clickCount: count });
+      }
+    }
   }
 
   click(options) { return this.#step('click', step => this.#click('click', undefined, options, step)); }
@@ -503,11 +562,9 @@ export class Locator {
   evaluate(fn, arg, { timeout = this.page.options.timeout } = {}) {
     return this.#step('evaluate', async step => {
       const element = await poll(async () => {
-        const { result, exceptionDetails } = await this.page.send('Runtime.evaluate', {
-          expression: '(' + inspect + ')(' + JSON.stringify({ selectors: this.selectors, operation: 'element' }) + ')',
-          awaitPromise: true,
+        const result = await this.page.inspect({ selectors: this.selectors, operation: 'element' }, {
+          returnByValue: false, userGesture: false,
         });
-        if (exceptionDetails) throw thrown(exceptionDetails);
         if (result.objectId) return result;
         this.#unique({ count: result.value });
         step.reason = 'element not found';

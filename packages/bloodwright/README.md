@@ -42,6 +42,8 @@ The package is ES modules only: on Node.js older than 22.12, set `"type": "modul
 
 This runner supports the `page` fixture, custom test- and worker-scoped fixtures through `test.extend()`, `testInfo`, CSS and basic DOM role/text locators, hooks, and `test.use({ viewport, baseURL, colorScheme, reducedMotion })`. It does not load Playwright configs or support Playwright projects or the full Playwright API. Keep using `playwright test` with the adapter for those features.
 
+With multiple workers, independent tests are assigned to the next available worker. A spec with `beforeAll`, `afterAll`, or `test.describe.serial()` stays on one worker in declaration order. The serial marker controls scheduling only; it does not skip later tests after a failure.
+
 The supported subset includes:
 
 - Page: `emulateMedia` (`colorScheme`, `reducedMotion`, `media`), `setViewportSize`, `addInitScript`, `waitForFunction`, `mouse`, and `keyboard.press`, `down`, `up`, `type`, and `insertText`.

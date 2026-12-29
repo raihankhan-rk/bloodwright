@@ -90,7 +90,7 @@ export class DirectPage extends EventEmitter {
     this.keyboard = { press: key => this.press(key) };
   }
 
-  async #attach() {
+  async #attach(commands) {
     const { sessionId } = await this.client.send('Target.attachToTarget', { targetId: this.targetId, flatten: true });
     if (this.isClosed()) throw new Error('Tab is closed');
     const onEvent = message => {
@@ -112,17 +112,20 @@ export class DirectPage extends EventEmitter {
     };
     this.client.on('event', onEvent);
     this.#lifetime.signal.addEventListener('abort', () => this.client.off('event', onEvent), { once: true });
-    await this.client.send('Page.enable', {}, sessionId);
-    await this.client.send('Page.setLifecycleEventsEnabled', { enabled: true }, sessionId);
-    const { frameTree: { frame } } = await this.client.send('Page.getFrameTree', {}, sessionId);
+    const [, , { frameTree: { frame } }] = await Promise.all([
+      this.client.send('Page.enable', {}, sessionId),
+      this.client.send('Page.setLifecycleEventsEnabled', { enabled: true }, sessionId),
+      this.client.send('Page.getFrameTree', {}, sessionId),
+      ...commands.map(([method, params]) => this.client.send(method, params, sessionId)),
+    ]);
     this.#frameId = frame.id;
     this.#url = frame.url + (frame.urlFragment ?? '');
     return sessionId;
   }
 
-  async attach() {
+  async attach(commands = []) {
     if (this.isClosed()) throw new Error('Tab is closed');
-    return this.#session ??= this.#attach();
+    return this.#session ??= this.#attach(commands);
   }
 
   async send(method, params) {

@@ -74,7 +74,7 @@ export class Locator implements Finders {
   last(): Locator;
   nth(index: number): Locator;
   filter(options: { hasText: Text }): Locator;
-  click(options?: Timed): Promise<void>;
+  click(options?: Timed & { clickCount?: number; delay?: number }): Promise<void>;
   hover(options?: Timed): Promise<void>;
   focus(options?: Timed): Promise<void>;
   boundingBox(options?: Timed): Promise<{ x: number; y: number; width: number; height: number } | null>;
@@ -164,7 +164,7 @@ type FixtureDefinitions<Test, Worker, TestDeps, WorkerDeps> = {
 };
 
 type TestType<Test, Worker> = TestDefinition<Test & Worker> & {
-  describe: Describe & { skip: Describe; only: Describe };
+  describe: Describe & { skip: Describe; only: Describe; serial: Describe };
   skip: TestDefinition<Test & Worker> & ((condition?: boolean, description?: string) => void);
   only: TestDefinition<Test & Worker>;
   use(options: {

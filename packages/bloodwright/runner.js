@@ -80,6 +80,7 @@ function createTest(fixtures = new Map()) {
   test.describe = (title, body) => describe(title, body);
   test.describe.skip = (title, body) => describe(title, body, 'skip');
   test.describe.only = (title, body) => describe(title, body, 'only');
+  test.describe.serial = (title, body) => describe(title, body, 'serial');
   test.use = options => {
     const { viewport, baseURL, colorScheme, reducedMotion } = options;
     for (const key of Object.keys(options)) {
@@ -163,27 +164,36 @@ async function setLoaderActive(active) {
   } finally { loaderPort.unref(); }
 }
 
-async function collect(files, knownFiles = files) {
+async function collect(files) {
   if (collected) throw new Error('The lightweight runner supports one run per process; start a new process to run again');
   collected = true;
+  return collectSpecs(files, createSpecRoots(files));
+}
+
+async function collectSpecs(files, roots) {
   try {
+    specRoots = roots;
     await setLoaderActive(true);
-    return await importSpecs(files, knownFiles);
+    return await importSpecs(files);
   } finally {
     specRoots = undefined;
     if (loaderPort) await setLoaderActive(false);
   }
 }
 
-async function importSpecs(files, knownFiles) {
-  const cases = [];
-  const ids = new Set();
-  specRoots = new Map();
+function createSpecRoots(knownFiles) {
+  const roots = new Map();
   for (const file of knownFiles) {
     const root = { ...suite(relative(process.cwd(), file)), isRoot: true };
-    specRoots.set(pathToFileURL(file).href, root);
-    specRoots.set(file, root);
+    roots.set(pathToFileURL(file).href, root);
+    roots.set(file, root);
   }
+  return roots;
+}
+
+async function importSpecs(files) {
+  const cases = [];
+  const ids = new Set();
   try {
     for (const file of files) {
       current = specRoots.get(file);
@@ -195,6 +205,7 @@ async function importSpecs(files, knownFiles) {
   for (const file of files) {
     const root = specRoots.get(file);
     function walk(group, parents, skipped, focused) {
+      root.wholeFile ||= group.mode === 'serial' || group.hooks.beforeAll.length > 0 || group.hooks.afterAll.length > 0;
       const groups = [...parents, group];
       skipped ||= group.mode === 'skip';
       focused ||= group.mode === 'only';
@@ -363,9 +374,8 @@ async function withSignalCleanup(run, worker = false) {
 
 const closeErrorText = error => error?.message ?? String(error);
 
-async function execute(cases, options, workerIndex, shutdown) {
+async function execute(units, options, workerIndex, shutdown) {
   const results = [];
-  if (!cases.length) return { results };
   const { timeout, ...launchOptions } = options;
   let browser;
   let closeError;
@@ -380,7 +390,6 @@ async function execute(cases, options, workerIndex, shutdown) {
   const workerInstances = [];
   const remaining = new Map();
   const started = new Map();
-  for (const { groups } of cases) for (const group of groups) remaining.set(group, (remaining.get(group) ?? 0) + 1);
 
   async function tearDown(instances, errors, title) {
     for (const instance of instances.reverse()) {
@@ -542,29 +551,32 @@ async function execute(cases, options, workerIndex, shutdown) {
   }
   timerHook.enable();
   try {
-    for (const entry of cases) {
-      shutdown.signal.throwIfAborted();
-      const info = {
-        workerIndex, parallelIndex: workerIndex, title: entry.title, titlePath: [...entry.titlePath],
-        file: entry.file, retry: 0, timeout,
-      };
-      let result;
-      const began = performance.now();
-      try { await run(entry, info); result = { name: entry.name, status: 'passed' }; }
-      catch (error) { result = failure(entry.name, error); }
-      const duration = Math.round(performance.now() - began);
-      for (const group of [...entry.groups].reverse()) {
-        const count = remaining.get(group) - 1;
-        remaining.set(group, count);
-        if (count === 0 && started.has(group)) {
-          try { await allHooks(entry, info, group, 'afterAll'); }
-          catch (error) {
-            if (result.status === 'failed') result.error += '\n' + errorText(error);
-            else result = failure(entry.name, error);
+    for await (const cases of units) {
+      for (const { groups } of cases) for (const group of groups) remaining.set(group, (remaining.get(group) ?? 0) + 1);
+      for (const entry of cases) {
+        shutdown.signal.throwIfAborted();
+        const info = {
+          workerIndex, parallelIndex: workerIndex, title: entry.title, titlePath: [...entry.titlePath],
+          file: entry.file, retry: 0, timeout,
+        };
+        let result;
+        const began = performance.now();
+        try { await run(entry, info); result = { name: entry.name, status: 'passed' }; }
+        catch (error) { result = failure(entry.name, error); }
+        const duration = Math.round(performance.now() - began);
+        for (const group of [...entry.groups].reverse()) {
+          const count = remaining.get(group) - 1;
+          remaining.set(group, count);
+          if (count === 0 && started.has(group)) {
+            try { await allHooks(entry, info, group, 'afterAll'); }
+            catch (error) {
+              if (result.status === 'failed') result.error += '\n' + errorText(error);
+              else result = failure(entry.name, error);
+            }
           }
         }
+        results.push({ ...result, duration });
       }
-      results.push({ ...result, duration });
     }
     const errors = [];
     await tearDown(workerInstances, errors, 'Worker');
@@ -595,7 +607,7 @@ async function workerExitedWithin(child, timeout) {
   }
 }
 
-function worker(files, knownFiles, ids, options, workerIndex, shutdown) {
+function worker(nextUnit, knownFiles, options, workerIndex, shutdown) {
   return new Promise((resolve, reject) => {
     const child = fork(fileURLToPath(import.meta.url), [workerFlag], { execArgv: [] });
     shutdown.cleanups.push(async signal => {
@@ -605,32 +617,56 @@ function worker(files, knownFiles, ids, options, workerIndex, shutdown) {
       if (!await workerExitedWithin(child, 500)) throw new Error('Test worker did not exit: ' + child.pid);
     });
     let reply;
-    child.once('message', message => { reply = message; });
+    function send(message) {
+      child.send(message, error => {
+        if (error && !shutdown.signal.aborted) {
+          child.kill();
+          reject(error);
+        }
+      });
+    }
+    child.on('message', message => {
+      if (message.type !== 'ready') reply = message;
+      else if (!shutdown.signal.aborted) send(nextUnit() ?? null);
+    });
     child.once('error', reject);
     child.once('exit', (code, signal) => {
       if (reply?.error) reject(new Error(reply.error));
       else if (code !== 0 || !reply?.results) reject(new Error('Test worker exited with ' + (signal ?? code)));
       else resolve(reply);
     });
-    child.send({ files, knownFiles, ids, options, workerIndex }, (error) => {
-      if (error) {
-        child.kill();
-        reject(error);
-      }
-    });
+    send({ unit: nextUnit(), knownFiles, options, workerIndex });
   });
 }
 
+async function* workerUnits(unit, knownFiles, { signal }) {
+  const roots = createSpecRoots(knownFiles);
+  const loaded = new Map();
+  while (unit) {
+    const { file, ids } = unit;
+    let byId = loaded.get(file);
+    if (!byId) {
+      const cases = await collectSpecs([file], roots);
+      byId = new Map(cases.map(entry => [entry.id, entry]));
+      loaded.set(file, byId);
+    }
+    const selected = ids.map(id => byId.get(id));
+    if (selected.some(entry => !entry || entry.skipped)) throw new Error('Worker and parent discovered different tests');
+    yield selected;
+    signal.throwIfAborted();
+    [[unit]] = await Promise.all([
+      once(process, 'message', { signal }),
+      new Promise((resolve, reject) => process.send({ type: 'ready' }, error => error ? reject(error) : resolve())),
+    ]);
+  }
+}
+
 function workerMain() {
-  process.once('message', async ({ files, knownFiles, ids, options, workerIndex }) => {
+  process.once('message', async ({ unit, knownFiles, options, workerIndex }) => {
     await withSignalCleanup(async shutdown => {
       let reply;
       try {
-        const cases = await collect(files, knownFiles);
-        const byId = new Map(cases.map(entry => [entry.id, entry]));
-        const selected = ids.map(id => byId.get(id));
-        if (selected.some(entry => !entry || entry.skipped)) throw new Error('Worker and parent discovered different tests');
-        reply = await execute(selected, options, workerIndex, shutdown);
+        reply = await execute(workerUnits(unit, knownFiles, shutdown), options, workerIndex, shutdown);
       } catch (error) { reply = { error: errorText(error) }; }
       if (shutdown.signal.aborted || !process.connected) return;
       await new Promise(resolve => process.send(reply, () => {
@@ -641,26 +677,17 @@ function workerMain() {
   });
 }
 
-function assignments(active, workers, singleFile) {
-  if (singleFile) {
-    const slices = Array.from({ length: Math.min(workers, active.length) }, () => []);
-    active.forEach((entry, index) => slices[index % slices.length].push(entry));
-    return slices;
-  }
+function workUnits(active) {
   const byFile = new Map();
   for (const entry of active) {
     let entries = byFile.get(entry.file);
     if (!entries) byFile.set(entry.file, entries = []);
     entries.push(entry);
   }
-  const slices = Array.from({ length: Math.min(workers, byFile.size) }, () => []);
-  for (const entries of [...byFile.values()].sort((a, b) => b.length - a.length)) {
-    const slice = slices.reduce((least, next) => next.length < least.length ? next : least);
-    for (const entry of entries) slice.push(entry);
-  }
-  const fileOrder = new Map([...byFile.keys()].map((file, index) => [file, index]));
-  for (const slice of slices) slice.sort((a, b) => fileOrder.get(a.file) - fileOrder.get(b.file));
-  return slices;
+  return [...byFile.values()].flatMap(entries => entries[0].groups[0].wholeFile
+    ? [{ file: entries[0].file, ids: entries.map(entry => entry.id) }]
+    : entries.map(({ file, id }) => ({ file, ids: [id] })))
+    .sort((a, b) => b.ids.length - a.ids.length);
 }
 
 function titleFilter(grep) {
@@ -687,12 +714,12 @@ async function run(paths, workers, timeout, matchesTitle, durations, options, sh
   const active = cases.filter(entry => !entry.skipped && (!focused || entry.focused));
   const execution = { ...options, timeout: operationTimeout(timeout) };
   let reports = [];
-  if (workers === 1) reports = [await execute(active, execution, 0, shutdown)];
+  if (active.length && workers === 1) reports = [await execute([active], execution, 0, shutdown)];
   else if (active.length) {
-    const slices = assignments(active, workers, files.length === 1);
-    const batches = await Promise.allSettled(slices.map((entries, index) => worker(
-      [...new Set(entries.map(entry => entry.file))], files, entries.map(entry => entry.id), execution, index, shutdown,
-    )));
+    const units = workUnits(active);
+    let next = 0;
+    const batches = await Promise.allSettled(Array.from({ length: Math.min(workers, units.length) },
+      (_, index) => worker(() => units[next++], files, execution, index, shutdown)));
     const error = batches.find(batch => batch.status === 'rejected');
     if (error) throw error.reason;
     reports = batches.map(batch => batch.value);

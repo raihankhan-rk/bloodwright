@@ -2,7 +2,7 @@
 
 Browser-agnostic, low-resource Playwright drop-in for Chrome, Chromium, Edge, Brave, [Blood Browser](https://github.com/context-dot-dev/blood-browser), or any CDP-compatible browser.
 
-**Status: stable `0.2.0`.** Bloodwright reuses Playwright: it launches local Chrome and Chromium through Playwright's pipe and attaches to other CDP browsers, so you keep Playwright's locators and assertions, subject to your browser's support. Full Playwright parity has not been established.
+**Status: stable `0.2.1`.** Bloodwright reuses Playwright: it launches local Chrome and Chromium through Playwright's pipe and attaches to other CDP browsers, so you keep Playwright's locators and assertions, subject to your browser's support. Full Playwright parity has not been established.
 
 ## Install
 
@@ -68,7 +68,7 @@ The package is ES modules only: on Node.js older than 22.12, set `"type": "modul
 
 `bloodwright test ./tests --workers 2 --executable-path /path/to/chrome` runs a subset of Playwright specs without loading Playwright. It redirects ESM imports of `@playwright/test` and `bloodwright-core/test`, runs headlessly by default, and gives every test a fresh context. The default single worker runs in the CLI process. TypeScript specs need Node 22.7 or later.
 
-This runner supports the `page` fixture, custom fixtures through `test.extend`, CSS and basic DOM role/text locators, hooks, and `test.use({ viewport, baseURL, colorScheme, reducedMotion })`. It does not load Playwright configs or support Playwright projects or the full Playwright API. Keep using `playwright test` with the adapter for those features.
+This runner supports the `page` fixture, custom test- and worker-scoped fixtures through `test.extend()`, `testInfo`, CSS and basic DOM role/text locators, hooks, and `test.use({ viewport, baseURL, colorScheme, reducedMotion })`. It does not load Playwright configs or support Playwright projects or the full Playwright API. Keep using `playwright test` with the adapter for those features.
 
 The supported subset includes:
 

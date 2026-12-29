@@ -8,10 +8,10 @@
 <p align="center">
   <a href="https://www.npmjs.com/package/bloodwright-core"><img alt="npm: bloodwright-core" src="https://img.shields.io/npm/v/bloodwright-core?label=bloodwright-core"></a>
   <a href="https://pypi.org/project/bloodwright/"><img alt="PyPI: bloodwright" src="https://img.shields.io/pypi/v/bloodwright?label=bloodwright"></a>
-  <a href="https://pepy.tech/projects/bloodwright"><img alt="PyPI downloads: bloodwright" src="https://static.pepy.tech/badge/bloodwright"></a>
+  <a href="https://pepy.tech/projects/bloodwright"><img alt="PyPI downloads: bloodwright" src="https://img.shields.io/pepy/dt/bloodwright"></a>
   <a href="https://www.npmjs.com/package/bloodwright-core"><img alt="npm downloads/month: bloodwright-core" src="https://img.shields.io/npm/dm/bloodwright-core"></a>
   <a href="LICENSE"><img alt="Apache 2.0 license" src="https://img.shields.io/badge/license-Apache%202.0-blue"></a>
-  <img alt="Status: 0.2.0 stable" src="https://img.shields.io/badge/status-0.2.0%20stable-2e7d32">
+  <img alt="Status: 0.2.1 stable" src="https://img.shields.io/badge/status-0.2.1%20stable-2e7d32">
   <img alt="Node.js 22.4+" src="https://img.shields.io/badge/Node.js-22.4%2B-3c873a">
   <img alt="Python 3.10+" src="https://img.shields.io/badge/Python-3.10%2B-3776ab">
 </p>
@@ -26,7 +26,7 @@
   <a href="#contribute">Contribute</a>
 </p>
 
-**Stable `0.2.0`.** The Playwright adapter, `bloodwright-core/direct`, the `bloodwright test` runner, the CLI, and the MCP server are released as `bloodwright-core` on npm and `bloodwright` on PyPI. Full Playwright parity and native-driver performance have not been established; see [limitations](#limitations-and-caveats). Blood Browser is optional; it uses unaudited TLS, and its workers are not a security sandbox. Use it only with trusted fixtures and no credentials. See the [security policy](SECURITY.md).
+**Stable `0.2.1`.** The Playwright adapter, `bloodwright-core/direct`, the `bloodwright test` runner, the CLI, and the MCP server are released as `bloodwright-core` on npm and `bloodwright` on PyPI. Full Playwright parity and native-driver performance have not been established; see [limitations](#limitations-and-caveats). Blood Browser is optional; it uses unaudited TLS, and its workers are not a security sandbox. Use it only with trusted fixtures and no credentials. See the [security policy](SECURITY.md).
 
 ## Quickstart
 
@@ -70,9 +70,19 @@ with sync_playwright() as p:
 
 If you only need raw CDP, use `pip install bloodwright` or `uv add bloodwright` without the extra. See the [Python package guide](python/README.md) for a direct CDP example and the [migration guide](docs/MIGRATION.md#swap-the-import) for async Playwright.
 
-## What's new in `0.2.0`
+## What's new in `0.2.1`
 
-- **Lightweight test runner:** `bloodwright test ./tests --workers 2` runs a subset of Playwright specs over direct CDP without loading Playwright. It supports the `page` fixture, CSS and basic role/text locators, hooks, `test.extend` fixtures, and `test.use({ viewport, baseURL, colorScheme, reducedMotion })`; use `playwright test` with the adapter for configs, projects, and the full API. See the [lightweight runner](packages/bloodwright/README.md#lightweight-runner).
+- **Runner APIs:** Adds `page.emulateMedia`, `setViewportSize`, `addInitScript`, `waitForFunction`, and `mouse`; `keyboard.type` and `insertText`; locator `hover`, `focus`, `evaluate`, and `boundingBox`; more `expect` matchers and `expect.poll`; `test.use({ colorScheme, reducedMotion })`; and the `--grep` and `--durations` options. See the [lightweight runner](packages/bloodwright/README.md#lightweight-runner).
+- **DevTools diagnostics:** `bloodwright-core/devtools` and new CLI commands cover console, network, cookies, performance, accessibility, memory, heap snapshots, and traces over CDP on Chrome and Chromium. Blood Browser support depends on [blood-browser#833](https://github.com/context-dot-dev/blood-browser/issues/833). See [DevTools diagnostics](packages/bloodwright/README.md#devtools-diagnostics).
+- **Runner fixtures:** `bloodwright test` supports `test.extend()` with test- and worker-scoped fixtures and passes `testInfo` to tests, hooks, and fixtures.
+- **Faster runner startup and scheduling:** The browser starts only when a test, hook, or fixture asks for `page`. With several workers and spec files, whole files are assigned to workers.
+- **Runner and launcher reliability:** Clicks wait for the target to stop moving, locator timeouts say why they failed, results print before browser teardown errors, and `SIGINT`/`SIGTERM` shut down browsers and workers.
+- **Browser shutdown on Linux:** Closing Google Chrome no longer stalls until it is force-killed, which could leave it running after an interrupted multi-worker test run.
+- **Key presses in direct CDP:** `DirectPage.press` now sets `KeyboardEvent.code`.
+
+## Also in `0.2.0`
+
+- **Lightweight test runner:** `bloodwright test ./tests --workers 2` runs a subset of Playwright specs over direct CDP without loading Playwright. It supports the `page` fixture, CSS and basic role/text locators, hooks, and `test.use({ viewport, baseURL })`; use `playwright test` with the adapter for configs, projects, and the full API. See the [lightweight runner](packages/bloodwright/README.md#lightweight-runner).
 - **CDP pipe for direct launches:** On Linux and macOS, `launchDirect()` talks to a local browser over a private CDP pipe (fd 3/4) instead of a WebSocket. Pass `{ transport: 'websocket' }` to opt out; Windows, `cdpUrl`, and `connectDirect()` still use WebSocket.
 - **Key presses in direct CDP:** `DirectPage.press` sends correct virtual-key codes for punctuation and non-ASCII characters, and `pressSequentially` types tabs as `Tab`.
 - **Windows daemon:** Claiming and cleaning up the daemon directory retries on `EBUSY`.
@@ -136,7 +146,7 @@ Each runner ran the same Playwright specs against the same Chrome for Testing `1
 | 6 specs, 2 workers | **776 ms / 432 MiB** | 1,642 ms / 659 MiB | 2,106 ms / 767 MiB | 1,874 ms / 732 MiB |
 | 80 specs, 4 workers | **4.93 s / 723 MiB** | 8.56 s / 1,409 MiB | 15.74 s / 1,519 MiB | 17.00 s / 1,279 MiB |
 
-`bloodwright test` supports a subset of Playwright Test (see the [lightweight runner](packages/bloodwright/README.md#lightweight-runner)); suites that need configs, projects, or custom fixtures still run through the adapter.
+`bloodwright test` supports a subset of Playwright Test (see the [lightweight runner](packages/bloodwright/README.md#lightweight-runner)); suites that need configs or projects still run through the adapter.
 
 ### Linux: Chrome 156 and Chromium 161
 

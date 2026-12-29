@@ -453,14 +453,14 @@ class DirectElement {
       await this.page.send('Input.dispatchMouseEvent', { ...point, type: 'mouseMoved' });
       const receivesClick = await this.#call(id, function (x, y) {
         const roots = [];
-        for (let root = this.getRootNode(); root.host; root = root.host.getRootNode()) roots.unshift(root);
+        for (let root = this.getRootNode(); root instanceof ShadowRoot; root = root.host.getRootNode()) roots.unshift(root);
         let hit = this.ownerDocument.elementFromPoint(x, y);
         for (const root of roots) {
           if (hit !== root.host) break;
           // Unlike elementFromPoint, this reports the element that holds slotted text.
           hit = root.elementsFromPoint(x, y)[0];
         }
-        for (let node = hit; node; node = node.assignedSlot ?? node.parentNode ?? node.host) {
+        for (let node = hit; node; node = node.assignedSlot ?? (node instanceof ShadowRoot ? node.host : node.parentNode)) {
           if (node === this) return true;
         }
         return false;

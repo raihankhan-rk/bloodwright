@@ -97,7 +97,8 @@ test('DevTools helpers work on a Playwright page', live, async (t) => {
   await tools.heapSnapshot(heap);
   assert.ok(JSON.parse(await readFile(heap, 'utf8')).snapshot);
   const trace = join(directory, 'trace.json');
-  await writeFile(trace, '', { mode: 0o644 });
+  await writeFile(trace, 'previous', { mode: 0o644 });
+  await assert.rejects(tools.stopTrace(join(directory, 'missing', 'trace.json')), { code: 'ENOENT' });
   await tools.stopTrace(trace);
   assert.ok(JSON.parse(await readFile(trace, 'utf8')).traceEvents.length > 0);
   if (process.platform !== 'win32') {
@@ -116,6 +117,8 @@ test('DevTools helpers work on a Playwright page', live, async (t) => {
   assert.deepEqual(await clean.cookies({ all: true }), []);
   await tools.clearCookies();
   assert.deepEqual(await tools.cookies({ all: true }), []);
+  await assert.rejects(tools.stopTrace(trace));
+  assert.ok(JSON.parse(await readFile(trace, 'utf8')).traceEvents.length > 0);
   await tools.detach();
 });
 

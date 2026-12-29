@@ -332,24 +332,26 @@ class DevTools {
   }
 
   async stopTrace(path) {
+    // Opened before the trace ends so a bad path leaves it recording; appending keeps the old file until then.
+    const file = await openPrivate(path, 'a');
     const { promise, resolve } = Promise.withResolvers();
     const off = this.#subscribe('Tracing.tracingComplete', resolve);
     try {
       await this.#send('Tracing.end');
       const { stream } = await promise;
-      const file = await openPrivate(path, 'w');
       try {
+        if ((await file.stat()).isFile()) await file.truncate();
         for (;;) {
           const { data, base64Encoded, eof } = await this.#send('IO.read', { handle: stream });
           await file.writeFile(base64Encoded ? Buffer.from(data, 'base64') : data);
           if (eof) break;
         }
       } finally {
-        await file.close();
         await this.#send('IO.close', { handle: stream });
       }
     } finally {
       off();
+      await file.close();
     }
     return { path };
   }

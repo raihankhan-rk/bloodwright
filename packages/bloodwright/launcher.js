@@ -184,12 +184,20 @@ function featureName(feature) {
 }
 
 // Chromium reads only the last --enable-features and --disable-features, so pass each once.
+// A feature the caller names overrides the default for it, in either direction; when the
+// caller names it both ways, the last mention wins, matching Chromium's last-switch rule.
 function mergeFeatures(defaults, args) {
-  const enabled = features(args, 'enable');
-  const overridden = new Set(enabled.map(featureName));
+  const requested = new Map();
+  for (const flag of args) {
+    const kind = flag.startsWith('--enable-features=') ? 'enable'
+      : flag.startsWith('--disable-features=') ? 'disable' : undefined;
+    if (kind) for (const name of features([flag], kind)) requested.set(featureName(name), kind);
+  }
   const merged = Object.entries({
-    enable: [...features(defaults, 'enable'), ...enabled],
-    disable: [...features(defaults, 'disable').filter(name => !overridden.has(featureName(name))), ...features(args, 'disable')],
+    enable: [...features(defaults, 'enable').filter(name => requested.get(featureName(name)) !== 'disable'),
+      ...features(args, 'enable').filter(name => requested.get(featureName(name)) === 'enable')],
+    disable: [...features(defaults, 'disable').filter(name => requested.get(featureName(name)) !== 'enable'),
+      ...features(args, 'disable').filter(name => requested.get(featureName(name)) === 'disable')],
   }).flatMap(([kind, names]) => names.length ? ['--' + kind + '-features=' + [...new Map(names.map(name => [featureName(name), name])).values()].join(',')] : []);
   const others = flags => flags.filter(flag => !featureSwitch.test(flag));
   return [...others(defaults), ...merged, ...others(args)];

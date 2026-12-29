@@ -77,14 +77,16 @@ test('runner keeps array fixture values distinct from fixture option tuples', as
       nested: ['first', ['second']],
       nullable: ['first', null],
       option: [['active', 'completed'], { option: true }],
+      setupTuple: [async ({ statuses }, use) => { await use(statuses.join('/')); }, {}],
     });
-    test('fixture values', ({ statuses, empty, records, nested, nullable, option }) => {
+    test('fixture values', ({ statuses, empty, records, nested, nullable, option, setupTuple }) => {
       assert.deepEqual(statuses, ['active', 'completed']);
       assert.deepEqual(empty, []);
       assert.deepEqual(records, ['first', { label: 'second' }]);
       assert.deepEqual(nested, ['first', ['second']]);
       assert.deepEqual(nullable, ['first', null]);
       assert.deepEqual(option, statuses);
+      assert.equal(setupTuple, 'active/completed');
     });
   `);
   assert.match((await run(path)).stdout, /1 passed, 0 failed, 0 skipped/);

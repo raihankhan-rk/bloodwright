@@ -122,7 +122,8 @@ function createTest(fixtures = new Map()) {
       const options = Array.isArray(value) && value[1];
       const isTuple = Array.isArray(value) && value.length === 2 && options
         && typeof options === 'object' && !Array.isArray(options)
-        && ['option', 'scope', 'auto', 'box', 'timeout', 'title'].some(key => Object.hasOwn(options, key));
+        && (typeof value[0] === 'function'
+          || ['option', 'scope', 'auto', 'box', 'timeout', 'title'].some(key => Object.hasOwn(options, key)));
       const [valueOrSetup, { scope = inherited?.scope ?? (name === 'browser' ? 'worker' : 'test'), auto = inherited?.auto ?? false } = {}] =
         isTuple ? value : [value];
       const setup = typeof valueOrSetup === 'function' ? valueOrSetup : async ({}, use) => use(valueOrSetup);

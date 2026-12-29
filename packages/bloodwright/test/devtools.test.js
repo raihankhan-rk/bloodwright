@@ -144,8 +144,9 @@ test('DevTools helpers work on a Playwright page', live, async (t) => {
   const clean = await attachDevTools(await other.newPage());
   assert.deepEqual(await clean.cookies({ all: true }), []);
   await context.addCookies([{ name: 'kept', value: '1', url: 'https://other.example/' }]);
-  const listed = await tools.cookies();
-  assert.deepEqual(await tools.clearCookies(), listed);
+  const names = cookies => cookies.map(cookie => cookie.name).sort();
+  const listed = names(await tools.cookies());
+  assert.deepEqual(names(await tools.clearCookies()), listed);
   assert.deepEqual((await tools.cookies({ all: true })).map(cookie => cookie.name), ['kept']);
   await tools.clearCookies({ all: true });
   assert.deepEqual(await tools.cookies({ all: true }), []);

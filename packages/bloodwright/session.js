@@ -347,6 +347,8 @@ export class SessionManager {
       try {
         launched.browser.once('disconnected', () => { standby.connected = false; });
         launched.context ??= await launched.browser.newContext();
+        // The first tab of a browser is the slow one, so `open` finds it ready.
+        if (!launched.context.pages().length) await (await launched.context.newPage()).attach?.();
         return launched;
       } catch (error) {
         await disposeBrowser(launched);

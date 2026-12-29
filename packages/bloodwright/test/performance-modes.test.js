@@ -121,6 +121,7 @@ test('a warm browser is adopted by a matching open and closed otherwise', posix,
     matching.warm(options);
     await matching.open({ ...options, url: page('<title>Warm</title>') });
     assert.equal(await browser.launches(), 1, driver);
+    assert.equal((await matching.tabs()).tabs.length, 1, driver);
     await matching.closeAll();
 
     const different = new SessionManager({ driver });

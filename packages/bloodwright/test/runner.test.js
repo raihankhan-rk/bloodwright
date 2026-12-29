@@ -297,6 +297,31 @@ test('runner click checks one frame, pipelines a simple press, and rechecks afte
   assert.match(stdout, /1 passed, 0 failed, 0 skipped/);
 });
 
+test('runner bounds a delayed locator click by its own timeout and releases the mouse', live, async (t) => {
+  const { path } = await spec(t, `
+    import assert from 'node:assert/strict';
+    import { test } from '@playwright/test';
+    test('click timeout', async ({ page }) => {
+      await page.setContent('<button>Click</button>');
+      await page.evaluate(() => {
+        window.inputs = [];
+        for (const type of ['mousedown', 'mouseup']) {
+          document.addEventListener(type, event => window.inputs.push([type, event.buttons]));
+        }
+      });
+      const button = page.locator('button');
+      const start = performance.now();
+      await assert.rejects(button.click({ delay: 3000, timeout: 500 }), /Timed out waiting for locator.*click/);
+      assert(performance.now() - start < 2000);
+      assert.deepEqual(await page.evaluate('window.inputs'), [['mousedown', 1], ['mouseup', 0]]);
+      await button.click({ delay: 10, timeout: 0 });
+      assert.deepEqual(await page.evaluate('window.inputs.slice(2)'), [['mousedown', 1], ['mouseup', 0]]);
+    });
+  `);
+  const { stdout } = await run(path, '--executable-path', executablePath);
+  assert.match(stdout, /1 passed, 0 failed, 0 skipped/);
+});
+
 test('runner test deadline reports a pending locator action but not a completed action', live, async (t) => {
   const { path } = await spec(t, `
     import { test } from '@playwright/test';

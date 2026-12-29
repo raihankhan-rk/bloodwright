@@ -531,6 +531,7 @@ export class Locator {
   }
 
   async #click(operation, value, { timeout = this.page.options.timeout, delay: hold = 0, clickCount = 1 } = {}, step) {
+    const deadline = hold && timeout ? performance.now() + timeout : Infinity;
     const { point } = await this.#retry(async remaining => {
       const state = await this.inspect(operation, value, { remaining: Number.isFinite(remaining) ? remaining : undefined });
       if (!state.point) return state;
@@ -544,10 +545,19 @@ export class Locator {
     if (operation === 'click' && hold === 0 && clickCount === 1) {
       await Promise.all([mouse.down(), mouse.up()]);
     } else {
+      const timedOut = () => new Error('Timed out waiting for ' + step.label);
       for (let count = 1; count <= clickCount; count++) {
+        if (performance.now() >= deadline) throw timedOut();
         await mouse.down({ clickCount: count });
-        if (hold) await delay(hold, undefined, { signal: this.page.signal });
-        await mouse.up({ clickCount: count });
+        try {
+          const remaining = deadline - performance.now();
+          if (hold && remaining > 0) {
+            await delay(Math.min(hold, remaining), undefined, { signal: this.page.signal });
+          }
+          if (remaining <= 0 || hold >= remaining || performance.now() >= deadline) throw timedOut();
+        } finally {
+          await mouse.up({ clickCount: count });
+        }
       }
     }
   }

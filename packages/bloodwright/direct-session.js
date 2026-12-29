@@ -193,10 +193,18 @@ export class DirectPage extends EventEmitter {
 
   async evaluate(expression) {
     const run = source => this.send('Runtime.evaluate', { expression: source, awaitPromise: true });
-    // A bare `function () {}` only parses as an expression in parentheses.
-    let response = /^\s*(async\s+)?function\b/.test(expression)
-      ? await run('(' + expression.replace(/[\s;]+$/, '') + '\n)') : undefined;
-    if (!response || response.exceptionDetails?.exception?.className === 'SyntaxError') response = await run(expression);
+    // A bare `function () {}` only parses as an expression in parentheses. It is one
+    // whole function, not a script starting with one, if the result has the same text.
+    const source = expression.trim().replace(/[\s;]+$/, '');
+    let response;
+    if (/^(async\s+)?function\b/.test(source)) {
+      response = await this.send('Runtime.evaluate', { expression: `(${source}\n)`, throwOnSideEffect: true });
+      if (response.result.description !== source) {
+        if (response.result.objectId) await this.release(response.result.objectId);
+        response = undefined;
+      }
+    }
+    response ??= await run(expression);
     evaluated(response);
     if (response.result.type === 'function') {
       const { objectId } = response.result;

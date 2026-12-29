@@ -85,6 +85,8 @@ test('the default direct driver handles text selectors, typed inputs, labels, an
   assert.equal(value, '2030-01-02');
   for (const [expression, expected] of [
     ['function () { return 1; }', 1], ['async function two() { return 2; };', 2], ['function f() { return 3; } f()', 3],
+    ['function f() {}\n(window.ran = 4)', 4], ['function f() { return 1; }\n-5', -5],
+    [`function long() {\n${'  // padding\n'.repeat(2000)}  return 6;\n}`, 6],
   ]) assert.equal((await manager.eval({ expression })).value, expected, expression);
 });
 

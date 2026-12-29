@@ -137,11 +137,17 @@ test('runner TodoMVC locator actions, accessible names and assertions', live, as
         + '<input id="first" aria-labelledby="ref" aria-label="ARIA" placeholder="Place" title="Title">'
         + '<label>Associated<input id="second" aria-label="ARIA" placeholder="Place"></label>'
         + '<label>Label<input id="third" placeholder="Place" title="Title"></label>'
-        + '<textarea id="fourth" placeholder="Place" title="Title"></textarea>'
+        + '<textarea id="fourth" placeholder="Place" title="  "></textarea>'
         + '<input id="fifth" title="Title"><button>Click me</button>'
+        + '<input id="sixth" placeholder="Input hint" title="Input title">'
+        + '<textarea id="seventh" placeholder="Textarea hint" title="Textarea title"></textarea>'
         + '<ul><li class="ready">Task 1</li><li class="pending">Task 2</li></ul>');
       for (const [name, id] of [['Reference', 'first'], ['ARIA', 'second'], ['Label', 'third'], ['Place', 'fourth'], ['Title', 'fifth']]) {
         await expect(page.getByRole('textbox', { name, exact: true })).toHaveAttribute('id', id);
+      }
+      for (const [title, hint, id] of [['Input title', 'Input hint', 'sixth'], ['Textarea title', 'Textarea hint', 'seventh']]) {
+        await expect(page.getByRole('textbox', { name: title, exact: true })).toHaveAttribute('id', id);
+        await expect(page.getByRole('textbox', { name: hint, exact: true })).toHaveCount(0);
       }
       const field = page.getByRole('textbox', { name: 'Place' });
       await expect(field).toBeEmpty();

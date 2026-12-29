@@ -70,7 +70,7 @@ async function inspect({ selectors, operation, value, remaining, previous }) {
     const labeled = normalize(label(el));
     if (labeled) return labeled;
     if (el.matches('textarea,input:not([type=button],[type=submit],[type=reset],[type=image],[type=hidden])')) {
-      return normalize(el.getAttribute('placeholder')) || el.title;
+      return normalize(el.title) || normalize(el.getAttribute('placeholder'));
     }
     return el.getAttribute('alt') || labelText(el) || el.title;
   };

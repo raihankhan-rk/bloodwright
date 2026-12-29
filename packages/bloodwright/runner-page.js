@@ -484,7 +484,9 @@ export class Locator {
       const state = await this.inspect(operation, value, { remaining: Number.isFinite(remaining) ? remaining : undefined });
       if (!state.point) return state;
       await this.page.mouse.move(state.point.x, state.point.y);
-      return this.inspect(operation, value, { previous: state });
+      const moved = await this.inspect(operation, value, { previous: state });
+      // Hovering is complete once the pointer arrives, even if that removed the target.
+      return operation === 'hover' && moved.count === 0 ? state : moved;
     }, timeout, step);
     if (!point || operation === 'hover') return;
     await this.page.mouse.down();

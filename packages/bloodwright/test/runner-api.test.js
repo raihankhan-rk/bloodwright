@@ -120,6 +120,11 @@ test('runner page, keyboard, mouse, locator, and matcher APIs drive a real brows
       await page.mouse.wheel(0, 200);
       await expect.poll(() => page.evaluate('scrollY')).toBeGreaterThan(0);
     });
+    test('hover removes its target', async ({ page }) => {
+      await page.setContent('<button onmouseenter="this.remove(); window.hovered = (window.hovered || 0) + 1">Vanishing</button>');
+      await page.locator('button').hover({ timeout: 2000 });
+      expect(await page.evaluate('window.hovered')).toBe(1);
+    });
     test('waitForFunction rejects a late predicate', async ({ page }) => {
       for (const predicate of [() => new Promise(resolve => setTimeout(resolve, 300, true)), () => new Promise(() => {})]) {
         const message = await page.waitForFunction(predicate, undefined, { timeout: 50 }).then(() => 'passed', error => error.message);
@@ -133,7 +138,7 @@ test('runner page, keyboard, mouse, locator, and matcher APIs drive a real brows
   const failure = await run(path, '--durations', '--executable-path', executablePath).then(() => assert.fail('expected a failure'), error => error);
   assert.match(failure.stdout, /PASS .* apis \(\d+ ms\)/, failure.stderr);
   assert.match(failure.stderr, /FAIL .* waitForFunction times out \(\d+ ms\)\n.*Timed out waiting for function/);
-  assert.match(failure.stdout, /2 passed, 1 failed, 0 skipped/);
+  assert.match(failure.stdout, /3 passed, 1 failed, 0 skipped/);
 });
 
 test('runner filters tests by title and reports a duration for each', async (t) => {

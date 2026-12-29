@@ -192,7 +192,11 @@ export class DirectPage extends EventEmitter {
   bringToFront() { return this.send('Page.bringToFront'); }
 
   async evaluate(expression) {
-    let response = await this.send('Runtime.evaluate', { expression, awaitPromise: true });
+    const run = source => this.send('Runtime.evaluate', { expression: source, awaitPromise: true });
+    // A bare `function () {}` only parses as an expression in parentheses.
+    let response = /^\s*(async\s+)?function\b/.test(expression)
+      ? await run('(' + expression.replace(/[\s;]+$/, '') + '\n)') : undefined;
+    if (!response || response.exceptionDetails?.exception?.className === 'SyntaxError') response = await run(expression);
     evaluated(response);
     if (response.result.type === 'function') {
       const { objectId } = response.result;

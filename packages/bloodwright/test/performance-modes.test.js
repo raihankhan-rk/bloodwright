@@ -83,6 +83,9 @@ test('the default direct driver handles text selectors, typed inputs, labels, an
   assert.deepEqual((await manager.select({ target: 'select', value: 'Second' })), ['b']);
   const { value } = await manager.eval({ expression: '() => document.querySelector("input").value' });
   assert.equal(value, '2030-01-02');
+  for (const [expression, expected] of [
+    ['function () { return 1; }', 1], ['async function two() { return 2; };', 2], ['function f() { return 3; } f()', 3],
+  ]) assert.equal((await manager.eval({ expression })).value, expected, expression);
 });
 
 test('direct clicks reach targets in shadow roots and still reject covered ones', live, async (t) => {

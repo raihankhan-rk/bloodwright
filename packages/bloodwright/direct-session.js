@@ -457,7 +457,8 @@ class DirectElement {
         let hit = this.ownerDocument.elementFromPoint(x, y);
         for (const root of roots) {
           if (hit !== root.host) break;
-          hit = root.elementFromPoint(x, y);
+          // Unlike elementFromPoint, this reports the element that holds slotted text.
+          hit = root.elementsFromPoint(x, y)[0];
         }
         for (let node = hit; node; node = node.assignedSlot ?? node.parentNode ?? node.host) {
           if (node === this) return true;

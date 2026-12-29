@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { resolve } from 'node:path';
 import { parseArgs } from 'node:util';
+import { batchRequestTimeout } from './cli-timeout.js';
 import { ensureDaemon, getDaemonStatus, sendDaemonRequest, stopDaemon } from './daemon.js';
 import { operationTimeout } from './launcher.js';
 import { startMcpServer } from './mcp.js';
@@ -99,23 +100,6 @@ function hasCommandTimeout(method, params) {
     || (method === 'press' && params.target !== undefined)
     || (method === 'wait' && !/^\d+$/.test(params.target))
     || (method === 'newTab' && params.url !== undefined);
-}
-
-function batchRequestTimeout(steps, timeout) {
-  let budget = 1_000;
-  for (const step of Array.isArray(steps) ? steps : []) {
-    const target = step?.target;
-    if (step?.action === 'wait' && (typeof target === 'number' || typeof target === 'string' && /^\d+$/.test(target))) {
-      const duration = Number(target);
-      if (Number.isSafeInteger(duration) && duration >= 0) budget += duration;
-    } else {
-      const duration = step?.timeout ?? timeout;
-      if (duration === 0) return 0;
-      if (Number.isSafeInteger(duration) && duration > 0) budget += duration * (step?.action === 'open' ? 2 : 1);
-    }
-    budget += 1_000;
-  }
-  return Math.min(2_147_483_647, budget);
 }
 
 function tabIndex(value) {

@@ -12,6 +12,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { ensureDaemon, getDaemonStatus, sendDaemonRequest, startDaemonServer, stopDaemon } from 'bloodwright-core/daemon';
+import { batchRequestTimeout } from '../cli-timeout.js';
 
 const exec = promisify(execFile);
 const cliPath = fileURLToPath(new URL('../cli.js', import.meta.url));
@@ -20,6 +21,19 @@ const live = {
   skip: !executablePath && 'Set BLOODWRIGHT_TEST_CHROME for live Chrome tests',
   timeout: 60_000,
 };
+
+test('preserves the CLI batch deadline for empty and numeric-wait batches', () => {
+  const waits = [{ action: 'wait', target: 200 }, { action: 'wait', target: '500' }];
+  assert.equal(batchRequestTimeout([], 0), 0);
+  assert.equal(batchRequestTimeout(waits, 0), 0);
+  assert.equal(batchRequestTimeout([{ action: 'click', timeout: 100 }], 0), 0);
+  assert.equal(batchRequestTimeout([], 5_000), 6_000);
+  assert.equal(batchRequestTimeout(waits, 5_000), 6_000);
+  assert.equal(batchRequestTimeout(waits, 100), 3_700);
+  assert.equal(batchRequestTimeout([{ action: 'click', timeout: 0 }], 100), 0);
+  assert.equal(batchRequestTimeout(null, 100), 1_100);
+  assert.equal(batchRequestTimeout([], 2_147_483_647), 2_147_483_647);
+});
 
 async function waitFor(predicate, message) {
   const deadline = performance.now() + 5_000;

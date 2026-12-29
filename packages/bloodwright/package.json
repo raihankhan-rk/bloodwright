@@ -102,6 +102,7 @@
     "daemon.d.ts",
     "mcp.js",
     "mcp.d.ts",
+    "cli-timeout.js",
     "cli.js"
   ],
   "sideEffects": false,

@@ -61,7 +61,7 @@ export function formatAriaTree(nodes, { interactive = false, maxNodes, maxChars 
 
     const role = node.role?.value ?? 'none';
     const name = node.name?.value ?? '';
-    const property = key => node.properties?.find(entry => entry.name === key)?.value.value;
+    const property = key => node.properties?.findLast(entry => entry.name === key)?.value.value;
     const actionable = interactiveRoles.has(role) || property('focusable') === true;
     const identifiable = actionable || identifiableRoles.has(role);
     const canReference = identifiable && node.backendDOMNodeId !== undefined;

@@ -414,6 +414,30 @@ test('specs imported across worker assignments retain their own registration roo
   assert.deepEqual(stdout.trim().split('\n').sort(), ['2 passed, 0 failed, 0 skipped', 'a:0', 'b:1']);
 });
 
+test('registration helpers from other specs inherit the calling describe hooks', async (t) => {
+  const { root } = await spec(t, `
+    import { test } from '@playwright/test';
+    import { register } from './b.spec.ts';
+    test.describe('caller', () => {
+      test.beforeEach(() => { process.env.BLOODWRIGHT_HELPER_HOOK_RAN = 'yes'; });
+      register();
+    });
+  `, 'a.spec.ts');
+  await writeFile(join(root, 'b.spec.ts'), `
+    import { test, expect } from '@playwright/test';
+    export function register() {
+      test('registered', ({}, info) => {
+        expect(info.titlePath.slice(-2)).toEqual(['caller', 'registered']);
+        expect(info.file).toMatch(/a[.]spec[.]ts$/);
+        expect(process.env.BLOODWRIGHT_HELPER_HOOK_RAN).toBe('yes');
+      });
+    }
+    test('own test', () => {});
+  `);
+  const { stdout } = await run(root, '--workers', '2', '--executable-path', '/missing-browser');
+  assert.equal(stdout.trim(), '2 passed, 0 failed, 0 skipped');
+});
+
 test('automatic worker fixtures start before beforeAll, unlike automatic test fixtures', async (t) => {
   const { path } = await spec(t, `
     import { test as base, expect } from '@playwright/test';

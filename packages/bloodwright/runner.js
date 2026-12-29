@@ -44,8 +44,7 @@ function callingSpec() {
 
 function activeSuite() {
   if (!current) throw new Error('Register tests and hooks while loading a spec with bloodwright test');
-  const root = callingSpec();
-  return root && root.file !== current.file ? root : current;
+  return current.isRoot ? callingSpec() ?? current : current;
 }
 
 function suite(title, mode) {
@@ -62,7 +61,6 @@ function describe(title, body, mode) {
   const parent = activeSuite();
   const previous = current;
   const child = suite(title, mode);
-  child.file = parent.file;
   parent.entries.push(child);
   current = child;
   try {
@@ -174,7 +172,7 @@ async function importSpecs(files, knownFiles) {
   const ids = new Set();
   specRoots = new Map();
   for (const file of knownFiles) {
-    const root = { ...suite(relative(process.cwd(), file)), file };
+    const root = { ...suite(relative(process.cwd(), file)), isRoot: true };
     specRoots.set(pathToFileURL(file).href, root);
     specRoots.set(file, root);
   }

@@ -13,8 +13,7 @@ const batchArguments = {
   press: ['key'], hover: ['target'], select: ['target', 'value'], back: [], forward: [], reload: [], wait: [],
 };
 const navigationMethods = { back: 'goBack', forward: 'goForward', reload: 'reload' };
-const mediaPatterns = ['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'ico', 'woff', 'woff2', 'ttf', 'mp4', 'webm', 'mp3']
-  .flatMap(extension => ['*.' + extension, '*.' + extension + '?*']);
+const mediaTypes = new Set(['Image', 'Media', 'Font']);
 const settleExpression = `new Promise(resolve => {
   const timer = setTimeout(resolve, 100);
   requestAnimationFrame(() => requestAnimationFrame(() => {
@@ -153,11 +152,31 @@ class BrowserSession {
 
   async configureMedia(page) {
     const state = this.state(page);
-    if (Boolean(state.blockMedia) === this.blockMedia) return;
+    if (Boolean(state.stopBlockingMedia) === this.blockMedia) return;
     const cdp = await this.cdp(page);
-    if (this.blockMedia) await cdp.send('Network.enable');
-    await cdp.send('Network.setBlockedURLs', { urls: this.blockMedia ? mediaPatterns : [] });
-    state.blockMedia = this.blockMedia;
+    if (!this.blockMedia) {
+      await cdp.send('Fetch.disable');
+      state.stopBlockingMedia();
+      state.stopBlockingMedia = undefined;
+      return;
+    }
+    const paused = ({ requestId, resourceType }) => {
+      const response = mediaTypes.has(resourceType)
+        ? cdp.send('Fetch.failRequest', { requestId, errorReason: 'BlockedByClient' })
+        : cdp.send('Fetch.continueRequest', { requestId });
+      void response.catch(() => {});
+    };
+    const protocol = (method, params) => { if (method === 'Fetch.requestPaused') paused(params); };
+    const event = cdp === page ? 'protocol' : 'Fetch.requestPaused';
+    const listener = cdp === page ? protocol : paused;
+    cdp.on(event, listener);
+    try {
+      await cdp.send('Fetch.enable', { patterns: [...mediaTypes].map(resourceType => ({ resourceType })) });
+      state.stopBlockingMedia = () => cdp.off(event, listener);
+    } catch (error) {
+      cdp.off(event, listener);
+      throw error;
+    }
   }
 
   state(page) {

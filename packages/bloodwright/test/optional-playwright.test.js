@@ -48,10 +48,20 @@ function cli(cwd, env, ...args) {
   return exec(bin, [...prefix, ...args], { cwd, env, timeout: 15_000 });
 }
 
-async function fixture(t) {
-  const server = createServer((request, response) => response
+async function fixture(t, onImage = () => {}) {
+  const server = createServer((request, response) => {
+    if (request.url === '/script?icon=logo.svg') {
+      return response.writeHead(200, { 'Content-Type': 'text/javascript' }).end('document.title = "Optional peer";');
+    }
+    if (request.url === '/image') {
+      onImage();
+      return response.writeHead(200, { 'Content-Type': 'image/svg+xml' })
+        .end('<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"/>');
+    }
+    return response
     .writeHead(200, { 'Content-Type': 'text/html' })
-    .end(request.url === '/next' ? '<title>Next</title>' : `<!doctype html><title>Optional peer</title>
+    .end(request.url === '/next' ? '<title>Next</title>' : `<!doctype html><title>Loading</title>
+      <script src="/script?icon=logo.svg"></script><img src="/image" alt="">
       <button onclick="document.querySelector('output').textContent = 'Updated'">Update</button>
       <label>Name <input></label><output>Waiting</output>
       <select aria-label="Color">
@@ -60,7 +70,8 @@ async function fixture(t) {
         <option value="blue">Available</option>
         <option disabled value="red">Disabled red</option>
       </select>
-      <a href="/next">Next</a>`));
+      <a href="/next">Next</a>`);
+  });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   t.after(() => server.close());
   return 'http://127.0.0.1:' + server.address().port;
@@ -134,11 +145,13 @@ test('packed direct entry runs CDP commands without Playwright', live, async () 
 });
 
 test('packed CLI opens, acts on refs and CSS, navigates, and closes without Playwright', live, async (t) => {
-  const url = await fixture(t);
+  let requestedImages = 0;
+  const url = await fixture(t, () => { requestedImages++; });
   const env = { ...process.env, BLOODWRIGHT_DAEMON_DIR: join(root, 'daemon'), BLOODWRIGHT_BROWSER_PATH: executablePath };
   const run = (...args) => cli(without, env, ...args).then(({ stdout }) => stdout.trim());
   t.after(() => run('daemon', 'stop'));
-  assert.equal(JSON.parse(await run('open', url, '--engine', 'chromium', '--json')).title, 'Optional peer');
+  assert.equal(JSON.parse(await run('open', url, '--engine', 'chromium', '--block-media', '--json')).title, 'Optional peer');
+  assert.equal(requestedImages, 0);
   const snapshot = await run('snapshot');
   const [, ref] = snapshot.match(/button "Update" \[ref=(e\d+)\]/);
   await run('eval', `(${() => {

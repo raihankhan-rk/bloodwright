@@ -117,23 +117,24 @@ test('blocks media before navigation without blocking scripts, and allows opt-ou
   const requested = [];
   const url = await serve(t, (request, response) => {
     requested.push(request.url);
-    if (request.url === '/app.js') {
+    if (request.url === '/app.js?version=logo.svg') {
       response.writeHead(200, { 'Content-Type': 'text/javascript' }).end('document.title = "JS loaded";');
-    } else if (request.url.startsWith('/photo.svg')) {
+    } else if (request.url === '/preview') {
       response.writeHead(200, { 'Content-Type': 'image/svg+xml' })
         .end('<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"/>');
     } else {
       response.writeHead(200, { 'Content-Type': 'text/html' })
-        .end('<img src="/photo.svg?cache=1"><script src="/app.js"></script>');
+        .end('<img src="/preview"><script src="/app.js?version=logo.svg"></script>');
     }
   });
   const manager = new SessionManager();
   t.after(() => manager.closeAll());
   assert.equal((await manager.open({ url, engine: 'chromium', executablePath, blockMedia: true, capture: true })).title, 'JS loaded');
   assert.equal((await manager.newTab({ url })).title, 'JS loaded');
-  assert.equal(requested.includes('/photo.svg?cache=1'), false);
+  assert.equal(requested.includes('/app.js?version=logo.svg'), true);
+  assert.equal(requested.includes('/preview'), false);
   await manager.open({ url, blockMedia: false });
-  assert.equal(requested.includes('/photo.svg?cache=1'), true);
+  assert.equal(requested.includes('/preview'), true);
 });
 
 test('limits tabs by activation recency and supports a single active tab', live, async (t) => {

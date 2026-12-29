@@ -19,6 +19,8 @@ const npmPath = process.env.npm_execpath;
 const npm = (cwd, ...args) => npmPath
   ? exec(process.execPath, [npmPath, ...args], { cwd, timeout: 30_000 })
   : exec('npm', args, { cwd, timeout: 30_000 });
+const lockedTarball = name => lockfile.packages['node_modules/' + name].resolved;
+const dependencies = Object.keys(lockfile.packages[''].dependencies ?? {}).map(lockedTarball);
 let root;
 let tarball;
 let without;
@@ -29,7 +31,7 @@ before(async () => {
   tarball = join(root, JSON.parse(stdout)[0].filename);
   without = join(root, 'without-playwright');
   await mkdir(without);
-  await npm(without, 'install', '--offline', '--ignore-scripts', '--no-audit', tarball);
+  await npm(without, 'install', '--offline', '--ignore-scripts', '--no-audit', tarball, ...dependencies);
 });
 after(async () => { if (root) await rm(root, { recursive: true, force: true }); });
 
@@ -106,9 +108,8 @@ test('installs with no Playwright packages and gives adapter install instruction
 test('packed adapters retain all named exports with their Playwright peers installed', async () => {
   const withPeers = join(root, 'with-playwright');
   await mkdir(withPeers);
-  const peers = ['playwright', 'playwright-core', '@playwright/test']
-    .map(name => lockfile.packages['node_modules/' + name].resolved);
-  await npm(withPeers, 'install', '--offline', '--ignore-scripts', '--no-audit', tarball, ...peers);
+  const peers = ['playwright', 'playwright-core', '@playwright/test'].map(lockedTarball);
+  await npm(withPeers, 'install', '--offline', '--ignore-scripts', '--no-audit', tarball, ...dependencies, ...peers);
   await evaluate(withPeers, `
     import assert from 'node:assert/strict';
     for (const [entry, peer] of [['bloodwright-core/compat', 'playwright'], ['bloodwright-core/test', '@playwright/test']]) {

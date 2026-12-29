@@ -317,7 +317,9 @@ async function main() {
       const commandTimeout = timed ? operationTimeout(timeout) : timeout;
       // Let the browser report its own timeout before the RPC disconnects and retires the session.
       const requestTimeout = method === 'batch' ? batchRequestTimeout(params.steps, commandTimeout)
-        : timed && commandTimeout ? Math.min(2_147_483_647, commandTimeout + 1_000) : timeout;
+        : method === 'wait' && /^\d+$/.test(params.target)
+          ? batchRequestTimeout([{ action: 'wait', target: params.target }], timeout ?? 30_000)
+          : timed && commandTimeout ? Math.min(2_147_483_647, commandTimeout + 1_000) : timeout;
       result = await sendDaemonRequest(method, {
         ...params, session: values.session, timeout: commandTimeout,
       }, { daemonDir, timeout: requestTimeout });

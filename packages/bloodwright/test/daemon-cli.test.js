@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { mkdir, mkdtemp, readdir, readFile, rm, stat, utimes, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
-import { createConnection } from 'node:net';
+import { createConnection, createServer as createSocketServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { test } from 'node:test';
@@ -33,6 +33,33 @@ test('preserves the CLI batch deadline for empty and numeric-wait batches', () =
   assert.equal(batchRequestTimeout([{ action: 'click', timeout: 0 }], 100), 0);
   assert.equal(batchRequestTimeout(null, 100), 1_100);
   assert.equal(batchRequestTimeout([], 2_147_483_647), 2_147_483_647);
+});
+
+test('preserves the CLI deadline for a standalone numeric wait', {
+  skip: process.platform === 'win32' && 'Requires a Unix socket',
+}, async () => {
+  const daemonDir = await mkdtemp(join(tmpdir(), 'bw-wait-'));
+  let request;
+  const server = createSocketServer(socket => {
+    socket.setEncoding('utf8');
+    socket.once('data', chunk => {
+      request = JSON.parse(chunk);
+      setTimeout(() => socket.end(JSON.stringify({ id: request.id, result: {} }) + '\n'), 300);
+    });
+  });
+  try {
+    server.listen(join(daemonDir, 'daemon.sock'));
+    await once(server, 'listening');
+    const { stdout } = await exec(process.execPath,
+      [cliPath, '--daemon-dir', daemonDir, '--timeout', '100', 'wait', '2000']);
+    assert.equal(stdout.trim(), 'ok');
+    assert.equal(request.method, 'wait');
+    assert.equal(request.params.target, '2000');
+    assert.equal(request.timeout, 4_000);
+  } finally {
+    server.close();
+    await rm(daemonDir, { recursive: true, force: true });
+  }
 });
 
 async function waitFor(predicate, message) {

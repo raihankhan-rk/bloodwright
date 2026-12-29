@@ -4,6 +4,8 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { launchDirect } from './direct.js';
 import { operationTimeout } from './launcher.js';
 
+const typingBatch = 64;
+
 function deadline(timeout) {
   const milliseconds = operationTimeout(timeout);
   return milliseconds ? performance.now() + milliseconds : Infinity;
@@ -17,6 +19,51 @@ function evaluated({ result, exceptionDetails }) {
   if (special?.endsWith('n')) return BigInt(special.slice(0, -1));
   if (special !== undefined) return Number(special);
   return result.value;
+}
+
+// Runs in the page. Matches the smallest elements whose text contains the query, like Playwright's `text=`.
+function findByText(query) {
+  const normalize = text => text.replace(/\s+/g, ' ').trim();
+  const quoted = /^(["'])(.*)\1$/s.exec(query);
+  const pattern = /^\/(.*)\/([a-z]*)$/s.exec(query);
+  const wanted = normalize(quoted ? quoted[2] : query).toLowerCase();
+  const regex = pattern && new RegExp(pattern[1], pattern[2].replace(/[gy]/g, ''));
+  const test = text => regex ? regex.test(text)
+    : quoted ? normalize(text) === normalize(quoted[2]) : normalize(text).toLowerCase().includes(wanted);
+  const found = [];
+  const visit = node => {
+    if (node.nodeType === 3) return { text: node.nodeValue, matched: false };
+    if (node.nodeType === 1 && ['head', 'script', 'style', 'noscript', 'template'].includes(node.localName)) {
+      return { text: '', matched: false };
+    }
+    let text = '';
+    let matched = false;
+    for (const child of [...node.childNodes, ...(node.shadowRoot ? [node.shadowRoot] : [])]) {
+      if (child.nodeType === 8) continue;
+      const result = visit(child);
+      text += result.text;
+      matched ||= result.matched;
+    }
+    if (node.nodeType !== 1) return { text, matched };
+    if (node.localName === 'input' && (node.type === 'button' || node.type === 'submit')) text = node.value;
+    if (!matched && test(text)) {
+      found.push(node);
+      matched = true;
+    }
+    return { text, matched };
+  };
+  visit(document.documentElement);
+  if (found.length > 1) throw new Error('Text selector matched multiple elements');
+  return found[0];
+}
+
+function selectorExpression(selector) {
+  if (selector.startsWith('text=')) return `(${findByText})(${JSON.stringify(selector.slice(5))})`;
+  return `(() => {
+    const matches = document.querySelectorAll(${JSON.stringify(selector)});
+    if (matches.length > 1) throw new Error('CSS selector matched multiple elements');
+    return matches[0];
+  })()`;
 }
 
 class DirectContext {
@@ -38,7 +85,7 @@ class DirectContext {
   }
 
   pages() {
-    return [...this.#pages.values()];
+    return [...this.#pages.values()].filter(page => !page.isClosed());
   }
 
   async newPage() {
@@ -145,7 +192,18 @@ export class DirectPage extends EventEmitter {
   bringToFront() { return this.send('Page.bringToFront'); }
 
   async evaluate(expression) {
-    const response = await this.send('Runtime.evaluate', { expression, awaitPromise: true });
+    let response = await this.send('Runtime.evaluate', { expression, awaitPromise: true });
+    evaluated(response);
+    if (response.result.type === 'function') {
+      const { objectId } = response.result;
+      try {
+        response = await this.send('Runtime.callFunctionOn', {
+          objectId, awaitPromise: true, functionDeclaration: 'function () { return this(); }',
+        });
+      } finally {
+        await this.release(objectId);
+      }
+    }
     const value = evaluated(response);
     const objectId = response.result.objectId;
     if (!objectId) return value;
@@ -245,11 +303,7 @@ export class DirectPage extends EventEmitter {
   locator(selector) {
     const resolveObject = async () => {
       const response = await this.send('Runtime.evaluate', {
-        expression: `(() => {
-          const matches = document.querySelectorAll(${JSON.stringify(selector)});
-          if (matches.length > 1) throw new Error('CSS selector matched multiple elements');
-          return matches[0];
-        })()`,
+        expression: selectorExpression(selector),
       });
       evaluated(response);
       return response.result.objectId;
@@ -271,6 +325,24 @@ export class DirectPage extends EventEmitter {
   }
 
   async press(chord) {
+    return this.#dispatchKeys(this.#keyEvents(chord));
+  }
+
+  // Sends every key without waiting for the previous one; Chromium dispatches a session's input in order.
+  async typeKeys(keys) {
+    const events = keys.map(key => this.#keyEvents(key));
+    const results = await Promise.allSettled(events.map(event => this.#dispatchKeys(event, false)));
+    const failure = results.find(result => result.status === 'rejected');
+    if (failure) throw failure.reason;
+  }
+
+  async #dispatchKeys([down, up], sequential = true) {
+    const pressed = this.send('Input.dispatchKeyEvent', down);
+    if (sequential) await pressed;
+    await Promise.all([pressed, this.send('Input.dispatchKeyEvent', up)]);
+  }
+
+  #keyEvents(chord) {
     const modifiers = { Alt: 1, Control: 2, ControlOrMeta: process.platform === 'darwin' ? 4 : 2, Meta: 4, Shift: 8 };
     const parts = chord === '+' ? ['+'] : chord.replace(/\+\+$/, '+PLUS').split('+');
     const key = parts.pop().replace(/^PLUS$/, '+');
@@ -320,8 +392,7 @@ export class DirectPage extends EventEmitter {
     const text = !(mask & 7) ? char ? value : value === 'Enter' ? '\r' : undefined : undefined;
     const params = { key: value, modifiers: mask, windowsVirtualKeyCode: virtualKey };
     if (keyCode) params.code = keyCode;
-    await this.send('Input.dispatchKeyEvent', { ...params, type: text ? 'keyDown' : 'rawKeyDown', text });
-    await this.send('Input.dispatchKeyEvent', { ...params, type: 'keyUp' });
+    return [{ ...params, type: text ? 'keyDown' : 'rawKeyDown', text }, { ...params, type: 'keyUp' }];
   }
 }
 
@@ -355,14 +426,18 @@ class DirectElement {
           if (this.release) await this.page.release(id);
         }
       }
-      if (performance.now() >= until) throw new Error('Timed out waiting for target to be ' + state);
+      if (performance.now() >= until) {
+        throw new Error('Timed out waiting for target to be ' + state + ': Timeout ' + operationTimeout(timeout) + 'ms exceeded');
+      }
       await delay(Math.min(50, until - performance.now()));
     }
   }
 
   async #point(id) {
-    await this.page.send('DOM.scrollIntoViewIfNeeded', { objectId: id });
-    const { quads } = await this.page.send('DOM.getContentQuads', { objectId: id });
+    const [, { quads }] = await Promise.all([
+      this.page.send('DOM.scrollIntoViewIfNeeded', { objectId: id }),
+      this.page.send('DOM.getContentQuads', { objectId: id }),
+    ]);
     if (!quads?.length) throw new Error('Target has no visible content');
     const [x1, y1, x2, y2, x3, y3, x4, y4] = quads[0];
     return { x: (x1 + x2 + x3 + x4) / 4, y: (y1 + y2 + y3 + y4) / 4 };
@@ -377,9 +452,8 @@ class DirectElement {
         return hit === this || this.contains(hit);
       }, point.x, point.y);
       if (!receivesClick) throw new Error('Cannot click target: another element obscures it');
-      for (const type of ['mousePressed', 'mouseReleased']) {
-        await this.page.send('Input.dispatchMouseEvent', { ...point, type, button: 'left', clickCount: 1 });
-      }
+      await Promise.all(['mousePressed', 'mouseReleased'].map(type =>
+        this.page.send('Input.dispatchMouseEvent', { ...point, type, button: 'left', clickCount: 1 })));
     }, timeout, 'enabled');
   }
 
@@ -391,7 +465,19 @@ class DirectElement {
 
   fill(value, { timeout } = {}) {
     return this.#use(async id => {
-      await this.#call(id, function () {
+      const assigned = await this.#call(id, function (value) {
+        if (!this.readOnly && this.matches('input:is([type=color], [type=date], [type=datetime-local], [type=month], [type=range], [type=time], [type=week])')) {
+          this.focus();
+          const previous = this.value;
+          this.value = value;
+          if (this.value !== value) {
+            this.value = previous;
+            throw new Error('Invalid value for ' + this.type + ' input: ' + value);
+          }
+          this.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
+          this.dispatchEvent(new Event('change', { bubbles: true }));
+          return true;
+        }
         if (this.readOnly || !(this.isContentEditable || this.matches('textarea, input:not([type]), input:is([type=text], [type=search], [type=url], [type=tel], [type=email], [type=password], [type=number])'))) {
           throw new Error('Target is not an editable text field');
         }
@@ -402,7 +488,8 @@ class DirectElement {
           getSelection().removeAllRanges();
           getSelection().addRange(range);
         } else this.select();
-      });
+      }, value);
+      if (assigned) return;
       if (value) await this.page.send('Input.insertText', { text: value });
       else await this.page.press('Backspace');
     }, timeout, 'enabled');
@@ -411,9 +498,9 @@ class DirectElement {
   pressSequentially(text, { timeout } = {}) {
     return this.#use(async id => {
       await this.page.send('DOM.focus', { objectId: id });
-      for (const char of text) {
-        const key = char === '\n' ? 'Enter' : char === '\t' ? 'Tab' : char;
-        await this.page.press(key);
+      const keys = Array.from(text, char => char === '\n' ? 'Enter' : char === '\t' ? 'Tab' : char);
+      for (let start = 0; start < keys.length; start += typingBatch) {
+        await this.page.typeKeys(keys.slice(start, start + typingBatch));
       }
     }, timeout, 'enabled');
   }
@@ -430,8 +517,8 @@ class DirectElement {
   selectOption(value, { timeout } = {}) {
     return this.#use(id => this.#call(id, function (value) {
       if (this.localName !== 'select') throw new Error('Target is not a select element');
-      const option = [...this.options].find(option =>
-        option.value === value && !option.disabled && !option.closest('optgroup')?.disabled);
+      const enabled = [...this.options].filter(option => !option.disabled && !option.closest('optgroup')?.disabled);
+      const option = enabled.find(option => option.value === value) ?? enabled.find(option => option.label === value);
       if (!option) throw new Error('No enabled option with value: ' + value);
       this.selectedIndex = option.index;
       this.dispatchEvent(new Event('input', { bubbles: true, composed: true }));

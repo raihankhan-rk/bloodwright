@@ -3,7 +3,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { attachDevTools } from './devtools.js';
 import { launchDirectSession } from './direct-session.js';
 import { launchTrackedChromium, withBloodwright } from './launch.js';
-import { discoverBrowser, operationTimeout } from './launcher.js';
+import { discoverBrowser, operationTimeout, profileParent } from './launcher.js';
 import { loadPeer } from './playwright-peer.js';
 import { diffSnapshots, formatAriaTree, parseRef } from './snapshot.js';
 
@@ -27,6 +27,13 @@ function limit(name, value, minimum = 1, maximum = Number.MAX_SAFE_INTEGER) {
     throw new Error(name + ' must be an integer between ' + minimum + ' and ' + maximum);
   }
   return value;
+}
+
+const drivers = ['direct', 'playwright'];
+
+async function disposeBrowser({ browser, remove }) {
+  await browser.close();
+  await remove?.();
 }
 
 function snapshotOptions({ interactive = false, maxNodes, maxChars, selector, viewportOnly = false } = {}) {
@@ -216,8 +223,12 @@ export class SessionManager {
   #profileDir;
   #maxTabs;
   #idleTimeoutMs;
+  #driver;
+  #standby;
 
-  constructor({ profileDir, maxTabs, idleTimeoutMs } = {}) {
+  constructor({ profileDir, maxTabs, idleTimeoutMs, driver = process.env.BLOODWRIGHT_DRIVER || 'direct' } = {}) {
+    if (!drivers.includes(driver)) throw new Error('Driver must be direct or playwright');
+    this.#driver = driver;
     this.#profileDir = profileDir;
     this.#maxTabs = limit('maxTabs', maxTabs ?? (process.env.BLOODWRIGHT_MAX_TABS === undefined
       ? undefined : Number(process.env.BLOODWRIGHT_MAX_TABS)));
@@ -306,8 +317,10 @@ export class SessionManager {
   }
 
   async #launchBrowser(options) {
-    const playwright = loadPeer('playwright', { optional: true });
-    if (!playwright) return { browser: await launchDirectSession(options) };
+    if (this.#driver === 'direct') {
+      return { browser: await launchDirectSession({ ...options, [profileParent]: this.#profileDir }) };
+    }
+    const playwright = loadPeer('playwright');
     if (this.#profileDir && options.cdpUrl === undefined) {
       const { executablePath, engine } = await discoverBrowser(options);
       if (engine === 'chromium') {
@@ -318,6 +331,44 @@ export class SessionManager {
     return { browser: await withBloodwright(playwright.chromium).launch(options) };
   }
 
+  // Identifies launch options that would start the same browser.
+  async #launchKey({ engine, executablePath, headless = true, lowMemory = true, timeout }) {
+    const browser = await discoverBrowser({ engine, executablePath });
+    return JSON.stringify([browser.engine, browser.executablePath, headless, lowMemory, operationTimeout(timeout)]);
+  }
+
+  // Launches one browser ahead of the first matching `open`. A failure here is reported by that `open`.
+  warm(options = {}) {
+    if (this.#standby || options.cdpUrl !== undefined) return;
+    const standby = { connected: true };
+    standby.key = this.#launchKey(options);
+    standby.launched = standby.key.then(async () => {
+      const launched = await this.#launchBrowser(options);
+      try {
+        launched.browser.once('disconnected', () => { standby.connected = false; });
+        launched.context ??= await launched.browser.newContext();
+        return launched;
+      } catch (error) {
+        await disposeBrowser(launched);
+        throw error;
+      }
+    });
+    standby.launched.catch(() => {});
+    this.#standby = standby;
+  }
+
+  async #takeStandby(options) {
+    const standby = this.#standby;
+    if (!standby) return;
+    this.#standby = undefined;
+    const matches = options.cdpUrl === undefined
+      && await Promise.all([standby.key, this.#launchKey(options)]).then(([a, b]) => a === b, () => false);
+    const launched = await standby.launched.catch(() => {});
+    if (!launched) return;
+    if (matches && standby.connected) return launched;
+    await disposeBrowser(launched);
+  }
+
   async #launch(session, queue, previous, options, signal) {
     if (previous) {
       await this.#retire(session);
@@ -325,7 +376,8 @@ export class SessionManager {
     signal?.throwIfAborted();
     if (queue.closed) throw new Error('Session closed: ' + session);
 
-    const { browser, context: trackedContext, remove } = await this.#launchBrowser(options);
+    const { browser, context: trackedContext, remove } = await this.#takeStandby(options)
+      ?? await this.#launchBrowser(options);
     let closing;
     const close = () => closing ??= (async () => {
       await browser.close();
@@ -689,6 +741,9 @@ export class SessionManager {
 
   async closeAll() {
     const names = new Set([...this.#sessions.keys(), ...this.#operations.keys()]);
+    const standby = this.#standby;
+    this.#standby = undefined;
+    if (standby) this.#trackCleanup(standby.launched.then(disposeBrowser, () => {}));
     const results = await Promise.allSettled([...names].map(session => this.close({ session })));
     results.push(...await Promise.allSettled(this.#cleanups));
     const failure = results.find(result => result.status === 'rejected');

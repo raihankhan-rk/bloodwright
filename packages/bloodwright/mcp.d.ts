@@ -14,6 +14,8 @@ export interface McpOptions {
   defaults?: McpDefaults;
   input?: Readable;
   output?: Writable;
+  /** Launch the default browser at startup so the first `browser_open` does not wait for it. */
+  warm?: boolean;
 }
 
 export interface McpServer {

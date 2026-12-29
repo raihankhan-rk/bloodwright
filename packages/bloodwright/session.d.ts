@@ -101,7 +101,9 @@ interface BatchSuccess {
 export type BatchResult = BatchSuccess & (BatchError | { error?: never });
 
 export class SessionManager {
-  constructor(options?: { profileDir?: string; maxTabs?: number; idleTimeoutMs?: number });
+  constructor(options?: { profileDir?: string; maxTabs?: number; idleTimeoutMs?: number; driver?: 'direct' | 'playwright' });
+  /** Launch a browser ahead of the first `open` with matching launch options. */
+  warm(options?: Pick<LaunchOptions, 'engine' | 'executablePath' | 'cdpUrl' | 'headless' | 'lowMemory' | 'timeout'>): void;
   open: Mutation<OpenOptions, SessionPage, SessionPage & Observation>;
   snapshot(options?: SessionOptions & SnapshotOptions & { diff?: boolean }): Promise<SessionSnapshot>;
   click: Mutation<TargetOptions>;

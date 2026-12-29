@@ -1,12 +1,13 @@
 import { AsyncLocalStorage, createHook } from 'node:async_hooks';
 import { fork } from 'node:child_process';
-import { once } from 'node:events';
+import { on, once } from 'node:events';
 import { readdir, realpath, stat } from 'node:fs/promises';
 import { register } from 'node:module';
 import { join, relative, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { MessageChannel } from 'node:worker_threads';
 import { launchDirect } from './direct.js';
+import { shareBrowser, sharedBrowserClient } from './shared-browser.js';
 import { operationTimeout } from './launcher.js';
 import { Page } from './runner-page.js';
 
@@ -388,13 +389,17 @@ async function withSignalCleanup(run, worker = false) {
 
 const closeErrorText = error => error?.message ?? String(error);
 
-async function execute(units, options, workerIndex, shutdown) {
+function browserOptions({ timeout, shareBrowser: _, ...options }) {
+  return { ...options, timeout: timeout && Math.max(timeout, 30_000) };
+}
+
+async function execute(units, options, workerIndex, shutdown, shared = false) {
   const results = [];
-  const { timeout, ...launchOptions } = options;
+  const { timeout } = options;
   let browser;
-  const getBrowser = () => browser ??= launchDirect(
-    { ...launchOptions, timeout: timeout && Math.max(timeout, 30_000) }, shutdown.signal,
-  );
+  const getBrowser = () => browser ??= shared
+    ? Promise.resolve(sharedBrowserClient(browserOptions(options).timeout))
+    : launchDirect(browserOptions(options), shutdown.signal);
   const browserValue = {
     async newContext(pageOptions = {}) {
       const client = await getBrowser();
@@ -655,9 +660,10 @@ async function workerExitedWithin(child, timeout) {
   }
 }
 
-function worker(nextUnit, knownFiles, options, workerIndex, shutdown) {
+function worker(nextUnit, knownFiles, options, workerIndex, shutdown, sharing) {
   return new Promise((resolve, reject) => {
     const child = fork(fileURLToPath(import.meta.url), [workerFlag], { execArgv: [] });
+    sharing?.serve(child);
     shutdown.cleanups.push(async signal => {
       if (child.connected) child.send({ type: 'shutdown', signal }, () => {});
       if (await workerExitedWithin(child, 2500)) return;
@@ -674,6 +680,7 @@ function worker(nextUnit, knownFiles, options, workerIndex, shutdown) {
       });
     }
     child.on('message', message => {
+      if (message.type === 'cdp') return;
       if (message.type !== 'ready') reply = message;
       else if (!shutdown.signal.aborted) send(nextUnit() ?? null);
     });
@@ -683,8 +690,15 @@ function worker(nextUnit, knownFiles, options, workerIndex, shutdown) {
       else if (code !== 0 || !reply?.results) reject(new Error('Test worker exited with ' + (signal ?? code)));
       else resolve(reply);
     });
-    send({ unit: nextUnit(), knownFiles, options, workerIndex });
+    send({ unit: nextUnit(), knownFiles, options, workerIndex, shared: Boolean(sharing) });
   });
+}
+
+// The next unit from the parent, skipping shared-browser traffic on the same channel.
+async function nextMessage(signal) {
+  for await (const [message] of on(process, 'message', { signal })) {
+    if (message?.type !== 'cdp' && message?.type !== 'cdp-closed') return message;
+  }
 }
 
 async function* workerUnits(unit, knownFiles, { signal }) {
@@ -702,19 +716,19 @@ async function* workerUnits(unit, knownFiles, { signal }) {
     if (selected.some(entry => !entry || entry.skipped)) throw new Error('Worker and parent discovered different tests');
     yield selected;
     signal.throwIfAborted();
-    [[unit]] = await Promise.all([
-      once(process, 'message', { signal }),
+    [unit] = await Promise.all([
+      nextMessage(signal),
       new Promise((resolve, reject) => process.send({ type: 'ready' }, error => error ? reject(error) : resolve())),
     ]);
   }
 }
 
 function workerMain() {
-  process.once('message', async ({ unit, knownFiles, options, workerIndex }) => {
+  process.once('message', async ({ unit, knownFiles, options, workerIndex, shared }) => {
     await withSignalCleanup(async shutdown => {
       let reply;
       try {
-        reply = await execute(workerUnits(unit, knownFiles, shutdown), options, workerIndex, shutdown);
+        reply = await execute(workerUnits(unit, knownFiles, shutdown), options, workerIndex, shutdown, shared);
       } catch (error) { reply = { error: errorText(error) }; }
       if (shutdown.signal.aborted || !process.connected) return;
       await new Promise(resolve => process.send(reply, () => {
@@ -766,8 +780,11 @@ async function run(paths, workers, timeout, matchesTitle, durations, options, sh
   else if (active.length) {
     const units = workUnits(active);
     let next = 0;
+    const sharing = options.shareBrowser ? shareBrowser(browserOptions(execution), shutdown.signal) : undefined;
+    if (sharing) shutdown.cleanups.push(sharing.close);
     const batches = await Promise.allSettled(Array.from({ length: Math.min(workers, units.length) },
-      (_, index) => worker(() => units[next++], files, execution, index, shutdown)));
+      (_, index) => worker(() => units[next++], files, execution, index, shutdown, sharing)));
+    await sharing?.close();
     const error = batches.find(batch => batch.status === 'rejected');
     if (error) throw error.reason;
     reports = batches.map(batch => batch.value);

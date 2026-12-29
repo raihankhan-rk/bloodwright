@@ -32,7 +32,7 @@ try {
 
 Omit `engine` to auto-detect a browser (Blood Browser first, then Chrome, Chromium, Edge, or Brave), set `executablePath` to select a binary, or pass `cdpUrl` to attach to a running browser.
 
-`bloodwright-core/direct` remains a backward-compatible alias. For Playwright APIs, use the [optional compatibility adapter](#playwright-compatibility). Without Playwright, the CLI and MCP accept snapshot refs and CSS selectors.
+`bloodwright-core/direct` remains a backward-compatible alias. For Playwright APIs, use the [optional compatibility adapter](#playwright-compatibility). The CLI and MCP use direct CDP by default and accept snapshot refs, CSS selectors, and `text=` selectors.
 
 The package is ES modules only: on Node.js older than 22.12, set `"type": "module"` in your `package.json`.
 
@@ -53,7 +53,9 @@ bloodwright snapshot --max-nodes 80 --max-chars 4000 --selector main --viewport-
 - `open --block-media` blocks browser requests classified as images, fonts, or media before navigation and leaves scripts enabled. It is opt-in because it can change page rendering.
 - `open --max-tabs N` or `BLOODWRIGHT_MAX_TABS` sets a cap enforced by Bloodwright tab creation, evicting the least recently active tab other than the new active tab. Daemon sessions expire after 15 idle minutes by default; set `BLOODWRIGHT_IDLE_TIMEOUT_MS` to override session expiry (`0` disables per-session expiry). Queued and active requests keep a session alive.
 
-MCP equivalents are `browser_open` with `blockMedia` and `maxTabs`, `browser_snapshot` with `maxNodes`, `maxChars`, `selector`, and `viewportOnly`, and the mutating tools with `snapshot: "full"` or `"diff"` plus the same snapshot options. `browser_batch` takes `steps` (up to 32), the same snapshot options, and optional `stopOnError: false` to continue and record errors per step.
+MCP equivalents are `browser_open` with `blockMedia` and `maxTabs`, `browser_snapshot` with `maxNodes`, `maxChars`, `selector`, and `viewportOnly`, and the mutating tools with `snapshot: "full"` or `"diff"` plus the same snapshot options. `browser_batch` takes `steps` (up to 64), the same snapshot options, and optional `stopOnError: false` to continue and record errors per step.
+
+The CLI and MCP drive the browser over direct CDP. For other Playwright selectors (`role=`, `>>`, `:has-text()`, XPath) or Playwright's actionability waits, install the optional `playwright` package and set `BLOODWRIGHT_DRIVER=playwright`. The direct driver matches CSS in the main document only, does not wait for a moving element to stop, and rejects an obscured click at once. `text=Sign in` matches case-insensitive substrings, `text="Sign in"` the exact text, and `text=/sign\s+in/i` a regular expression. The CLI daemon reads it when the daemon starts. `bloodwright mcp --warm` launches the default browser at startup, so the first `browser_open` with the same launch options does not wait for it; the browser closes with the server.
 
 ```ts
 import { SessionManager } from 'bloodwright-core/session';
@@ -86,6 +88,8 @@ The supported subset includes:
 - Page: `emulateMedia` (`colorScheme`, `reducedMotion`, `media`), `setViewportSize`, `addInitScript`, `waitForFunction`, `mouse`, and `keyboard.press`, `down`, `up`, `type`, and `insertText`.
 - Locator: `hover`, `focus`, `evaluate`, and `boundingBox`, alongside the actions and queries declared in the package types.
 - Matchers: `toBeNull`, `toBeGreaterThan`, `toBeLessThan`, `toMatchObject`, `toBeFocused`, `toHaveCSS`, and `expect.poll`, among others.
+
+With `--workers` above 1, `--share-browser` runs every worker against one browser process instead of one each. Workers still give every test its own BrowserContext, and reach the browser through the runner's private CDP pipe, so no debugging port opens. A browser crash then fails the tests of every worker.
 
 Pass `--grep <pattern>` (`-g`) to run only tests whose describe and test titles match. A plain pattern is a case-insensitive regular expression; `/pattern/flags` uses the given flags. Pass `--durations` to print every result with its duration.
 

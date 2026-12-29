@@ -166,3 +166,21 @@ can't pick Blood Browser. A test that times out is still counted once as failed,
 compare elapsed time only when both configurations pass the same tests. Record the
 app commit, Node, browser builds and paths, `bloodwright-core` version, worker
 count, CPU count and RAM with the results.
+
+## Rival comparison
+
+`rival-comparison.mjs` runs four MCP workloads (dashboard, store, a 500-row table, and a loop over all
+three) and 40 specs on 4 workers, default and `--share-browser`, against one pinned browser binary on Linux:
+
+```sh
+npm ci --ignore-scripts --prefix packages/bloodwright
+node benchmarks/rival-comparison.mjs --browser /path/to/chrome --runs 7 --json results.json
+```
+
+Arms alternate each round, every trial checks the resulting page or server state, and any failed check
+aborts the run. The report records the browser version and SHA-256, commit, versions, and method.
+`--baseline <cli.js>` adds another checkout of Bloodwright, or a server with the same tool names and
+`test` flags, as an arm; no rival is bundled. Stock Chrome and Blood Browser results belong in separate reports.
+Recorded results are in [rival-comparison-results.json](rival-comparison-results.json): stock Chrome, with
+commit `07fca3a` (default driver, Playwright) as the `baseline` arm.
+

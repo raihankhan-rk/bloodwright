@@ -3,9 +3,10 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'nod
 import manifest from './package.json' with { type: 'json' };
 import { SessionManager } from './session.js';
 
-const protocolVersions = ['2024-11-05', '2025-03-26'];
+const protocolVersions = ['2024-11-05', '2025-03-26', '2025-11-25'];
 const maxLineBytes = 1_048_576;
-const maxBatchSize = 32;
+const maxBatchRequests = 32;
+const maxBatchSteps = 64;
 const maxInFlight = 16;
 const string = { type: 'string', maxLength: 65_536 };
 const url = { ...string, maxLength: 8_192 };
@@ -13,7 +14,7 @@ const path = { ...string, maxLength: 4_096 };
 const boolean = { type: 'boolean' };
 const index = { type: 'integer', minimum: 0, description: 'Zero-based tab index.' };
 const timeout = { type: 'integer', minimum: 0, maximum: 2_147_483_647, description: 'Milliseconds; 0 disables the timeout.' };
-const selector = { ...string, maxLength: 8_192, description: 'A snapshot ref such as @e1, or a Playwright selector.' };
+const selector = { ...string, maxLength: 8_192, description: 'A snapshot ref such as @e1, a CSS selector, or text=...' };
 const positiveInteger = { type: 'integer', minimum: 1 };
 const snapshotOptions = {
   interactive: { ...boolean, description: 'Show only interactive elements.' },
@@ -85,7 +86,7 @@ const stepSchemas = tools.filter(({ method }) => actions.includes(method) || met
     };
   });
 tools.push(tool('batch', 'batch', 'Run ordered actions in one browser session and optionally return a final snapshot.', {
-  steps: { type: 'array', maxItems: maxBatchSize, items: { anyOf: stepSchemas } },
+  steps: { type: 'array', maxItems: maxBatchSteps, items: { anyOf: stepSchemas } },
   stopOnError: { ...boolean, description: 'Stop at the first failed action (default: true).' },
   ...fusedOptions,
 }, ['steps']));
@@ -265,7 +266,7 @@ function dispatch(request, manager, defaults, policy) {
 }
 
 export function createMcpServer({
-  sessionManager = new SessionManager(), defaults = {}, input = process.stdin, output = process.stdout,
+  sessionManager = new SessionManager(), defaults = {}, input = process.stdin, output = process.stdout, warm = false,
 } = {}) {
   const policy = {
     allowUnsafeUrls: process.env.BLOODWRIGHT_MCP_ALLOW_UNSAFE_URLS === '1',
@@ -335,7 +336,7 @@ export function createMcpServer({
     }
     if (!Array.isArray(request)) return run(request);
     if (!request.length) return rpcError(null, -32600, 'Invalid Request');
-    if (request.length > maxBatchSize) return rpcError(null, -32600, 'Batch exceeds ' + maxBatchSize + ' requests');
+    if (request.length > maxBatchRequests) return rpcError(null, -32600, 'Batch exceeds ' + maxBatchRequests + ' requests');
     const responses = (await Promise.all(request.map(run))).filter(Boolean);
     if (responses.length) return responses;
   }
@@ -379,6 +380,12 @@ export function createMcpServer({
     close();
   }
 
+  if (warm) {
+    sessionManager.warm({
+      engine: defaults.defaultEngine, headless: defaults.defaultHeadless, cdpUrl: defaults.defaultCdpUrl,
+      timeout: defaults.defaultTimeout,
+    });
+  }
   input.on('data', read);
   input.once('end', end);
   input.on('error', fail);

@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { constants } from 'node:fs';
-import { access, mkdtemp, readdir, readFile, rm, stat } from 'node:fs/promises';
+import { access, mkdir, mkdtemp, readdir, readFile, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, delimiter, isAbsolute, join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -203,6 +203,9 @@ function mergeFeatures(defaults, args) {
   return [...others(defaults), ...merged, ...others(args)];
 }
 
+// Places a launched profile where the CLI daemon can find and remove it after a crash.
+export const profileParent = Symbol('profileParent');
+
 export function launchArgs(engine, profile, {
   headless = true, args = [], lowMemory = true, chromiumSandbox, ignoreDefaultArgs = false, proxy,
   autoplay = false, muteAudio = false,
@@ -325,10 +328,14 @@ async function launchLocal(options, pipeTransport, signal) {
   signal?.throwIfAborted();
   const browser = await discoverBrowser(options);
   signal?.throwIfAborted();
-  const profile = await mkdtemp(join(tmpdir(), 'bloodwright-'));
+  const parent = options[profileParent];
+  const directory = await mkdtemp(parent ? join(parent, 'chromium-' + process.pid + '-') : join(tmpdir(), 'bloodwright-'));
+  // The daemon's crash cleanup expects the profile inside its own directory.
+  const profile = parent ? join(directory, 'profile') : directory;
   let child;
   let startupPage;
   try {
+    if (parent) await mkdir(profile, { mode: 0o700 });
     signal?.throwIfAborted();
     // Chromium exits when this pipe closes, so it cannot outlive a killed or crashed parent.
     const lifecyclePipe = browser.engine === 'chromium' && !pipeTransport;
@@ -342,7 +349,7 @@ async function launchLocal(options, pipeTransport, signal) {
       windowsHide: true,
     });
   } catch (error) {
-    await rm(profile, { recursive: true, force: true });
+    await rm(directory, { recursive: true, force: true });
     throw error;
   }
   let spawnError;
@@ -401,7 +408,7 @@ async function launchLocal(options, pipeTransport, signal) {
         }
         if (!await exitsWithin(exited, 4000)) throw new Error('Browser did not exit');
       } finally {
-        await rm(profile, { recursive: true, force: true, maxRetries: 3 });
+        await rm(directory, { recursive: true, force: true, maxRetries: 3 });
       }
     })();
   }

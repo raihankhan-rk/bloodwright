@@ -25,13 +25,15 @@ const help = `Usage: bloodwright [global options] <command>
   heap-snapshot <path>     trace start | trace stop <path>
   status | sessions | close
   daemon start | stop | status
-  mcp [--engine auto|blood|chromium] [--headed] [--cdp-url <url>]
-  test [paths...] [--workers N] [--grep|-g PATTERN] [--durations] [--executable-path PATH] [--headless] [--no-sandbox] [--timeout MS]
+  mcp [--engine auto|blood|chromium] [--headed] [--cdp-url <url>] [--warm]
+  test [paths...] [--workers N] [--grep|-g PATTERN] [--durations] [--executable-path PATH] [--headless] [--no-sandbox] [--share-browser] [--timeout MS]
 
-Targets can be snapshot refs (@e1 or e1) or CSS selectors.
+Targets can be snapshot refs (@e1 or e1), CSS selectors, or text=... selectors.
 Mutations also accept --snap or --snap-diff to include a snapshot.
 Snapshot options: --interactive  --max-nodes N  --max-chars N  --selector CSS  --viewport-only
-Playwright-specific selectors require the optional playwright package. Tab indexes are zero-based.
+Other Playwright selectors require the optional playwright package and BLOODWRIGHT_DRIVER=playwright.
+BLOODWRIGHT_DRIVER=direct|playwright picks the CLI/MCP driver (default: direct).
+ Tab indexes are zero-based.
 Global options: --session, -s <name>  --json  --timeout <ms>  --daemon-dir <dir>
                 --help, -h            --version, -v`;
 
@@ -85,10 +87,10 @@ const commandOptions = {
   console: ['clear'],
   network: ['clear'],
   cookies: ['all', 'clear'],
-  mcp: browserOptions,
+  mcp: [...browserOptions, 'warm'],
   snapshot: ['diff', ...snapshotOptions],
   screenshot: ['full-page'],
-  test: ['workers', 'grep', 'durations', 'executable-path', 'headless', 'no-sandbox'],
+  test: ['workers', 'grep', 'durations', 'executable-path', 'headless', 'no-sandbox', 'share-browser'],
 };
 
 const timedCommands = new Set([
@@ -244,6 +246,8 @@ async function main() {
       'executable-path': { type: 'string' },
       headless: { type: 'boolean' },
       'no-sandbox': { type: 'boolean' },
+      'share-browser': { type: 'boolean' },
+      warm: { type: 'boolean' },
     },
   });
   if (values.help || (!positionals.length && !values.version)) {
@@ -285,13 +289,14 @@ async function main() {
       const { failed } = await runTests(args, {
         workers: workers === undefined ? undefined : Number(workers), grep: values.grep, durations: values.durations,
         executablePath: values['executable-path'], headless: values.headless,
-        chromiumSandbox: !values['no-sandbox'], timeout,
+        chromiumSandbox: !values['no-sandbox'], timeout, shareBrowser: values['share-browser'],
       });
       process.exitCode = failed ? 1 : 0;
       return;
     }
     case 'mcp':
       await startMcpServer({
+        warm: values.warm,
         defaults: {
           defaultEngine: values.engine, defaultHeadless: values.headed ? false : undefined,
           defaultCdpUrl: values['cdp-url'], defaultSession: values.session, defaultTimeout: timeout,

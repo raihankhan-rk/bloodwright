@@ -161,7 +161,7 @@ test('validates snapshot options and nested batch steps before dispatch', { time
     ['snapshot', { viewportOnly: 'true' }, /viewportOnly/],
     ['click', { target: 'button', snapshot: 'partial' }, /snapshot/],
     ['open', { url: 'about:blank', blockMedia: 1 }, /blockMedia/],
-    ['batch', { steps: Array.from({ length: 33 }, () => ({ action: 'wait', target: 0 })) }, /steps/],
+    ['batch', { steps: Array.from({ length: 65 }, () => ({ action: 'wait', target: 0 })) }, /steps/],
     ['batch', { steps: [{ action: 'eval', expression: '1' }] }, /steps/],
     ['batch', { steps: [{ action: 'open', url: 'about:blank', session: 'other' }] }, /steps/],
     ['batch', { steps: [{ action: 'click' }] }, /steps/],

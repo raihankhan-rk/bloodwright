@@ -438,7 +438,7 @@ test('keeps CLI sessions alive across subprocesses and stops the daemon', {
     await assert.rejects(cli('click', 'button', '--snap', '--snap-diff', '-s', 'fixture'), /not both/);
     await cli('tab', 'new', url, '-s', 'fixture');
     await assert.rejects(cli('wait', '.never-present', '--timeout', '150', '-s', 'fixture'), {
-      code: 1, stderr: /locator\.waitFor: Timeout 150ms exceeded/,
+      code: 1, stderr: /Timeout 150ms exceeded/,
     });
     assert.equal(JSON.parse(await cli('tabs', '-s', 'fixture', '--json')).tabs.length, 2);
     assert.equal(await cli('sessions'), 'fixture');

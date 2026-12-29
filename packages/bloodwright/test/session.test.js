@@ -84,6 +84,18 @@ test('batches work atomically, with ordered results and explicit failure policy'
   assert.match(continued.snapshot.text, /value="continued"/);
   const rejected = await manager.batch('default', { steps: [{ action: 'eval' }] });
   assert.match(rejected.error, /Unknown batch action/);
+  const malformed = await manager.batch('default', { stopOnError: false, steps: [
+    { action: 'fill', target: 'input' }, { action: 'type', target: 'input', text: false },
+    { action: 'open' }, { action: 'click' }, { action: 'press' }, { action: 'press', key: 'Enter', target: 5 },
+    { action: 'hover' }, { action: 'select', target: 'input' }, { action: 'wait' },
+  ] });
+  assert.equal(malformed.stepsCompleted, 0);
+  assert.deepEqual(malformed.results.map(({ error }) => error), [
+    'Batch fill requires a string value', 'Batch type requires a string text', 'Batch open requires a string url',
+    'Batch click requires a string target', 'Batch press requires a string key', 'Batch press target must be a string',
+    'Batch hover requires a string target', 'Batch select requires a string value', 'Batch wait requires a string or numeric target',
+  ]);
+  assert.equal((await manager.eval({ expression: 'document.querySelector("input").value' })).value, 'continued');
 });
 
 test('blocks media before navigation without blocking scripts, and allows opt-out', live, async (t) => {

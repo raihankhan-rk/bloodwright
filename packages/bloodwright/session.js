@@ -8,7 +8,10 @@ import { loadPeer } from './playwright-peer.js';
 import { diffSnapshots, formatAriaTree, parseRef } from './snapshot.js';
 
 const selectionOptions = ['engine', 'executablePath', 'cdpUrl', 'headless'];
-const mutationActions = new Set(['open', 'click', 'fill', 'type', 'press', 'hover', 'select', 'back', 'forward', 'reload']);
+const batchArguments = {
+  open: ['url'], click: ['target'], fill: ['target', 'value'], type: ['target', 'text'],
+  press: ['key'], hover: ['target'], select: ['target', 'value'], back: [], forward: [], reload: [], wait: [],
+};
 const navigationMethods = { back: 'goBack', forward: 'goForward', reload: 'reload' };
 const mediaPatterns = ['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'ico', 'woff', 'woff2', 'ttf', 'mp4', 'webm', 'mp3']
   .flatMap(extension => ['*.' + extension, '*.' + extension + '?*']);
@@ -34,6 +37,19 @@ function snapshotOptions({ interactive = false, maxNodes, maxChars, selector, vi
 function snapshotMode(mode) {
   if (mode !== undefined && mode !== 'full' && mode !== 'diff') throw new Error('Invalid snapshot mode: ' + mode);
   return mode;
+}
+
+function validateBatchStep(action, step) {
+  if (!Object.hasOwn(batchArguments, action)) throw new Error('Unknown batch action: ' + action);
+  for (const field of batchArguments[action]) {
+    if (typeof step[field] !== 'string') throw new Error('Batch ' + action + ' requires a string ' + field);
+  }
+  if (action === 'press' && step.target !== undefined && typeof step.target !== 'string') {
+    throw new Error('Batch press target must be a string');
+  }
+  if (action === 'wait' && typeof step.target !== 'string' && typeof step.target !== 'number') {
+    throw new Error('Batch wait requires a string or numeric target');
+  }
 }
 
 async function snapshotNodes(cdp, { selector, viewportOnly }) {
@@ -479,7 +495,7 @@ export class SessionManager {
         if (queue.closed) throw new Error('Session closed: ' + session);
         const action = typeof step?.action === 'string' ? step.action : '';
         try {
-          if (!mutationActions.has(action) && action !== 'wait') throw new Error('Unknown batch action: ' + action);
+          validateBatchStep(action, step);
           const result = await this.#action(session, queue, action, { timeout, ...step }, signal);
           results.push(result ?? null);
           stepsCompleted++;

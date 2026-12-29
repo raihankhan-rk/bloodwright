@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { chmod, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { access, chmod, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
@@ -408,6 +408,26 @@ setTimeout(() => {}, 10000);
   assert.deepEqual(await once(launcher, 'exit', { signal: AbortSignal.timeout(7_000) }), [0, null]);
   const helper = Number(await readFile(pidFile, 'utf8'));
   assert.doesNotThrow(() => process.kill(helper, 0));
+});
+
+test('Linux close lets the browser exit before signalling its helpers', {
+  skip: process.platform !== 'linux' && 'Google Chrome wraps the browser this way only on Linux',
+  timeout: 10_000,
+}, async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'bloodwright-helpers-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const wrapper = join(dir, 'wrapper');
+  await writeFile(wrapper, `#!/bin/sh
+sh -c 'trap ": > $0/helper-signalled; exit" TERM; : > $0/ready; while :; do sleep 0.05; done' '${dir}' &
+trap 'sleep 0.3; [ -e ${dir}/helper-signalled ] || : > ${dir}/leader-first; exit 0' TERM
+while [ ! -e '${dir}/ready' ]; do sleep 0.01; done
+echo 'DevTools listening on ws://127.0.0.1:12345/devtools/browser/fixture' >&2
+wait
+`, { mode: 0o700 });
+  const local = await launchBrowser({ executablePath: wrapper, engine: 'chromium', timeout: 3_000 });
+  await local.close();
+  await access(join(dir, 'leader-first'));
+  assert.throws(() => process.kill(-local.pid, 0), { code: 'ESRCH' });
 });
 
 test('Darwin close tolerates transient EPERM but reports persistent signal denial', {

@@ -372,8 +372,16 @@ async function launchLocal(options, pipeTransport, signal) {
       try {
         if (pipeTransport) for (const stream of pipes) stream.destroy();
         if (child.pid && !windows) {
+          let grace = 4000;
+          // Google Chrome's Linux wrapper keeps `cat` helpers in the group, and it stalls on exit if they die first.
+          if (process.platform === 'linux') {
+            const started = performance.now();
+            signalProcess(child, 'SIGTERM');
+            await exitsWithin(exited, grace);
+            grace = Math.max(0, grace - (performance.now() - started));
+          }
           const termError = signalProcess(child, 'SIGTERM', true);
-          if (!await groupExitsWithin(child.pid, 4000)) {
+          if (!await groupExitsWithin(child.pid, grace)) {
             const killError = signalProcess(child, 'SIGKILL', true);
             if (!await groupExitsWithin(child.pid, 4000)) {
               throw killError ?? termError ?? new Error('Browser process group did not exit');

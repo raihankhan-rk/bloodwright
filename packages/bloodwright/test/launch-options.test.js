@@ -3,7 +3,7 @@ import { access, mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
-import { chromium } from 'bloodwright-core';
+import { chromium } from 'bloodwright-core/compat';
 import { discoverBrowser, launchArgs, launchBrowser } from '../launcher.js';
 import { startProxy } from './fixtures/proxy.js';
 

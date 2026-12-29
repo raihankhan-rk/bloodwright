@@ -1,13 +1,14 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { access, chmod, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import fs, { access, chmod, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
+import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
-import { chromium, devices } from 'bloodwright-core';
+import { chromium, devices } from 'bloodwright-core/compat';
 import { CDPClient, connectDirect, launchDirect } from 'bloodwright-core/direct';
 import { launch } from '../launch.js';
 import { browserEnvironment, discoverBrowser, launchArgs, launchBrowser, linuxGroupHasLiveProcesses } from '../launcher.js';
@@ -320,6 +321,45 @@ test('ignores zombies and dead processes in Linux process groups', async (t) => 
   assert.equal(await linuxGroupHasLiveProcesses(42, proc), false);
   await addProcess(46, 'S', 42);
   assert.equal(await linuxGroupHasLiveProcesses(42, proc), true);
+});
+
+test('retries missing and busy DevToolsActivePort reads but propagates other errors', {
+  skip: process.platform === 'win32' && 'Requires a POSIX browser fixture',
+  timeout: 15_000,
+}, async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'bloodwright-active-port-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const wrapper = join(dir, 'wrapper');
+  await writeFile(wrapper, '#!/bin/sh\nexec sleep 60\n', { mode: 0o700 });
+  const options = { executablePath: wrapper, engine: 'chromium', timeout: 3_000 };
+  const originalReadFile = readFile;
+  const errors = ['ENOENT', 'EBUSY'];
+  const denied = Object.assign(new Error('DevToolsActivePort is not readable'), { code: 'EACCES' });
+  let fail = false;
+  const mockReadFile = t.mock.method(fs, 'readFile', async (path, ...args) => {
+    if (typeof path !== 'string' || !path.endsWith('DevToolsActivePort')) {
+      return originalReadFile(path, ...args);
+    }
+    if (fail) throw denied;
+    const code = errors.shift();
+    if (code) throw Object.assign(new Error(code), { code });
+    return '12345\r\n/devtools/browser/fixture\r\n';
+  });
+  syncBuiltinESMExports();
+  try {
+    const local = await launchBrowser(options);
+    try {
+      assert.equal(local.endpoint, 'ws://127.0.0.1:12345/devtools/browser/fixture');
+      assert.deepEqual(errors, []);
+    } finally {
+      await local.close();
+    }
+    fail = true;
+    await assert.rejects(launchBrowser(options), error => error === denied);
+  } finally {
+    mockReadFile.mock.restore();
+    syncBuiltinESMExports();
+  }
 });
 
 test('close reaps a Unix process group even after its launcher wrapper exits', {

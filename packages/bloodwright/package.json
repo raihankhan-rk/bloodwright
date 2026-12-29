@@ -1,7 +1,7 @@
 {
   "name": "bloodwright-core",
   "version": "0.2.1",
-  "description": "Browser-agnostic, low-resource Playwright drop-in for Chrome, Chromium, Blood Browser, and any CDP browser",
+  "description": "Browser automation over direct CDP for Chrome, Chromium, Blood Browser, and other CDP browsers",
   "keywords": [
     "playwright",
     "cdp",
@@ -44,6 +44,10 @@
       "types": "./direct.d.ts",
       "default": "./direct.js"
     },
+    "./compat": {
+      "types": "./compat.d.ts",
+      "default": "./compat.js"
+    },
     "./runner": {
       "types": "./runner.d.ts",
       "default": "./runner.js"
@@ -73,6 +77,8 @@
   "files": [
     "index.js",
     "index.d.ts",
+    "compat.js",
+    "compat.d.ts",
     "direct.js",
     "direct.d.ts",
     "cdp-transport.js",

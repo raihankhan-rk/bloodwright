@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 
-/** @typedef {import('../../packages/bloodwright/index.js').Browser} Browser */
-/** @typedef {import('../../packages/bloodwright/index.js').Page} Page */
+/** @typedef {import('../../packages/bloodwright/compat.js').Browser} Browser */
+/** @typedef {import('../../packages/bloodwright/compat.js').Page} Page */
 /** @typedef {{ browser: Browser, page: Page, origin: string }} Environment */
 /** @typedef {{ name: string, run: (env: Environment) => Promise<void> }} ParityCase */
 /** @typedef {{ name: string, cases: ParityCase[] }} Category */

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { firefox } from '../index.js';
+import { firefox } from 'bloodwright-core/compat';
 
 const executablePath = process.env.BLOODWRIGHT_TEST_BIDI;
 

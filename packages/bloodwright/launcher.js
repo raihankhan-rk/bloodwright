@@ -412,7 +412,7 @@ async function launchLocal(options, pipeTransport, signal) {
         throw new Error('Browser exited before its DevTools endpoint was ready');
       }
       const activePort = await readFile(join(profile, 'DevToolsActivePort'), 'utf8').catch(error => {
-        if (error.code !== 'ENOENT') throw error;
+        if (!['ENOENT', 'EBUSY'].includes(error.code)) throw error;
         return '';
       });
       const [port, path = ''] = activePort.trim().split(/\r?\n/);

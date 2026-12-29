@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
-import { chromium } from 'bloodwright-core';
+import { chromium } from 'bloodwright-core/compat';
 import { launchArgs } from '../launcher.js';
 
 const executablePath = process.env.BLOODWRIGHT_TEST_CHROME;

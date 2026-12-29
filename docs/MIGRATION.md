@@ -4,29 +4,24 @@
 
 | If you want to… | Start here |
 | --- | --- |
-| Keep your JS/TS or Python Playwright code and let Bloodwright launch the browser | [Swap the import](#swap-the-import) (recommended) |
+| Run supported Playwright specs without installing Playwright | [Run tests](#run-tests) |
+| Send CDP commands without Playwright | [Raw CDP without Playwright](#raw-cdp-without-playwright) |
+| Keep your JS/TS or Python Playwright APIs and let Bloodwright launch the browser | [Swap the import](#swap-the-import) |
 | Connect to a running browser, including from Java or .NET | [Attach over CDP](#attach-over-cdp) |
 | Keep stock Playwright and launch a specific Chromium-family binary | [Override the executable](#override-the-executable) |
 
-If you don't need Playwright APIs, jump to [Raw CDP without Playwright](#raw-cdp-without-playwright). The Playwright examples assume your usual test setup. Compatibility depends on the selected browser's CDP and web-platform behavior.
+The Playwright examples assume your usual test setup. Compatibility depends on the selected browser's CDP and web-platform behavior.
 
-## Install
+## Run tests
 
-Install the JavaScript / TypeScript package from npm (Node.js 22.4+):
-
-```sh
-npm install bloodwright-core playwright
-```
-
-Install [`bloodwright` from PyPI](https://pypi.org/project/bloodwright/) (Python 3.10+). For the Playwright adapter, install the `playwright` extra:
+Install locally (Node.js 22.4+) before running `npx`, so it uses Bloodwright's binary instead of the unrelated npm package named `bloodwright`:
 
 ```sh
-pip install 'bloodwright[playwright]'
-# Or, in a uv project:
-uv add 'bloodwright[playwright]'
+npm install -D bloodwright-core
+npx bloodwright test ./tests
 ```
 
-For [raw CDP](#raw-cdp-without-playwright) without Playwright, use `pip install bloodwright` or `uv add bloodwright`.
+The [lightweight runner](../packages/bloodwright/README.md#lightweight-runner) supports a subset of Playwright Test. For Playwright configs, projects, or unsupported APIs, keep your Playwright setup and use the [adapter](#swap-the-import).
 
 <details>
 <summary>Install from source</summary>
@@ -39,7 +34,9 @@ To try unreleased Python changes, run `python -m pip install './python[playwrigh
 
 ## Swap the import
 
-Keep your Playwright code and change the import. For a default launch in JS/TS:
+As of 0.3.0, the package root is direct CDP. If you used to import `chromium`, `devices`, or Playwright types from `bloodwright-core`, switch those imports to `bloodwright-core/compat`. Install with `npm install bloodwright-core playwright`. The separate `bloodwright-core/test` entry point for the full Playwright Test adapter is unchanged.
+
+To switch from stock Playwright in JS/TS:
 
 **Before**
 
@@ -51,11 +48,11 @@ const browser = await chromium.launch();
 **After**
 
 ```ts
-import { chromium } from 'bloodwright-core';
+import { chromium } from 'bloodwright-core/compat';
 const browser = await chromium.launch();
 ```
 
-In Python, change `playwright.sync_api` to `bloodwright.sync_api` (or `playwright.async_api` to `bloodwright.async_api`). Keep `sync_playwright` or `async_playwright` and your existing launch call. See the [sync quickstart](../README.md#python), or try the async API with Chrome or Chromium on your PATH:
+In Python 3.10+, install with `pip install 'bloodwright[playwright]'` or `uv add 'bloodwright[playwright]'`. Change `playwright.sync_api` to `bloodwright.sync_api` (or `playwright.async_api` to `bloodwright.async_api`). Keep `sync_playwright` or `async_playwright` and your existing launch call. See the [sync quickstart](../python/README.md#playwright-quickstart), or try the async API with Chrome or Chromium on your PATH:
 
 ```python
 import asyncio
@@ -131,8 +128,10 @@ Keep Playwright's Chromium launcher and point it at an installed Chromium-family
 
 Use these clients when you need protocol commands rather than Playwright APIs such as locators. Both support a local launch or an attach; a direct attach accepts a WebSocket or HTTP discovery URL. The direct clients do not accept custom request headers.
 
+Install with `npm install bloodwright-core` or `pip install bloodwright` (no Playwright peer or Python extra needed). `bloodwright-core/direct` remains a backward-compatible alias.
+
 ```ts
-import { connectDirect } from 'bloodwright-core/direct';
+import { connectDirect } from 'bloodwright-core';
 const cdp = await connectDirect(cdpUrl);
 try {
   console.log(await cdp.send('Browser.getVersion'));
@@ -187,7 +186,7 @@ Use Bloodwright on sites you own or are allowed to automate. If a site blocks au
 Bloodwright's own launcher, direct client, CLI, and MCP server speak CDP. Browsers that speak only [WebDriver BiDi](https://w3c.github.io/webdriver-bidi/), such as [Hemoglobin](https://github.com/G-man3207/Hemoglobin), run through the stock Playwright `firefox` export with the `moz-firefox` channel:
 
 ```ts
-import { firefox } from 'bloodwright-core';
+import { firefox } from 'bloodwright-core/compat';
 const browser = await firefox.launch({ channel: 'moz-firefox', executablePath: '/path/to/hemo' });
 ```
 

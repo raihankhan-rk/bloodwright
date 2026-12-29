@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
-import { chromium } from 'bloodwright-core';
+import { chromium } from 'bloodwright-core/compat';
 import { attachDevTools } from 'bloodwright-core/devtools';
 
 const exec = promisify(execFile);

@@ -1,11 +1,11 @@
 import { writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { parseArgs } from 'node:util';
-import { chromium } from '../../packages/bloodwright/index.js';
+import { chromium } from '../../packages/bloodwright/compat.js';
 import { categories } from './cases.mjs';
 import { startFixtureServer } from './fixture-server.mjs';
 
-/** @typedef {import('../../packages/bloodwright/index.js').Browser} Browser */
+/** @typedef {import('../../packages/bloodwright/compat.js').Browser} Browser */
 /** @typedef {import('./cases.mjs').ParityCase} ParityCase */
 /** @typedef {'chromium' | 'blood'} Engine */
 /** @typedef {{ category: string, name: string, durationMs: number } & ({ status: 'pass' } | { status: 'fail', error: string })} Result */

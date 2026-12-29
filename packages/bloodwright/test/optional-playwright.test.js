@@ -70,7 +70,8 @@ test('installs with no Playwright packages and gives adapter install instruction
   await evaluate(without, `
     import assert from 'node:assert/strict';
     import { createRequire } from 'node:module';
-    import { connectDirect, launchDirect } from 'bloodwright-core/direct';
+    import { CDPClient, connectDirect, launchDirect } from 'bloodwright-core';
+    import * as directAlias from 'bloodwright-core/direct';
     import { createMcpServer } from 'bloodwright-core/mcp';
     const require = createRequire(import.meta.url);
     for (const name of ['playwright', 'playwright-core', '@playwright/test']) {
@@ -78,9 +79,11 @@ test('installs with no Playwright packages and gives adapter install instruction
     }
     assert.equal(typeof connectDirect, 'function');
     assert.equal(typeof launchDirect, 'function');
+    assert.equal(typeof CDPClient, 'function');
+    assert.deepEqual({ ...directAlias }, { CDPClient, connectDirect, launchDirect });
     assert.equal(typeof createMcpServer, 'function');
     for (const [entry, command] of [
-      ['bloodwright-core', 'npm install playwright'],
+      ['bloodwright-core/compat', 'npm install playwright'],
       ['bloodwright-core/test', 'npm install -D @playwright/test'],
     ]) {
       await assert.rejects(import(entry), error => error.message.includes(command));
@@ -97,7 +100,7 @@ test('packed adapters retain all named exports with their Playwright peers insta
   await npm(withPeers, 'install', '--offline', '--ignore-scripts', '--no-audit', tarball, ...peers);
   await evaluate(withPeers, `
     import assert from 'node:assert/strict';
-    for (const [entry, peer] of [['bloodwright-core', 'playwright'], ['bloodwright-core/test', '@playwright/test']]) {
+    for (const [entry, peer] of [['bloodwright-core/compat', 'playwright'], ['bloodwright-core/test', '@playwright/test']]) {
       const stock = await import(peer);
       const adapter = await import(entry);
       for (const name of Object.keys(stock)) {
@@ -118,7 +121,7 @@ test('packed adapters retain all named exports with their Playwright peers insta
 test('packed direct entry runs CDP commands without Playwright', live, async () => {
   await evaluate(without, `
     import assert from 'node:assert/strict';
-    import { launchDirect } from 'bloodwright-core/direct';
+    import { launchDirect } from 'bloodwright-core';
     const browser = await launchDirect({
       executablePath: process.env.BLOODWRIGHT_TEST_CHROME, engine: 'chromium',
     });

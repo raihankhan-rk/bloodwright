@@ -1,24 +1,29 @@
-import { chromium, devices, type Browser } from 'bloodwright-core';
+import { CDPClient, connectDirect, launchDirect, type CDPEvent, type ConnectOptions, type LaunchOptions } from 'bloodwright-core';
+import { chromium, devices, type Browser } from 'bloodwright-core/compat';
 import { expect, test } from 'bloodwright-core/test';
 import { attachDevTools } from 'bloodwright-core/devtools';
 import { ensureDaemon, getDaemonStatus, sendDaemonRequest, startDaemonServer, stopDaemon } from 'bloodwright-core/daemon';
-import { connectDirect, launchDirect } from 'bloodwright-core/direct';
+import * as directAlias from 'bloodwright-core/direct';
 import { createMcpServer, startMcpServer, type McpOptions } from 'bloodwright-core/mcp';
 import { expect as fastExpect, runTests, test as fastTest, type Page, type TestInfo } from 'bloodwright-core/runner';
 import { SessionManager, type SessionSnapshot } from 'bloodwright-core/session';
 import { diffSnapshots, formatAriaTree, parseRef } from 'bloodwright-core/snapshot';
 
 export async function check(endpoint: string): Promise<Browser> {
-  const cdp = await connectDirect(endpoint);
+  const connectOptions: ConnectOptions = { timeout: 30_000 };
+  const cdp: CDPClient = await connectDirect(endpoint, connectOptions);
   await cdp.send<{ product: string }>('Browser.getVersion');
-  cdp.on('event', (event) => event.method.toUpperCase());
+  cdp.on('event', (event: CDPEvent) => event.method.toUpperCase());
   await cdp.close();
-  const local = await launchDirect({ engine: 'chromium', lowMemory: false, transport: 'websocket' });
+  const launchOptions: LaunchOptions = { engine: 'chromium', lowMemory: false, transport: 'websocket' };
+  const local = await launchDirect(launchOptions);
   await local.close();
   const browser = await chromium.launch({ cdpUrl: endpoint });
   await browser.newContext(devices['Desktop Chrome']);
   return browser;
 }
+
+export const checkDirectAlias: typeof import('bloodwright-core') = directAlias;
 
 export async function checkSession(daemonDir: string, url: string): Promise<SessionSnapshot> {
   const manager = new SessionManager();

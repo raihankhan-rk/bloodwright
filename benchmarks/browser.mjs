@@ -89,10 +89,10 @@ export async function openBrowser({ driver, engine, executablePath }) {
   }
 
   const browser = driver === 'stock'
-    ? await (/** @type {typeof import('../packages/bloodwright/index.js')} */ (requireFromSdk('playwright'))).chromium.launch({
+    ? await (/** @type {typeof import('../packages/bloodwright/compat.js')} */ (requireFromSdk('playwright'))).chromium.launch({
       executablePath, args, timeout,
     })
-    : await (await import('../packages/bloodwright/index.js')).chromium.launch(options);
+    : await (await import('../packages/bloodwright/compat.js')).chromium.launch(options);
   try {
     const page = await browser.newPage({ viewport, deviceScaleFactor: 1 });
     page.setDefaultTimeout(timeout);

@@ -228,6 +228,7 @@ async function mcpTrial(arm, workload) {
   };
   try {
     await rpc('initialize', { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'bench', version: '1' } });
+    child.stdin.write(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }) + '\n');
     // The warm arm's browser starts during this idle time, which is not timed.
     if (arm.warm) await delay(800);
     const started = performance.now();

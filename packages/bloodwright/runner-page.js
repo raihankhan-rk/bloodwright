@@ -4,6 +4,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { isDeepStrictEqual } from 'node:util';
 import { DirectPage } from './direct-session.js';
 import { operationTimeout } from './launcher.js';
+import { matchesAriaSnapshot, parseAriaSnapshot } from './runner-aria.js';
 
 const assertionTimeout = 5_000;
 const normalize = value => String(value ?? '').replace(/\s+/g, ' ').trim();
@@ -54,11 +55,24 @@ async function inspect({ selectors, operation, value, remaining, previous }) {
   };
   const textOf = el => el.matches('input[type=button],input[type=submit],input[type=reset]')
     ? el.value : el.textContent;
+  const generated = (el, pseudo) => {
+    const content = getComputedStyle(el, pseudo).content;
+    return /^".*"$/.test(content) ? content.slice(1, -1) : '';
+  };
+  const labelText = el => generated(el, '::before') + textOf(el) + generated(el, '::after');
   const label = el => {
     const refs = el.getAttribute('aria-labelledby')?.trim().split(/\s+/)
       .map(id => el.ownerDocument.getElementById(id)).filter(Boolean);
-    return refs?.length ? refs.map(textOf).join(' ')
-      : el.getAttribute('aria-label') ?? [...(el.labels ?? [])].map(textOf).join(' ');
+    return normalize(refs?.length ? refs.map(labelText).join(' ') : '')
+      || normalize(el.getAttribute('aria-label')) || [...(el.labels ?? [])].map(labelText).join(' ');
+  };
+  const accessibleName = el => {
+    const labeled = normalize(label(el));
+    if (labeled) return labeled;
+    if (el.matches('textarea,input:not([type=button],[type=submit],[type=reset],[type=image],[type=hidden])')) {
+      return normalize(el.getAttribute('placeholder')) || el.title;
+    }
+    return el.getAttribute('alt') || labelText(el) || el.title;
   };
   const roles = {
     A: 'link', AREA: 'link', BUTTON: 'button', LI: 'listitem', UL: 'list', OL: 'list', DL: 'list',
@@ -113,7 +127,7 @@ async function inspect({ selectors, operation, value, remaining, previous }) {
     } else {
       nodes = [...new Set(nodes.flatMap(el => [...el.querySelectorAll('*')]))].filter(el => {
         if (kind === 'role') return role(el) === query && (includeHidden || !ariaHidden(el))
-          && (!name || match(label(el) || el.getAttribute('alt') || textOf(el) || el.title, name));
+          && (!name || match(accessibleName(el), name));
         if (kind === 'label') return match(label(el), query) && (el.labels?.length
           || el.hasAttribute('aria-label') || el.hasAttribute('aria-labelledby'));
         if (kind === 'placeholder') return el.hasAttribute('placeholder') && match(el.getAttribute('placeholder'), query);
@@ -129,6 +143,7 @@ async function inspect({ selectors, operation, value, remaining, previous }) {
   }
   if (operation === 'count') return nodes.length;
   if (operation === 'texts') return nodes.map(textOf);
+  if (operation === 'classes') return nodes.map(el => el.getAttribute('class') ?? '');
   if (operation === 'state') return { count: nodes.length, visible: nodes.length === 1 && visible(nodes[0]) };
   if (operation === 'element') return nodes.length === 1 ? nodes[0] : nodes.length;
   if (nodes.length !== 1) return { count: nodes.length };
@@ -143,6 +158,7 @@ async function inspect({ selectors, operation, value, remaining, previous }) {
       focused: el.getRootNode().activeElement === el,
       box: el.getClientRects().length && getComputedStyle(el).visibility === 'visible' ? { x, y, width, height } : null,
       text: textOf(el), innerText: el.innerText ?? textOf(el),
+      empty: el.matches('input,textarea') ? el.value === '' : !el.textContent?.trim(),
       value: el.matches('input,textarea,select') ? el.value : undefined,
       attribute: value === undefined ? undefined : el.getAttribute(value) };
   }
@@ -530,7 +546,7 @@ export class Locator {
     return this.#retry(() => this.inspect(operation, value), timeout, step);
   }
 
-  async #click(operation, value, { timeout = this.page.options.timeout, delay: hold = 0, clickCount = 1 } = {}, step) {
+  async #click(operation, value, { timeout = this.page.options.timeout, delay: hold = 0, clickCount = 1, button = 'left' } = {}, step) {
     const deadline = hold && timeout ? performance.now() + timeout : Infinity;
     const { point } = await this.#retry(async remaining => {
       const state = await this.inspect(operation, value, { remaining: Number.isFinite(remaining) ? remaining : undefined });
@@ -543,12 +559,12 @@ export class Locator {
     if (!point || operation === 'hover') return;
     const { mouse } = this.page;
     if (operation === 'click' && hold === 0 && clickCount === 1) {
-      await Promise.all([mouse.down(), mouse.up()]);
+      await Promise.all([mouse.down({ button }), mouse.up({ button })]);
     } else {
       const timedOut = () => new Error('Timed out waiting for ' + step.label);
       for (let count = 1; count <= clickCount; count++) {
         if (performance.now() >= deadline) throw timedOut();
-        await mouse.down({ clickCount: count });
+        await mouse.down({ button, clickCount: count });
         try {
           const remaining = deadline - performance.now();
           if (hold && remaining > 0) {
@@ -556,13 +572,51 @@ export class Locator {
           }
           if (remaining <= 0 || hold >= remaining || performance.now() >= deadline) throw timedOut();
         } finally {
-          await mouse.up({ clickCount: count });
+          await mouse.up({ button, clickCount: count });
         }
       }
     }
   }
 
   click(options) { return this.#step('click', step => this.#click('click', undefined, options, step)); }
+  dblclick(options) { return this.#step('dblclick', step => this.#click('click', undefined, { ...options, clickCount: 2 }, step)); }
+  async dispatchEvent(type, eventInit, options) {
+    await this.evaluate((el, { type, eventInit }) => {
+      const win = el.ownerDocument.defaultView;
+      const constructors = {
+        mouse: /^(click|dblclick|auxclick|contextmenu|mouse\w+)$/,
+        focus: /^(blur|focus|focusin|focusout)$/,
+        keyboard: /^key(down|press|up)$/,
+        pointer: /^(pointer\w+|gotpointercapture|lostpointercapture)$/,
+        drag: /^(drag\w*|drop)$/,
+        touch: /^touch(start|move|end|cancel)$/,
+        wheel: /^wheel$/,
+        input: /^(beforeinput|input)$/,
+      };
+      const key = Object.keys(constructors).find(key => constructors[key].test(type));
+      const constructor = key && win[key[0].toUpperCase() + key.slice(1) + 'Event'];
+      const init = { bubbles: true, cancelable: true, composed: true, ...eventInit };
+      const event = constructor ? new constructor(type, init) : new win.CustomEvent(type, init);
+      el.dispatchEvent(event);
+    }, { type, eventInit }, options);
+  }
+
+  async ariaNodes() {
+    const result = await this.page.inspect({ selectors: this.selectors, operation: 'element' }, {
+      returnByValue: false, userGesture: false,
+    });
+    if (!result.objectId) {
+      this.#unique({ count: result.value });
+      return;
+    }
+    try {
+      const { node } = await this.page.send('DOM.describeNode', { objectId: result.objectId });
+      const { nodes } = await this.page.send('Accessibility.queryAXTree', { backendNodeId: node.backendNodeId });
+      return { nodes, root: node.backendNodeId };
+    } finally {
+      await this.page.release(result.objectId);
+    }
+  }
   hover(options) { return this.#step('hover', step => this.#click('hover', undefined, options, step)); }
   focus(options) {
     return this.#step('focus', async step => { await this.#find('focus', undefined, options, step); });
@@ -716,6 +770,22 @@ export function expect(actual, negated = false) {
     ...(locator ? {
       toBeVisible: state('toBeVisible', () => actual.isVisible()),
       toBeHidden: state('toBeHidden', async () => !(await actual.isVisible())),
+      toBeEmpty: state('toBeEmpty', () => read(result => result.empty)),
+      toHaveClass: web('toHaveClass', async expected => {
+        const classes = await actual.inspect('classes');
+        if (Array.isArray(expected)) {
+          return classes.length === expected.length && expected.every((value, i) => matchesExact(classes[i], value));
+        }
+        if (classes.length > 1) throw new Error('Strict locator matched ' + classes.length + ' elements');
+        return classes.length ? matchesExact(classes[0], expected) : undefined;
+      }),
+      toMatchAriaSnapshot: (expected, { timeout } = {}) => {
+        const template = parseAriaSnapshot(expected);
+        return retry('toMatchAriaSnapshot', expected, timeout, async () => {
+          const tree = await actual.ariaNodes();
+          return tree && matchesAriaSnapshot(tree, template);
+        });
+      },
       toHaveText: web('toHaveText', async expected => Array.isArray(expected)
         ? compareTexts(await actual.allTextContents(), expected, false)
         : read(result => matches(result.text, expected))),

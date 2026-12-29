@@ -1,6 +1,6 @@
 {
   "name": "bloodwright-core",
-  "version": "0.3.1",
+  "version": "0.4.0",
   "description": "Browser automation over direct CDP for Chrome, Chromium, Blood Browser, and other CDP browsers",
   "keywords": [
     "playwright",
@@ -86,6 +86,7 @@
     "runner.js",
     "runner.d.ts",
     "runner-loader.js",
+    "runner-aria.js",
     "runner-page.js",
     "playwright-peer.js",
     "test.js",
@@ -130,5 +131,8 @@
     "@types/node": "^22.0.0",
     "playwright": "^1.66.1",
     "typescript": "~5.9.3"
+  },
+  "dependencies": {
+    "yaml": "^2.9.1"
   }
 }

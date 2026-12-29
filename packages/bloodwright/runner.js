@@ -71,6 +71,13 @@ function describe(title, body, mode) {
 function createTest(fixtures = new Map()) {
   function test(title, body) { define(title, body, undefined, fixtures); }
   test.only = (title, body) => define(title, body, 'only', fixtures);
+  test.step = async (title, body) => {
+    const pending = runtime.getStore()?.pendingSteps;
+    const step = { label: title };
+    pending?.add(step);
+    try { return await body(); }
+    finally { pending?.delete(step); }
+  };
   test.skip = (title, body) => {
     if (typeof title === 'string' && typeof body === 'function') return define(title, body, 'skip', fixtures);
     if (!runtime.getStore()) throw new Error('Conditional test.skip is only supported inside a test or hook');
@@ -112,9 +119,10 @@ function createTest(fixtures = new Map()) {
     const extended = new Map(fixtures);
     for (const [name, value] of Object.entries(definitions)) {
       const inherited = fixtures.get(name);
-      const [setup, { scope = inherited?.scope ?? 'test', auto = inherited?.auto ?? false } = {}] =
+      const [valueOrSetup, { scope = inherited?.scope ?? (name === 'browser' ? 'worker' : 'test'), auto = inherited?.auto ?? false } = {}] =
         Array.isArray(value) ? value : [value];
-      if (name === 'page' || typeof setup !== 'function' || !['test', 'worker'].includes(scope)) {
+      const setup = typeof valueOrSetup === 'function' ? valueOrSetup : async ({}, use) => use(valueOrSetup);
+      if (!['test', 'worker'].includes(scope)) {
         throw new TypeError('Invalid lightweight runner fixture: ' + name);
       }
       extended.set(name, { setup, scope, auto, inherited });
@@ -309,6 +317,7 @@ function startFixture(name, setup, deps, info) {
     get signal() { return phase.signal; },
     get timers() { return phase.timers; },
     get timedOut() { return phase.timedOut; },
+    get pendingSteps() { return phase.pendingSteps; },
   };
   const done = Promise.resolve().then(() => runtime.run(scope, setup, deps, async value => {
     if (used || stopped) throw new Error('Fixture ' + name + ' called use after setup or more than once');
@@ -378,6 +387,33 @@ async function execute(units, options, workerIndex, shutdown) {
   const results = [];
   const { timeout, ...launchOptions } = options;
   let browser;
+  const getBrowser = () => browser ??= launchDirect(
+    { ...launchOptions, timeout: timeout && Math.max(timeout, 30_000) }, shutdown.signal,
+  );
+  const browserValue = {
+    async newContext(pageOptions = {}) {
+      const client = await getBrowser();
+      const { browserContextId } = await client.send('Target.createBrowserContext', { disposeOnDetach: true });
+      const pages = new Set();
+      let closing;
+      const context = {
+        browser: () => browserValue,
+        async newPage() {
+          const page = await Page.create(client, browserContextId, { timeout, ...pageOptions }, () => runtime.getStore());
+          pages.add(page);
+          page.context = () => context;
+          return page;
+        },
+        close() {
+          return closing ??= (async () => {
+            for (const page of pages) page.dispose();
+            await client.send('Target.disposeBrowserContext', { browserContextId });
+          })();
+        },
+      };
+      return context;
+    },
+  };
   let closeError;
   const closeBrowser = async () => {
     const client = await browser?.catch(error => {
@@ -401,28 +437,41 @@ async function execute(units, options, workerIndex, shutdown) {
   function testScope(entry, info) {
     const cache = new Map();
     const instances = [];
-    let page, contextId, client, opening;
+    let context, opening, page;
 
-    function getPage() {
-      // Keep the existing test deadline for user code, not lazy browser/page startup.
+    const pageOptions = Object.assign({ timeout }, ...entry.groups.map(group => group.options));
+    function getContext(browserFixture) {
       return opening ??= runtime.getStore().withoutDeadline(() => runtime.exit(async () => {
         shutdown.signal.throwIfAborted();
-        client = await (browser ??= launchDirect(
-          { ...launchOptions, timeout: timeout && Math.max(timeout, 30_000) }, shutdown.signal,
-        ));
-        const context = await client.send('Target.createBrowserContext', { disposeOnDetach: true });
-        contextId = context.browserContextId;
-        const pageOptions = Object.assign({ timeout }, ...entry.groups.map(group => group.options));
-        page = await Page.create(client, contextId, pageOptions, () => runtime.getStore());
-        return page;
+        return context = await browserFixture.newContext(pageOptions);
       }));
     }
 
-    async function resolveFixture(name, fixtures, chain = [], worker = false, definition = fixtures.get(name)) {
+    async function resolveFixture(name, fixtures, chain = [], worker = false) {
+      const previous = chain.at(-1);
+      const definition = previous?.name === name ? previous.definition.inherited : fixtures.get(name);
       runtime.getStore().signal.throwIfAborted();
-      if (name === 'page' && !worker) return { instance: getPage, value: await getPage() };
-      if (!definition) throw new Error(worker && name === 'page'
-        ? 'Worker fixture cannot depend on test fixture: page' : 'Unknown fixture: ' + name);
+      if (!definition) {
+        if (name === 'browser') {
+          await runtime.getStore().withoutDeadline(() => runtime.exit(getBrowser));
+          return { instance: browserValue, value: browserValue };
+        }
+        if (name === 'context' || name === 'page') {
+          if (worker) throw new Error('Worker fixture cannot depend on test fixture: ' + name);
+          if (name === 'context') {
+            const { value } = await resolveFixture('browser', fixtures, chain);
+            const base = await getContext(value);
+            return { instance: base, value: base };
+          }
+          const { value } = await resolveFixture('context', fixtures, chain);
+          page ??= await runtime.getStore().withoutDeadline(() => runtime.exit(() => value.newPage()));
+          return { instance: page, value: page };
+        }
+        if (previous?.name === name) {
+          throw new Error('Fixture dependency cycle: ' + [...chain.map(item => item.name), name].join(' -> '));
+        }
+        throw new Error('Unknown fixture: ' + name);
+      }
       if (worker && definition.scope !== 'worker') throw new Error('Worker fixture cannot depend on test fixture: ' + name);
       if (chain.some(item => item.definition === definition)) {
         throw new Error('Fixture dependency cycle: ' + [...chain.map(item => item.name), name].join(' -> '));
@@ -433,8 +482,7 @@ async function execute(units, options, workerIndex, shutdown) {
       const names = fixtureNames(definition.setup);
       if (!names) throw new Error('Fixture setup must destructure its dependencies: ' + name);
       for (const dep of names) {
-        const next = dep === name && definition.inherited ? definition.inherited : fixtures.get(dep);
-        const { instance, value } = await resolveFixture(dep, fixtures, [...chain, { name, definition }], isWorker, next);
+        const { instance, value } = await resolveFixture(dep, fixtures, [...chain, { name, definition }], isWorker);
         dependencies.push(instance);
         args.push([dep, value]);
       }
@@ -466,14 +514,9 @@ async function execute(units, options, workerIndex, shutdown) {
       },
       async close(errors) {
         await tearDown(instances, errors, entry.name);
-        if (opening) {
-          await opening.catch(() => {});
-          page?.dispose();
-          if (contextId) {
-            try { await client.send('Target.disposeBrowserContext', { browserContextId: contextId }); }
-            catch (error) { errors.push(error); }
-          }
-        }
+        await opening?.catch(() => {});
+        try { await context?.close(); }
+        catch (error) { errors.push(error); }
       },
     };
   }

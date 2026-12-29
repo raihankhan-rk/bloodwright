@@ -34,6 +34,7 @@ export class Page implements Finders {
     insertText(text: string): Promise<void>;
   };
   mouse: Mouse;
+  context(): BrowserContext;
   emulateMedia(options?: {
     media?: 'screen' | 'print' | null; colorScheme?: ColorScheme; reducedMotion?: ReducedMotion;
   }): Promise<void>;
@@ -74,7 +75,9 @@ export class Locator implements Finders {
   last(): Locator;
   nth(index: number): Locator;
   filter(options: { hasText: Text }): Locator;
-  click(options?: Timed & { clickCount?: number; delay?: number }): Promise<void>;
+  click(options?: Timed & MouseOptions & { delay?: number }): Promise<void>;
+  dblclick(options?: Timed & { button?: MouseButton; delay?: number }): Promise<void>;
+  dispatchEvent(type: string, eventInit?: Record<string, unknown>, options?: Timed): Promise<void>;
   hover(options?: Timed): Promise<void>;
   focus(options?: Timed): Promise<void>;
   boundingBox(options?: Timed): Promise<{ x: number; y: number; width: number; height: number } | null>;
@@ -116,6 +119,9 @@ type PollAssertions = { [Key in Exclude<keyof Assertions, 'not'>]: (...args: Par
 interface LocatorAssertions extends Assertions {
   toBeVisible(options?: Timed): Promise<void>;
   toBeHidden(options?: Timed): Promise<void>;
+  toBeEmpty(options?: Timed): Promise<void>;
+  toHaveClass(value: Text | readonly Text[], options?: Timed): Promise<void>;
+  toMatchAriaSnapshot(expected: string, options?: Timed): Promise<void>;
   toHaveText(text: Text | readonly Text[], options?: Timed): Promise<void>;
   toContainText(text: Text | readonly Text[], options?: Timed): Promise<void>;
   toHaveValue(value: Text, options?: Timed): Promise<void>;
@@ -149,6 +155,14 @@ export interface TestInfo {
 }
 
 type Body<Fixtures> = (fixtures: Fixtures, testInfo: TestInfo) => unknown;
+interface Browser {
+  newContext(): Promise<BrowserContext>;
+}
+interface BrowserContext {
+  browser(): Browser;
+  newPage(): Promise<Page>;
+  close(): Promise<void>;
+}
 type TestDefinition<Fixtures> = (title: string, body: Body<Fixtures>) => void;
 type Describe = (title: string, body: () => void) => void;
 interface Hook<Fixtures> {
@@ -158,15 +172,16 @@ interface Hook<Fixtures> {
 
 type Setup<Value, Deps> = (deps: Deps, use: (value: Value) => Promise<void>, testInfo: TestInfo) => unknown;
 type FixtureDefinitions<Test, Worker, TestDeps, WorkerDeps> = {
-  [Key in keyof Test]: Setup<Test[Key], TestDeps> | [Setup<Test[Key], TestDeps>, { scope?: 'test'; auto?: boolean }];
+  [Key in keyof Test]: Test[Key] | Setup<Test[Key], TestDeps> | [Setup<Test[Key], TestDeps>, { scope?: 'test'; auto?: boolean }];
 } & {
-  [Key in keyof Worker]: [Setup<Worker[Key], WorkerDeps>, { scope: 'worker'; auto?: boolean }];
+  [Key in keyof Worker]: Worker[Key] | Setup<Worker[Key], WorkerDeps> | [Setup<Worker[Key], WorkerDeps>, { scope: 'worker'; auto?: boolean }];
 };
 
 type TestType<Test, Worker> = TestDefinition<Test & Worker> & {
   describe: Describe & { skip: Describe; only: Describe; serial: Describe };
   skip: TestDefinition<Test & Worker> & ((condition?: boolean, description?: string) => void);
   only: TestDefinition<Test & Worker>;
+  step<Result>(title: string, body: () => Result): Promise<Awaited<Result>>;
   use(options: {
     viewport?: { width: number; height: number } | null; baseURL?: string;
     colorScheme?: ColorScheme; reducedMotion?: ReducedMotion;
@@ -179,7 +194,7 @@ type TestType<Test, Worker> = TestDefinition<Test & Worker> & {
     fixtures: FixtureDefinitions<ExtraTest, ExtraWorker, Test & Worker & ExtraTest & ExtraWorker, Worker & ExtraWorker>
   ): TestType<Test & ExtraTest, Worker & ExtraWorker>;
 };
-export const test: TestType<{ page: Page }, {}>;
+export const test: TestType<{ page: Page; context: BrowserContext }, { browser: Browser }>;
 export default test;
 /** Runs specs once per process. Start a new process for another run. */
 export function runTests(paths?: string[], options?: LaunchOptions & { workers?: number; grep?: string | RegExp; durations?: boolean }): Promise<{

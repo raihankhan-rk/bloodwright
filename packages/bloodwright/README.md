@@ -36,6 +36,43 @@ Omit `engine` to auto-detect a browser (Blood Browser first, then Chrome, Chromi
 
 The package is ES modules only: on Node.js older than 22.12, set `"type": "module"` in your `package.json`.
 
+## Act and observe in one request
+
+Replace the example URL and selectors with those for your app.
+
+```sh
+bloodwright open https://example.test/form --block-media --max-tabs 3 --snap --max-nodes 80
+bloodwright click 'button' --snap-diff --max-nodes 80 --json
+bloodwright batch '[{"action":"fill","target":"input","value":"Ada"},{"action":"press","target":"input","key":"Enter"}]' --snap
+bloodwright snapshot --max-nodes 80 --max-chars 4000 --selector main --viewport-only
+```
+
+- `--snap` adds a full snapshot to a mutation's response; `--snap-diff` compares with the latest compatible snapshot for that tab, falling back to a full snapshot if there is no matching baseline or the diff does not fit the budget. Use the same snapshot options across calls to keep the baseline compatible. These flags work with `open`, `click`, `fill`, `type`, `press`, `hover`, `select`, `back`, `forward`, and `reload`.
+- `batch` accepts a JSON array of those actions and `wait`. Steps run in order without interleaving with other requests for that session. It stops at the first error and reports the zero-based step index; add `--snap` or `--snap-diff` to observe the final state after a successful batch.
+- Snapshot limits and filters work on standalone and fused snapshots: `--max-nodes` and `--max-chars` bound the returned text, `--selector` scopes it to the first matching CSS element in the main document, and `--viewport-only` omits nodes without a box intersecting the viewport. A truncation marker signals omission; only included refs can be used. Output budgets do not bound Chrome's full accessibility-tree collection.
+- `open --block-media` blocks common image, font, and media file extensions before navigation and leaves scripts enabled. It is opt-in because it can change page rendering.
+- `open --max-tabs N` or `BLOODWRIGHT_MAX_TABS` sets a cap enforced by Bloodwright tab creation, evicting the least recently active tab other than the new active tab. Daemon sessions expire after 15 idle minutes by default; set `BLOODWRIGHT_IDLE_TIMEOUT_MS` to override session expiry (`0` disables per-session expiry). Queued and active requests keep a session alive.
+
+MCP equivalents are `browser_open` with `blockMedia` and `maxTabs`, `browser_snapshot` with `maxNodes`, `maxChars`, `selector`, and `viewportOnly`, and the mutating tools with `snapshot: "full"` or `"diff"` plus the same snapshot options. `browser_batch` takes `steps` (up to 32), the same snapshot options, and optional `stopOnError: false` to continue and record errors per step.
+
+```ts
+import { SessionManager } from 'bloodwright-core/session';
+
+const manager = new SessionManager({ maxTabs: 3, idleTimeoutMs: 60_000 });
+try {
+  await manager.open({ url: 'https://example.com', snapshot: 'full', maxNodes: 80 });
+  const result = await manager.batch('default', {
+    steps: [{ action: 'reload' }, { action: 'wait', target: 'h1' }],
+    snapshot: 'diff', maxNodes: 80,
+  });
+  console.log(result.error ?? result.snapshot?.text);
+} finally {
+  await manager.closeAll();
+}
+```
+
+The programmatic API also accepts `blockMedia` and `maxTabs` on `open` and accepts snapshot options on standalone `snapshot()` and mutating methods. Outside the daemon, idle expiry defaults to off unless set via the constructor or environment.
+
 ## Lightweight runner
 
 `npx bloodwright test ./tests --workers 2 --executable-path /path/to/chrome` runs a subset of Playwright specs without loading Playwright. It redirects ESM imports of `@playwright/test` and `bloodwright-core/test`, runs headlessly by default, and gives every test a fresh context. The default single worker runs in the CLI process. TypeScript specs need Node 22.7 or later.

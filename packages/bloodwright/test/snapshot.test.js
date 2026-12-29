@@ -28,7 +28,36 @@ test('formats a tree, flattening ignored and structural nodes without losing des
   ]);
   assert.equal(text, lines.join('\n'));
   assert.deepEqual(refs.get('e2'), { ref: 'e2', backendDOMNodeId: 16, role: 'checkbox', name: 'Ready' });
-  assert.deepEqual(formatAriaTree([]), { text: '', lines: [], refs: new Map() });
+  assert.deepEqual(formatAriaTree([]), { text: '', lines: [], refs: new Map(), truncated: false, totalNodes: 0 });
+});
+
+test('budgets emitted nodes and characters without leaking omitted refs', () => {
+  const full = formatAriaTree(nodes);
+  assert.equal(full.totalNodes, 4);
+  assert.equal(full.truncated, false);
+  const limited = formatAriaTree(nodes, { maxNodes: 2 });
+  assert.deepEqual(limited.lines, [...full.lines.slice(0, 2), '... (truncated: 2 more nodes)']);
+  assert.deepEqual([...limited.refs.keys()], ['e1']);
+  assert.equal(limited.truncated, true);
+  assert.equal(limited.totalNodes, 4);
+
+  const byChars = formatAriaTree(nodes, { maxChars: full.lines[0].length + limited.lines[2].length + 1 });
+  assert.deepEqual(byChars.lines, [full.lines[0], '... (truncated: 3 more nodes)']);
+  assert.equal(byChars.refs.size, 0);
+  assert.equal(formatAriaTree(nodes, { maxChars: 1 }).text, '…');
+  assert.equal(formatAriaTree(nodes, { interactive: true, maxNodes: 2 }).truncated, false);
+  assert.throws(() => formatAriaTree([], { maxNodes: 0 }), /maxNodes must be a positive integer/);
+  assert.throws(() => formatAriaTree([], { maxChars: 1.5 }), /maxChars must be a positive integer/);
+});
+
+test('formats deeply nested transparent nodes without recursive traversal', () => {
+  const count = 10_000;
+  const nodes = Array.from({ length: count }, (_, index) => ({
+    nodeId: String(index), parentId: index ? String(index - 1) : undefined,
+    role: { value: !index ? 'heading' : index === count - 1 ? 'StaticText' : 'generic' },
+    name: { value: !index || index === count - 1 ? 'Deep text' : '' },
+  }));
+  assert.equal(formatAriaTree(nodes, { maxNodes: 1 }).text, '- heading "Deep text"');
 });
 
 test('drops text that repeats its parent and inlines lone text into unnamed parents', () => {

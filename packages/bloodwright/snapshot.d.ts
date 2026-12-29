@@ -24,10 +24,18 @@ export interface SnapshotDiff {
   removed: number;
 }
 
-export function formatAriaTree(nodes: readonly AXNode[], options?: { interactive?: boolean }): {
+export interface SnapshotBudget {
+  interactive?: boolean;
+  maxNodes?: number;
+  maxChars?: number;
+}
+
+export function formatAriaTree(nodes: readonly AXNode[], options?: SnapshotBudget): {
   text: string;
   lines: string[];
   refs: Map<string, SnapshotRef>;
+  truncated: boolean;
+  totalNodes: number;
 };
 export function diffSnapshots(previousLines: readonly string[], currentLines: readonly string[]): SnapshotDiff;
 export function parseRef(target: string): string | null;

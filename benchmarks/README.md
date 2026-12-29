@@ -108,6 +108,41 @@ action responses, including any automatic page updates it returns.
 Three runs are descriptive, not enough to establish a general performance
 ranking. Results are specific to the fixtures, host, and tool versions.
 
+## Fused snapshots vs. stock Playwright
+
+On Linux with Node 22.4+, readable `/proc/<pid>/smaps_rollup`, and Chrome on PATH:
+
+```sh
+npm ci --ignore-scripts --prefix packages/bloodwright
+node benchmarks/fused-vs-playwright.mjs --json /tmp/fused-results.json
+```
+
+Set `BLOODWRIGHT_BENCH_CHROME` to use a particular Chrome binary for both arms.
+The harness alternates arm order over three runs per quadrant by default
+(`--runs 1` for a smoke run). Optional JSON records all trials and host/browser
+metadata. The local HTTP fixtures have roughly 30 or 3,000 semantic nodes, with
+6 or 750 cards and local SVGs; both arms run the same 2- or 20-action form
+workflow and verify the final ordered commits. Each trial starts a fresh worker
+and browser/profile. The Bloodwright worker runs a copy of the local package
+without the optional Playwright peer to guarantee direct CDP.
+
+- **Bloodwright:** one fused full baseline at open, then a fused diff per action
+  for small tasks or two ten-action batches with one diff each for long tasks.
+  Heavy pages use an 80-node snapshot budget and media blocking.
+- **Stock Playwright:** default Chromium launch, an initial full body ARIA
+  snapshot, and another full body ARIA snapshot after every action.
+- **Metrics:** median wall time from browser launch through the last snapshot,
+  excluding verification and cleanup; peak sampled PSS of the worker and browser
+  processes (roughly 50 ms cadence); logical action/navigation and observation
+  requests, including the baseline but not setup or verification; and total
+  UTF-8 snapshot text size, including the baseline but excluding JSON framing.
+  Round trips are API operations, not counts of CDP messages.
+
+This compares two end-to-end workflows, not equally detailed output or the effect
+of a single optimization. Memory peaks and timings vary by host; run on an idle
+machine for comparison. Both headless launchers run without a sandbox, so use
+trusted local fixtures only.
+
 ## Real Playwright Test suites
 
 `suite.mjs` times a whole test suite under several configurations, so you can check

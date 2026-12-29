@@ -8,6 +8,75 @@ import { loadPeer } from './playwright-peer.js';
 import { diffSnapshots, formatAriaTree, parseRef } from './snapshot.js';
 
 const selectionOptions = ['engine', 'executablePath', 'cdpUrl', 'headless'];
+const mutationActions = new Set(['open', 'click', 'fill', 'type', 'press', 'hover', 'select', 'back', 'forward', 'reload']);
+const navigationMethods = { back: 'goBack', forward: 'goForward', reload: 'reload' };
+const mediaPatterns = ['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'ico', 'woff', 'woff2', 'ttf', 'mp4', 'webm', 'mp3']
+  .flatMap(extension => ['*.' + extension, '*.' + extension + '?*']);
+const settleExpression = `new Promise(resolve => {
+  const timer = setTimeout(resolve, 100);
+  requestAnimationFrame(() => requestAnimationFrame(() => {
+    clearTimeout(timer);
+    resolve();
+  }));
+})`;
+
+function limit(name, value, minimum = 1, maximum = Number.MAX_SAFE_INTEGER) {
+  if (value !== undefined && (!Number.isSafeInteger(value) || value < minimum || value > maximum)) {
+    throw new Error(name + ' must be an integer between ' + minimum + ' and ' + maximum);
+  }
+  return value;
+}
+
+function snapshotOptions({ interactive = false, maxNodes, maxChars, selector, viewportOnly = false } = {}) {
+  return { interactive, maxNodes: limit('maxNodes', maxNodes), maxChars: limit('maxChars', maxChars), selector, viewportOnly };
+}
+
+function snapshotMode(mode) {
+  if (mode !== undefined && mode !== 'full' && mode !== 'diff') throw new Error('Invalid snapshot mode: ' + mode);
+  return mode;
+}
+
+async function snapshotNodes(cdp, { selector, viewportOnly }) {
+  let nodes;
+  if (selector === undefined) {
+    ({ nodes } = await cdp.send('Accessibility.getFullAXTree'));
+  } else {
+    const { root } = await cdp.send('DOM.getDocument', { depth: 0 });
+    const { nodeId } = await cdp.send('DOM.querySelector', { nodeId: root.nodeId, selector });
+    if (!nodeId) throw new Error('Snapshot selector did not match: ' + selector);
+    ({ nodes } = await cdp.send('Accessibility.queryAXTree', { nodeId }));
+  }
+  if (!viewportOnly || !nodes.length) return nodes;
+
+  const [{ cssVisualViewport: viewport }, { documents: [document] }] = await Promise.all([
+    cdp.send('Page.getLayoutMetrics'),
+    cdp.send('DOMSnapshot.captureSnapshot', { computedStyles: [] }),
+  ]);
+  const visible = new Set();
+  const { pageX, pageY, clientWidth, clientHeight } = viewport;
+  const { layout, nodes: { backendNodeId } } = document;
+  for (let i = 0; i < layout.nodeIndex.length; i++) {
+    const [x, y, width, height] = layout.bounds[i];
+    if (width > 0 && height > 0 && x < pageX + clientWidth && x + width > pageX
+        && y < pageY + clientHeight && y + height > pageY) {
+      visible.add(backendNodeId[layout.nodeIndex[i]]);
+    }
+  }
+  return nodes.map(node => visible.has(node.backendDOMNodeId) ? node : { ...node, ignored: true });
+}
+
+async function settle(cdp, signal) {
+  const deadline = new AbortController();
+  try {
+    await Promise.race([
+      cdp.send('Runtime.evaluate', { expression: settleExpression, awaitPromise: true }).catch(() => {}),
+      delay(150, undefined, { signal: signal ? AbortSignal.any([signal, deadline.signal]) : deadline.signal }),
+    ]);
+  } finally {
+    deadline.abort();
+  }
+  signal?.throwIfAborted();
+}
 
 async function pageInfo(page, tabIndex) {
   const title = await page.title();
@@ -35,6 +104,11 @@ class BrowserSession {
   lifetime = new AbortController();
   activePage;
   capturing = false;
+  blockMedia = false;
+  maxTabs;
+  #tabSequence = 0;
+  #tabUse = new WeakMap();
+  idle;
 
   constructor(context, launchOptions, close) {
     this.context = context;
@@ -44,16 +118,39 @@ class BrowserSession {
 
   page() {
     const page = this.activePage;
-    return page && !page.isClosed() ? page : this.activePage = this.context.pages()[0];
+    return page && !page.isClosed() ? page : this.activate(this.context.pages().find(tab => !tab.isClosed()));
+  }
+
+  activate(page) {
+    if (page) this.#tabUse.set(page, ++this.#tabSequence);
+    return this.activePage = page;
+  }
+
+  async trimTabs() {
+    if (this.maxTabs === undefined) return;
+    const pages = this.context.pages().filter(page => !page.isClosed());
+    const active = this.page();
+    const candidates = pages.filter(page => page !== active)
+      .sort((a, b) => (this.#tabUse.get(a) ?? 0) - (this.#tabUse.get(b) ?? 0));
+    for (const page of candidates.slice(0, Math.max(0, pages.length - this.maxTabs))) await page.close();
+  }
+
+  async configureMedia(page) {
+    const state = this.state(page);
+    if (Boolean(state.blockMedia) === this.blockMedia) return;
+    const cdp = await this.cdp(page);
+    if (this.blockMedia) await cdp.send('Network.enable');
+    await cdp.send('Network.setBlockedURLs', { urls: this.blockMedia ? mediaPatterns : [] });
+    state.blockMedia = this.blockMedia;
   }
 
   state(page) {
     if (!this.snapshots.has(page)) {
-      const state = { cdp: undefined, devtools: undefined, lastSnapshotLines: undefined, refs: new Map() };
+      const state = { cdp: undefined, devtools: undefined, lastSnapshot: undefined, refs: new Map() };
       this.snapshots.set(page, state);
       page.on('framenavigated', (frame) => {
         if (frame !== page.mainFrame()) return;
-        state.lastSnapshotLines = undefined;
+        state.lastSnapshot = undefined;
         state.refs.clear();
       });
     }
@@ -82,9 +179,26 @@ export class SessionManager {
   #operations = new Map();
   #cleanups = new Set();
   #profileDir;
+  #maxTabs;
+  #idleTimeoutMs;
 
-  constructor({ profileDir } = {}) {
+  constructor({ profileDir, maxTabs, idleTimeoutMs } = {}) {
     this.#profileDir = profileDir;
+    this.#maxTabs = limit('maxTabs', maxTabs ?? (process.env.BLOODWRIGHT_MAX_TABS === undefined
+      ? undefined : Number(process.env.BLOODWRIGHT_MAX_TABS)));
+    this.#idleTimeoutMs = limit('idleTimeoutMs', idleTimeoutMs ?? Number(process.env.BLOODWRIGHT_IDLE_TIMEOUT_MS ?? 0),
+      0, 2_147_483_647);
+  }
+
+  #scheduleIdle(name) {
+    const current = this.#sessions.get(name);
+    if (!current || !this.#idleTimeoutMs) return;
+    current.idle = setTimeout(() => {
+      if (this.#sessions.get(name) !== current || this.#operations.has(name)) return;
+      const closing = this.#retire(name);
+      if (closing) this.#trackCleanup(closing);
+    }, this.#idleTimeoutMs);
+    current.idle.unref();
   }
 
   #trackCleanup(cleanup) {
@@ -97,6 +211,7 @@ export class SessionManager {
     const current = this.#sessions.get(name);
     if (current) {
       this.#sessions.delete(name);
+      clearTimeout(current.idle);
       current.lifetime.abort();
       return current.close();
     }
@@ -106,6 +221,7 @@ export class SessionManager {
     if (signal?.aborted) return Promise.reject(signal.reason);
     let queue = this.#operations.get(name);
     if (!queue) {
+      clearTimeout(this.#sessions.get(name)?.idle);
       queue = { pending: Promise.resolve(), opening: undefined, closed: false };
       this.#operations.set(name, queue);
     }
@@ -128,7 +244,10 @@ export class SessionManager {
       if (queue.opening) this.#trackCleanup(queue.opening.catch(() => {}));
     });
     const pending = previous.then(() => response).catch(() => {}).finally(() => {
-      if (this.#operations.get(name) === queue && queue.pending === pending) this.#operations.delete(name);
+      if (this.#operations.get(name) === queue && queue.pending === pending) {
+        this.#operations.delete(name);
+        this.#scheduleIdle(name);
+      }
     });
     queue.pending = pending;
     return response;
@@ -140,13 +259,15 @@ export class SessionManager {
     return session;
   }
 
-  #withPage(name, operation, signal, cooperative) {
-    return this.#run(name, () => {
-      const session = this.#get(name);
-      const page = session.page();
-      if (!page) throw new Error('No open tab in session: ' + name);
-      return operation(session, page);
-    }, signal, cooperative);
+  #onPage(name, operation) {
+    const session = this.#get(name);
+    const page = session.page();
+    if (!page) throw new Error('No open tab in session: ' + name);
+    return operation(session, page);
+  }
+
+  #withPage(name, operation, signal) {
+    return this.#run(name, () => this.#onPage(name, operation), signal);
   }
 
   async #launchBrowser(options) {
@@ -182,8 +303,10 @@ export class SessionManager {
       signal?.throwIfAborted();
       if (queue.closed) throw new Error('Session closed: ' + session);
       const current = new BrowserSession(context, options, close);
+      current.maxTabs = this.#maxTabs;
       this.#sessions.set(session, current);
       browser.once('disconnected', () => {
+        clearTimeout(current.idle);
         current.lifetime.abort();
         if (this.#sessions.get(session) === current) this.#sessions.delete(session);
         if (remove) this.#trackCleanup(close());
@@ -195,113 +318,188 @@ export class SessionManager {
     }
   }
 
-  open({ session = 'default', url, engine, executablePath, cdpUrl, headless, lowMemory, capture, timeout, signal }) {
+  async #open(session, queue, { url, engine, executablePath, cdpUrl, headless, lowMemory, capture, timeout,
+    blockMedia, maxTabs }, signal) {
     const options = { engine, executablePath, cdpUrl, headless, lowMemory, timeout };
-    return this.#run(session, async (queue) => {
-      let current = this.#sessions.get(session);
-      if (!current || selectionOptions.some(key => options[key] !== undefined && options[key] !== current.launchOptions[key])) {
-        const opening = queue.opening = this.#launch(session, queue, current, options, signal);
+    limit('maxTabs', maxTabs);
+    let current = this.#sessions.get(session);
+    if (!current || selectionOptions.some(key => options[key] !== undefined && options[key] !== current.launchOptions[key])) {
+      const opening = queue.opening = this.#launch(session, queue, current, options, signal);
+      try {
+        current = await opening;
+      } finally {
+        if (queue.opening === opening) queue.opening = undefined;
+      }
+    }
+    signal?.throwIfAborted();
+    const page = current.page() ?? current.activate(await current.context.newPage());
+    const state = current.state(page);
+    state.lastSnapshot = undefined;
+    state.refs.clear();
+    current.maxTabs = maxTabs ?? current.maxTabs;
+    current.blockMedia = blockMedia ?? current.blockMedia;
+    await current.trimTabs();
+    await current.configureMedia(page);
+    if (capture) {
+      current.capturing = true;
+      await current.devtools(page);
+    }
+    await page.goto(url, { timeout });
+    return { session, ...await current.info(page) };
+  }
+
+  async #snapshot(session, current, page, options, diff, baseline = current.state(page).lastSnapshot) {
+    const state = current.state(page);
+    const key = JSON.stringify(options);
+    const nodes = await snapshotNodes(await current.cdp(page), options);
+    const { text, lines, refs, truncated, totalNodes } = formatAriaTree(nodes, options);
+    const delta = diff && baseline?.key === key ? diffSnapshots(baseline.lines, lines) : undefined;
+    const isDiff = Boolean(delta && delta.text.length <= (options.maxChars ?? Infinity)
+      && delta.added + delta.removed <= (options.maxNodes ?? Infinity));
+    state.lastSnapshot = { key, lines };
+    state.refs = refs;
+    const { url, title } = await current.info(page);
+    return {
+      session, url, title, text: isDiff ? delta.text : text, isDiff,
+      changed: delta?.changed ?? true, refsCount: refs.size, truncated, totalNodes,
+    };
+  }
+
+  snapshot({ session = 'default', diff = false, signal, ...options } = {}) {
+    return this.#withPage(session, (current, page) => this.#snapshot(session, current, page, snapshotOptions(options), diff), signal);
+  }
+
+  async #target(session, page, target, operation) {
+    const ref = parseRef(target);
+    if (!ref) return operation(page.locator(target), false);
+    const entry = session.state(page).refs.get(ref);
+    if (!entry) throw new Error('Unknown ref: ' + ref + '; take a snapshot first');
+    if (page.withRef) return page.withRef(entry.backendDOMNodeId, operation);
+    const cdp = await session.cdp(page);
+    const slot = 'bloodwright:' + randomUUID();
+    let handle;
+    try {
+      const { object } = await cdp.send('DOM.resolveNode', {
+        backendNodeId: entry.backendDOMNodeId, objectGroup: slot,
+      });
+      await cdp.send('Runtime.callFunctionOn', {
+        objectId: object.objectId,
+        functionDeclaration: 'function (slot) { globalThis[slot] = this; }',
+        arguments: [{ value: slot }],
+      });
+      handle = await page.evaluateHandle((key) => {
+        const node = globalThis[key];
+        delete globalThis[key];
+        return node;
+      }, slot);
+      const element = handle.asElement();
+      if (!element) throw new Error('Ref is no longer available: ' + ref);
+      return await operation(element, true);
+    } finally {
+      await handle?.dispose().catch(() => {});
+      await cdp.send('Runtime.releaseObjectGroup', { objectGroup: slot }).catch(() => {});
+    }
+  }
+
+  #runAction(action, { session = 'default', signal, ...options } = {}) {
+    return this.#run(session, queue => this.#action(session, queue, action, options, signal), signal, action === 'wait'
+      && (typeof options.target === 'number' || /^\d+$/.test(options.target)));
+  }
+
+  #observation(session, mode, options) {
+    if (!snapshotMode(mode)) return;
+    const current = this.#sessions.get(session);
+    const page = current?.page();
+    return { mode, options: snapshotOptions(options), page, baseline: page && current.state(page).lastSnapshot };
+  }
+
+  #observe(session, observation, signal) {
+    return this.#onPage(session, async (current, page) => {
+      await settle(await current.cdp(page), signal);
+      const diff = observation.mode === 'diff' && observation.page === page && observation.baseline !== undefined;
+      return this.#snapshot(session, current, page, observation.options, diff, observation.baseline);
+    });
+  }
+
+  async #action(session, queue, action, params, signal) {
+    const observation = this.#observation(session, params.snapshot, params);
+    const result = action === 'open' ? await this.#open(session, queue, params, signal)
+      : await this.#onPage(session, (current, page) => this.#pageAction(session, current, page, action, params, signal));
+    if (!observation) return result;
+    const snapshot = await this.#observe(session, observation, signal);
+    return Array.isArray(result) ? { values: result, snapshot } : { ...result, snapshot };
+  }
+
+  async #pageAction(session, current, page, action, { target, timeout, value, text, key }, signal) {
+    const withTarget = operation => this.#target(current, page, target, operation);
+    switch (action) {
+      case 'click': return withTarget(element => element.click({ timeout }));
+      case 'fill': return withTarget(element => element.fill(value, { timeout }));
+      case 'type': return withTarget((element, isRef) => isRef ? element.type(text, { timeout })
+        : element.pressSequentially(text, { timeout }));
+      case 'press': return target ? withTarget(element => element.press(key, { timeout })) : page.keyboard.press(key);
+      case 'hover': return withTarget(element => element.hover({ timeout }));
+      case 'select': return withTarget(element => element.selectOption(value, { timeout }));
+      case 'wait': {
+        if (typeof target === 'number' || /^\d+$/.test(target)) {
+          const lifetime = current.lifetime.signal;
+          return delay(operationTimeout(Number(target)), undefined, {
+            signal: signal ? AbortSignal.any([signal, lifetime]) : lifetime,
+          });
+        }
+        return withTarget((element, isRef) => isRef ? element.waitForElementState('visible', { timeout })
+          : element.waitFor({ state: 'visible', timeout }));
+      }
+      default:
+        await page[navigationMethods[action]]({ timeout });
+        return { session, ...await current.info(page) };
+    }
+  }
+
+  open(options) { return this.#runAction('open', options); }
+  click(options) { return this.#runAction('click', options); }
+  fill(options) { return this.#runAction('fill', options); }
+  type(options) { return this.#runAction('type', options); }
+  press(options) { return this.#runAction('press', options); }
+  hover(options) { return this.#runAction('hover', options); }
+  select(options) { return this.#runAction('select', options); }
+  back(options) { return this.#runAction('back', options); }
+  forward(options) { return this.#runAction('forward', options); }
+  reload(options) { return this.#runAction('reload', options); }
+  wait(options) { return this.#runAction('wait', options); }
+
+  batch(session = 'default', { steps, snapshot, stopOnError = true, timeout, ...options }, signal) {
+    if (!Array.isArray(steps)) return Promise.reject(new Error('Batch steps must be an array'));
+    return this.#run(session, async queue => {
+      const observation = this.#observation(session, snapshot, options);
+      const results = [];
+      let stepsCompleted = 0;
+      for (const [stepIndex, step] of steps.entries()) {
+        signal?.throwIfAborted();
+        if (queue.closed) throw new Error('Session closed: ' + session);
+        const action = typeof step?.action === 'string' ? step.action : '';
         try {
-          current = await opening;
-        } finally {
-          if (queue.opening === opening) queue.opening = undefined;
+          if (!mutationActions.has(action) && action !== 'wait') throw new Error('Unknown batch action: ' + action);
+          const result = await this.#action(session, queue, action, { timeout, ...step }, signal);
+          results.push(result ?? null);
+          stepsCompleted++;
+        } catch (cause) {
+          signal?.throwIfAborted();
+          if (queue.closed) throw cause;
+          const failure = { stepIndex, action, error: cause instanceof Error ? cause.message : String(cause) };
+          if (stopOnError) return { stepsCompleted, results, ...failure };
+          results.push(failure);
         }
       }
-      signal?.throwIfAborted();
-      const page = current.page() ?? (current.activePage = await current.context.newPage());
-      const state = current.state(page);
-      state.lastSnapshotLines = undefined;
-      state.refs.clear();
-      if (capture) {
-        current.capturing = true;
-        await current.devtools(page);
-      }
-      await page.goto(url, { timeout });
-      return { session, ...await current.info(page) };
+      const result = { stepsCompleted, results };
+      if (observation) result.snapshot = await this.#observe(session, observation, signal);
+      return result;
     }, signal);
-  }
-
-  snapshot({ session = 'default', diff = false, interactive = false, signal } = {}) {
-    return this.#withPage(session, async (current, page) => {
-      const state = current.state(page);
-      const cdp = await current.cdp(page);
-      const { nodes } = await cdp.send('Accessibility.getFullAXTree');
-      const snapshot = formatAriaTree(nodes, { interactive });
-      const isDiff = diff && state.lastSnapshotLines !== undefined;
-      const { text, changed } = isDiff
-        ? diffSnapshots(state.lastSnapshotLines, snapshot.lines)
-        : { text: snapshot.text, changed: true };
-      state.lastSnapshotLines = snapshot.lines;
-      state.refs = snapshot.refs;
-      const { url, title } = await current.info(page);
-      return { session, url, title, text, isDiff, changed, refsCount: snapshot.refs.size };
-    }, signal);
-  }
-
-  #target(name, target, operation, signal) {
-    return this.#withPage(name, async (session, page) => {
-      const ref = parseRef(target);
-      if (!ref) return operation(page.locator(target), false);
-      const entry = session.state(page).refs.get(ref);
-      if (!entry) throw new Error('Unknown ref: ' + ref + '; take a snapshot first');
-      if (page.withRef) return page.withRef(entry.backendDOMNodeId, operation);
-      const cdp = await session.cdp(page);
-      const slot = 'bloodwright:' + randomUUID();
-      let handle;
-      try {
-        const { object } = await cdp.send('DOM.resolveNode', {
-          backendNodeId: entry.backendDOMNodeId, objectGroup: slot,
-        });
-        await cdp.send('Runtime.callFunctionOn', {
-          objectId: object.objectId,
-          functionDeclaration: 'function (slot) { globalThis[slot] = this; }',
-          arguments: [{ value: slot }],
-        });
-        handle = await page.evaluateHandle((key) => {
-          const node = globalThis[key];
-          delete globalThis[key];
-          return node;
-        }, slot);
-        const element = handle.asElement();
-        if (!element) throw new Error('Ref is no longer available: ' + ref);
-        return await operation(element, true);
-      } finally {
-        await handle?.dispose().catch(() => {});
-        await cdp.send('Runtime.releaseObjectGroup', { objectGroup: slot }).catch(() => {});
-      }
-    }, signal);
-  }
-
-  click({ session = 'default', target, timeout, signal }) {
-    return this.#target(session, target, element => element.click({ timeout }), signal);
-  }
-
-  fill({ session = 'default', target, value, timeout, signal }) {
-    return this.#target(session, target, element => element.fill(value, { timeout }), signal);
-  }
-
-  type({ session = 'default', target, text, timeout, signal }) {
-    return this.#target(session, target, (element, isRef) => {
-      if (!isRef) return element.pressSequentially(text, { timeout });
-      return element.type(text, { timeout });
-    }, signal);
-  }
-
-  press({ session = 'default', target, key, timeout, signal }) {
-    if (!target) return this.#withPage(session, (_, page) => page.keyboard.press(key), signal);
-    return this.#target(session, target, element => element.press(key, { timeout }), signal);
-  }
-
-  hover({ session = 'default', target, timeout, signal }) {
-    return this.#target(session, target, element => element.hover({ timeout }), signal);
-  }
-
-  select({ session = 'default', target, value, timeout, signal }) {
-    return this.#target(session, target, element => element.selectOption(value, { timeout }), signal);
   }
 
   text({ session = 'default', target = 'body', timeout, signal } = {}) {
-    return this.#target(session, target, async element => ({ text: await element.innerText({ timeout }) }), signal);
+    return this.#withPage(session, (current, page) =>
+      this.#target(current, page, target, async element => ({ text: await element.innerText({ timeout }) })), signal);
   }
 
   eval({ session = 'default', expression, signal }) {
@@ -313,25 +511,6 @@ export class SessionManager {
       const png = await page.screenshot({ path, fullPage, timeout, type: 'png' });
       return path === undefined ? { base64: png.toString('base64') } : { path };
     }, signal);
-  }
-
-  #navigate(session, method, timeout, signal) {
-    return this.#withPage(session, async (current, page) => {
-      await page[method]({ timeout });
-      return { session, ...await current.info(page) };
-    }, signal);
-  }
-
-  back({ session = 'default', timeout, signal } = {}) {
-    return this.#navigate(session, 'goBack', timeout, signal);
-  }
-
-  forward({ session = 'default', timeout, signal } = {}) {
-    return this.#navigate(session, 'goForward', timeout, signal);
-  }
-
-  reload({ session = 'default', timeout, signal } = {}) {
-    return this.#navigate(session, 'reload', timeout, signal);
   }
 
   tabs({ session = 'default', signal } = {}) {
@@ -348,7 +527,9 @@ export class SessionManager {
   newTab({ session = 'default', url, timeout, signal } = {}) {
     return this.#run(session, async () => {
       const current = this.#get(session);
-      const page = current.activePage = await current.context.newPage();
+      const page = current.activate(await current.context.newPage());
+      await current.trimTabs();
+      await current.configureMedia(page);
       if (current.capturing) await current.devtools(page);
       if (url !== undefined) await page.goto(url, { timeout });
       return { session, ...await current.info(page) };
@@ -361,7 +542,8 @@ export class SessionManager {
       const page = current.context.pages()[index];
       if (!page) throw new Error('No tab at index: ' + index);
       await page.bringToFront();
-      current.activePage = page;
+      current.activate(page);
+      await current.configureMedia(page);
       return { session, ...await current.info(page) };
     }, signal);
   }
@@ -376,20 +558,6 @@ export class SessionManager {
       await page.close();
       return { session, tabIndex };
     }, signal);
-  }
-
-  wait({ session = 'default', target, timeout, signal }) {
-    const milliseconds = typeof target === 'number' || /^\d+$/.test(target) ? Number(target) : undefined;
-    if (milliseconds !== undefined) {
-      return this.#withPage(session, async (current) => {
-        const lifetime = current.lifetime.signal;
-        await delay(operationTimeout(milliseconds), undefined, {
-          signal: signal ? AbortSignal.any([signal, lifetime]) : lifetime,
-        });
-      }, signal, true);
-    }
-    return this.#target(session, target, (element, isRef) => isRef
-      ? element.waitForElementState('visible', { timeout }) : element.waitFor({ state: 'visible', timeout }), signal);
   }
 
   #devtools(name, operation, signal) {

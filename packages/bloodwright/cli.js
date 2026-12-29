@@ -10,8 +10,9 @@ const { version } = manifest;
 
 const help = `Usage: bloodwright [global options] <command>
 
-  open <url> [--engine auto|blood|chromium] [--headed] [--cdp-url <url>] [--capture]
+  open <url> [--engine auto|blood|chromium] [--headed] [--cdp-url <url>] [--capture] [--block-media] [--max-tabs N]
   snapshot [--diff|-d] [--interactive|-i]
+  batch '<json array>' [--snap|--snap-diff]
   click <target>           fill <target> <value>   type <target> <text>
   press [target] <key>     hover <target>          select <target> <value>
   text [target]            eval <expression>       screenshot [path] [--full-page]
@@ -27,6 +28,8 @@ const help = `Usage: bloodwright [global options] <command>
   test [paths...] [--workers N] [--grep|-g PATTERN] [--durations] [--executable-path PATH] [--headless] [--no-sandbox] [--timeout MS]
 
 Targets can be snapshot refs (@e1 or e1) or CSS selectors.
+Mutations also accept --snap or --snap-diff to include a snapshot.
+Snapshot options: --interactive  --max-nodes N  --max-chars N  --selector CSS  --viewport-only
 Playwright-specific selectors require the optional playwright package. Tab indexes are zero-based.
 Global options: --session, -s <name>  --json  --timeout <ms>  --daemon-dir <dir>
                 --help, -h            --version, -v`;
@@ -34,6 +37,7 @@ Global options: --session, -s <name>  --json  --timeout <ms>  --daemon-dir <dir>
 const commands = {
   open: [1, 1],
   snapshot: [0, 0],
+  batch: [1, 1],
   click: [1, 1],
   fill: [2, 2],
   type: [2, 2],
@@ -71,13 +75,17 @@ const commands = {
 };
 
 const browserOptions = ['engine', 'headed', 'cdp-url'];
+const snapshotOptions = ['interactive', 'max-nodes', 'max-chars', 'selector', 'viewport-only'];
+const fusedOptions = ['snap', 'snap-diff', ...snapshotOptions];
+const fusedCommands = new Set(['open', 'click', 'fill', 'type', 'press', 'hover', 'select', 'back', 'forward', 'reload', 'batch']);
 const commandOptions = {
-  open: [...browserOptions, 'capture'],
+  ...Object.fromEntries([...fusedCommands].map(command => [command, fusedOptions])),
+  open: [...browserOptions, 'capture', 'block-media', 'max-tabs', ...fusedOptions],
   console: ['clear'],
   network: ['clear'],
   cookies: ['all', 'clear'],
   mcp: browserOptions,
-  snapshot: ['diff', 'interactive'],
+  snapshot: ['diff', ...snapshotOptions],
   screenshot: ['full-page'],
   test: ['workers', 'grep', 'durations', 'executable-path', 'headless', 'no-sandbox'],
 };
@@ -100,14 +108,24 @@ function tabIndex(value) {
   return index;
 }
 
+function positiveInteger(value, flag) {
+  if (value === undefined) return;
+  const number = Number(value);
+  if (!/^\d+$/.test(value) || !Number.isSafeInteger(number) || number < 1) {
+    throw new Error('--' + flag + ' must be a positive integer');
+  }
+  return number;
+}
+
 function parameters(method, [first, second], options) {
   switch (method) {
     case 'open':
       return {
         url: first, engine: options.engine, headless: options.headed ? false : undefined, cdpUrl: options['cdp-url'],
-        capture: options.capture,
+        capture: options.capture, blockMedia: options['block-media'], maxTabs: positiveInteger(options['max-tabs'], 'max-tabs'),
       };
-    case 'snapshot': return { diff: options.diff, interactive: options.interactive };
+    case 'snapshot': return { diff: options.diff };
+    case 'batch': return { steps: JSON.parse(first) };
     case 'fill':
     case 'select': return { target: first, value: second };
     case 'type': return { target: first, text: second };
@@ -147,7 +165,12 @@ const humanIssues = issues => issues.map(issue =>
   [issue.rule, issue.element, issue.message].filter(Boolean).join(': '));
 
 function humanOutput(method, result) {
+  if (fusedCommands.has(method) && result?.snapshot) {
+    const { snapshot, ...action } = result;
+    return [humanOutput(method, action), snapshot.text].join('\n');
+  }
   switch (method) {
+    case 'batch': return JSON.stringify(result);
     case 'snapshot':
     case 'text': return result.text;
     case 'eval': return typeof result.value === 'string' ? result.value : JSON.stringify(result.value ?? null);
@@ -197,7 +220,15 @@ async function main() {
       headed: { type: 'boolean' },
       'cdp-url': { type: 'string' },
       diff: { type: 'boolean', short: 'd' },
+      snap: { type: 'boolean' },
+      'snap-diff': { type: 'boolean' },
       interactive: { type: 'boolean', short: 'i' },
+      'max-nodes': { type: 'string' },
+      'max-chars': { type: 'string' },
+      selector: { type: 'string' },
+      'viewport-only': { type: 'boolean' },
+      'block-media': { type: 'boolean' },
+      'max-tabs': { type: 'string' },
       'full-page': { type: 'boolean' },
       workers: { type: 'string' },
       grep: { type: 'string', short: 'g' },
@@ -267,6 +298,16 @@ async function main() {
     case 'daemon status': result = await getDaemonStatus({ daemonDir }); break;
     default: {
       const params = parameters(method, args, values);
+      if (values.snap && values['snap-diff']) throw new Error('Use either --snap or --snap-diff, not both');
+      if (method === 'snapshot' || fusedCommands.has(method)) {
+        Object.assign(params, {
+          ...(method !== 'snapshot' && { snapshot: values.snap ? 'full' : values['snap-diff'] ? 'diff' : undefined }),
+          interactive: values.interactive,
+          maxNodes: positiveInteger(values['max-nodes'], 'max-nodes'),
+          maxChars: positiveInteger(values['max-chars'], 'max-chars'),
+          selector: values.selector, viewportOnly: values['viewport-only'],
+        });
+      }
       const timed = hasCommandTimeout(method, params);
       const commandTimeout = timed ? operationTimeout(timeout) : timeout;
       // Let the browser report its own timeout before the RPC disconnects and retires the session.
@@ -278,6 +319,7 @@ async function main() {
     }
   }
   process.stdout.write((values.json ? JSON.stringify(result) : humanOutput(method, result)) + '\n');
+  if (method === 'batch' && result.error) process.exitCode = 1;
 }
 
 try {

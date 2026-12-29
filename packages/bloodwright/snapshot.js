@@ -6,7 +6,14 @@ const interactiveRoles = new Set([
 const identifiableRoles = new Set(['heading', 'img', 'cell']);
 const structuralRoles = new Set(['none', 'presentation', 'InlineTextBox']);
 
-export function formatAriaTree(nodes, { interactive = false } = {}) {
+export function formatAriaTree(nodes, { interactive = false, maxNodes, maxChars } = {}) {
+  for (const [name, value] of Object.entries({ maxNodes, maxChars })) {
+    if (value !== undefined && (!Number.isSafeInteger(value) || value < 1)) {
+      throw new Error(name + ' must be a positive integer');
+    }
+  }
+  maxNodes ??= Infinity;
+  maxChars ??= Infinity;
   const byId = new Map(nodes.map(node => [node.nodeId, node]));
   const children = new Map(nodes.map(node => [node.nodeId, new Set(node.childIds)]));
   const childIds = new Set();
@@ -18,12 +25,21 @@ export function formatAriaTree(nodes, { interactive = false } = {}) {
   }
 
   const lines = [];
+  const lineRefs = [];
   const refs = new Map();
+  let chars = 0;
+  let totalNodes = 0;
   const visited = new Set();
   const textChildren = (node) => {
     const texts = [];
-    for (const id of children.get(node.nodeId)) {
-      const child = byId.get(id);
+    const pending = [children.get(node.nodeId).values()];
+    while (pending.length) {
+      const { value, done } = pending.at(-1).next();
+      if (done) {
+        pending.pop();
+        continue;
+      }
+      const child = byId.get(value);
       if (!child) continue;
       const role = child.role?.value ?? 'none';
       if (role === 'StaticText' && !child.ignored) {
@@ -31,9 +47,7 @@ export function formatAriaTree(nodes, { interactive = false } = {}) {
         continue;
       }
       if (!child.ignored && !structuralRoles.has(role) && (role !== 'generic' || child.name?.value)) return null;
-      const nested = textChildren(child);
-      if (!nested) return null;
-      texts.push(...nested);
+      pending.push(children.get(child.nodeId).values());
     }
     return texts;
   };
@@ -64,11 +78,11 @@ export function formatAriaTree(nodes, { interactive = false } = {}) {
       for (const child of texts) visited.add(child.nodeId);
     }
 
-    if (emit) {
+    if (emit && ++totalNodes === lines.length + 1 && lines.length < maxNodes) {
       let line = '  '.repeat(depth) + '- ' + role + (name ? ' ' + JSON.stringify(name) : '');
+      let ref;
       if (canReference) {
-        const ref = 'e' + (refs.size + 1);
-        refs.set(ref, { ref, backendDOMNodeId: node.backendDOMNodeId, role, name });
+        ref = 'e' + (refs.size + 1);
         line += ' [ref=' + ref + ']';
       }
       for (const state of ['focused', 'checked', 'disabled', 'expanded', 'selected', 'pressed']) {
@@ -78,7 +92,13 @@ export function formatAriaTree(nodes, { interactive = false } = {}) {
       }
       if (value != null) line += ' value=' + JSON.stringify(String(value));
       if (inlineText) line += ': ' + JSON.stringify(inlineText);
-      lines.push(line);
+      const size = line.length + (lines.length ? 1 : 0);
+      if (chars + size <= maxChars) {
+        if (ref) refs.set(ref, { ref, backendDOMNodeId: node.backendDOMNodeId, role, name });
+        lines.push(line);
+        lineRefs.push(ref);
+        chars += size;
+      }
     }
 
     const descendants = [...children.get(node.nodeId)].reverse();
@@ -86,7 +106,19 @@ export function formatAriaTree(nodes, { interactive = false } = {}) {
       if (byId.has(id)) pending.push([byId.get(id), depth + (!interactive && emit ? 1 : 0)]);
     }
   }
-  return { text: lines.join('\n'), lines, refs };
+  const truncated = lines.length < totalNodes;
+  if (truncated) {
+    for (;;) {
+      const marker = '... (truncated: ' + (totalNodes - lines.length) + ' more nodes)';
+      if (!lines.length || chars + 1 + marker.length <= maxChars) {
+        lines.push(marker.length <= maxChars ? marker : '…');
+        break;
+      }
+      chars -= lines.pop().length + (lines.length ? 1 : 0);
+      refs.delete(lineRefs.pop());
+    }
+  }
+  return { text: lines.join('\n'), lines, refs, truncated, totalNodes };
 }
 
 function normalizeText(text) {

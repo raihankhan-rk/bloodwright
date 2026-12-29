@@ -59,7 +59,7 @@ test('negotiates MCP, lists tools, and handles notifications and JSON-RPC errors
     'browser_open', 'browser_snapshot', 'browser_click', 'browser_fill', 'browser_type', 'browser_press',
     'browser_hover', 'browser_select', 'browser_text', 'browser_eval', 'browser_screenshot', 'browser_tabs',
     'browser_new_tab', 'browser_switch_tab', 'browser_close_tab', 'browser_back', 'browser_forward',
-    'browser_reload', 'browser_wait', 'browser_close',
+    'browser_reload', 'browser_wait', 'browser_close', 'browser_batch',
   ]);
   assert.deepEqual(result.tools[0].inputSchema.required, ['url']);
   assert.deepEqual(result.tools[0].inputSchema.properties.engine.enum, ['auto', 'blood', 'chromium']);
@@ -146,6 +146,41 @@ async function rejectsTool(rpc, name, args, message) {
   assert.equal(result.isError, true);
   assert.match(result.content[0].text, message);
 }
+
+test('validates snapshot options and nested batch steps before dispatch', { timeout: 5_000 }, async (t) => {
+  const calls = [];
+  const { rpc } = mockServer(t, {
+    open(options) { calls.push(options); },
+    click(options) { calls.push(options); },
+    snapshot(options) { calls.push(options); return { text: 'scoped' }; },
+    batch(session, options) { calls.push({ session, ...options }); return { stepsCompleted: options.steps.length, results: [] }; },
+  });
+  for (const [tool, args, error] of [
+    ['snapshot', { maxNodes: 0 }, /maxNodes/],
+    ['snapshot', { maxChars: 1.5 }, /maxChars/],
+    ['snapshot', { viewportOnly: 'true' }, /viewportOnly/],
+    ['click', { target: 'button', snapshot: 'partial' }, /snapshot/],
+    ['open', { url: 'about:blank', blockMedia: 1 }, /blockMedia/],
+    ['batch', { steps: Array.from({ length: 33 }, () => ({ action: 'wait', target: 0 })) }, /steps/],
+    ['batch', { steps: [{ action: 'eval', expression: '1' }] }, /steps/],
+    ['batch', { steps: [{ action: 'open', url: 'about:blank', session: 'other' }] }, /steps/],
+    ['batch', { steps: [{ action: 'click' }] }, /steps/],
+    ['batch', { steps: [{ action: 'open', url: 'file:///not-allowed' }] }, /URL scheme not allowed/],
+  ]) await rejectsTool(rpc, tool, args, error);
+  assert.deepEqual(calls, []);
+
+  await rpc.call('browser_open', { url: 'about:blank', blockMedia: true, maxTabs: 2 });
+  await rpc.call('browser_click', { target: 'button', snapshot: 'diff', interactive: true });
+  const snapshot = await rpc.call('browser_snapshot', { selector: 'main', viewportOnly: true, maxNodes: 2, maxChars: 50 });
+  assert.equal(snapshot.content[0].text, 'scoped');
+  const batch = await rpc.call('browser_batch', { session: 'fixture', steps: [], snapshot: 'full', stopOnError: false });
+  assert.deepEqual(JSON.parse(batch.content[0].text), { stepsCompleted: 0, results: [] });
+  assert.equal(calls[0].blockMedia, true);
+  assert.equal(calls[0].maxTabs, 2);
+  assert.equal(calls[1].snapshot, 'diff');
+  assert.equal(calls[2].selector, 'main');
+  assert.deepEqual(calls[3], { session: 'fixture', timeout: undefined, steps: [], snapshot: 'full', stopOnError: false });
+});
 
 test('validates all MCP URLs and string lengths before dispatch', { timeout: 5_000 }, async (t) => {
   const calls = [];
@@ -349,6 +384,10 @@ test('runs real Chrome MCP tools over CLI stdio and exits cleanly', {
     assert.match(diff.content[0].text, /\+ .*Updated/);
     assert.match(diff.content[0].text, /\+ .*value="Jo"/);
     assert.equal((await rpc.call('browser_snapshot', { diff: true })).content[0].text, '(no changes)');
+    const fused = await rpc.call('browser_batch', {
+      steps: [{ action: 'fill', target: 'input', value: 'Batch' }], snapshot: 'diff',
+    });
+    assert.match(JSON.parse(fused.content[0].text).snapshot.text, /\+ .*value="Batch"/);
 
     const screenshot = await rpc.call('browser_screenshot');
     assert.equal(screenshot.content[0].type, 'image');

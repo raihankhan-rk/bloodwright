@@ -1,9 +1,147 @@
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { test } from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
 import { SessionManager } from 'bloodwright-core/session';
 
 const executablePath = process.env.BLOODWRIGHT_TEST_CHROME;
+const live = { skip: !executablePath && 'Set BLOODWRIGHT_TEST_CHROME for live Chrome tests', timeout: 30_000 };
+
+async function serve(t, handler) {
+  const server = createServer(handler);
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => server.close());
+  return 'http://127.0.0.1:' + server.address().port;
+}
+
+test('fuses post-action snapshots, scopes by CSS and viewport, and invalidates mismatched baselines', live, async (t) => {
+  const url = await serve(t, (request, response) => response.writeHead(200, { 'Content-Type': 'text/html' })
+    .end(request.url === '/next' ? '<h1>Next page</h1>' : `<!doctype html><h1>Outside</h1><main id="scope">
+      <button onclick="requestAnimationFrame(() => { document.querySelector('output').textContent = 'Changed'; })">Go</button>
+      <output>Waiting</output><select aria-label="Choice"><option>A</option><option>B</option></select>
+      <button style="position:absolute;top:4000px">Far away</button>
+    </main>`));
+  const manager = new SessionManager();
+  t.after(() => manager.closeAll());
+  const scope = { selector: '#scope', viewportOnly: true };
+  const { snapshot: opened } = await manager.open({ url, engine: 'chromium', executablePath, snapshot: 'diff', ...scope });
+  assert.equal(opened.isDiff, false);
+  assert.match(opened.text, /Waiting/);
+  assert.doesNotMatch(opened.text, /Outside|Far away/);
+  assert.match((await manager.snapshot({ selector: '#scope' })).text, /Far away/);
+  await assert.rejects(manager.snapshot({ selector: '#missing' }), /did not match/);
+  assert.equal((await manager.snapshot({ ...scope, diff: true })).isDiff, false);
+  const { snapshot: clicked } = await manager.click({ target: 'button:first-of-type', snapshot: 'diff', ...scope });
+  assert.equal(clicked.isDiff, true);
+  assert.match(clicked.text, /\+ .*Changed/);
+  assert.match(clicked.text, /- .*Waiting/);
+  assert.equal((await manager.snapshot({ ...scope, diff: true })).text, '(no changes)');
+  const { snapshot: selected, values } = await manager.select({ target: 'select', value: 'B', snapshot: 'full' });
+  assert.deepEqual(values, ['B']);
+  assert.match(selected.text, /option "B" \[ref=e\d+\] \[selected\]/);
+  const { snapshot: navigated } = await manager.open({ url: url + '/next', snapshot: 'diff' });
+  assert.equal(navigated.isDiff, true);
+  assert.match(navigated.text, /\+ .*Next page/);
+  const budget = await manager.snapshot({ maxChars: 8 });
+  assert.equal(budget.truncated, true);
+  assert.ok(budget.text.length <= 8);
+  assert.equal(budget.refsCount, 0);
+  await assert.rejects(manager.click({ target: '@e1' }), /Unknown ref/);
+  await assert.rejects(manager.reload({ snapshot: 'other' }), /Invalid snapshot mode/);
+});
+
+test('batches work atomically, with ordered results and explicit failure policy', live, async (t) => {
+  const manager = new SessionManager();
+  t.after(() => manager.closeAll());
+  const url = 'data:text/html,<label>Input <input></label>';
+  assert.deepEqual(await manager.batch(undefined, { steps: [] }), { stepsCompleted: 0, results: [] });
+  await assert.rejects(manager.batch(undefined, { steps: 'invalid' }), /must be an array/);
+  const { snapshot } = await manager.open({ url, engine: 'chromium', executablePath, snapshot: 'full' });
+  const [, input] = snapshot.text.match(/textbox "Input" \[ref=(e\d+)\]/);
+  const work = manager.batch('default', { steps: [
+    { action: 'fill', target: '@' + input, value: 'one' },
+    { action: 'wait', target: 30 },
+    { action: 'type', target: 'input', text: 'two' },
+  ], snapshot: 'diff' });
+  const queued = manager.fill({ target: 'input', value: 'later' });
+  const result = await work;
+  assert.equal(result.stepsCompleted, 3, JSON.stringify(result));
+  assert.deepEqual(result.results, [null, null, null]);
+  assert.equal(result.snapshot.isDiff, true);
+  assert.match(result.snapshot.text, /\+ .*value="onetwo"/);
+  await queued;
+
+  const steps = [{ action: 'click', target: '@e99' }, { action: 'fill', target: 'input', value: 'continued' }];
+  const failed = await manager.batch('default', { steps, snapshot: 'full' });
+  assert.deepEqual(failed, {
+    stepsCompleted: 0, results: [], stepIndex: 0, action: 'click', error: 'Unknown ref: e99; take a snapshot first',
+  });
+  assert.equal((await manager.eval({ expression: 'document.querySelector("input").value' })).value, 'later');
+  const continued = await manager.batch('default', { steps, stopOnError: false, snapshot: 'full' });
+  assert.equal(continued.stepsCompleted, 1);
+  assert.equal(continued.results[0].stepIndex, 0);
+  assert.equal(continued.results[1], null);
+  assert.match(continued.snapshot.text, /value="continued"/);
+  const rejected = await manager.batch('default', { steps: [{ action: 'eval' }] });
+  assert.match(rejected.error, /Unknown batch action/);
+});
+
+test('blocks media before navigation without blocking scripts, and allows opt-out', live, async (t) => {
+  const requested = [];
+  const url = await serve(t, (request, response) => {
+    requested.push(request.url);
+    if (request.url === '/app.js') {
+      response.writeHead(200, { 'Content-Type': 'text/javascript' }).end('document.title = "JS loaded";');
+    } else if (request.url.startsWith('/photo.svg')) {
+      response.writeHead(200, { 'Content-Type': 'image/svg+xml' })
+        .end('<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"/>');
+    } else {
+      response.writeHead(200, { 'Content-Type': 'text/html' })
+        .end('<img src="/photo.svg?cache=1"><script src="/app.js"></script>');
+    }
+  });
+  const manager = new SessionManager();
+  t.after(() => manager.closeAll());
+  assert.equal((await manager.open({ url, engine: 'chromium', executablePath, blockMedia: true, capture: true })).title, 'JS loaded');
+  assert.equal((await manager.newTab({ url })).title, 'JS loaded');
+  assert.equal(requested.includes('/photo.svg?cache=1'), false);
+  await manager.open({ url, blockMedia: false });
+  assert.equal(requested.includes('/photo.svg?cache=1'), true);
+});
+
+test('limits tabs by activation recency and supports a single active tab', live, async (t) => {
+  const manager = new SessionManager({ maxTabs: 1 });
+  t.after(() => manager.closeAll());
+  const url = title => 'data:text/html,<title>' + title + '</title>';
+  await assert.rejects(manager.open({ url: url('A'), maxTabs: 0 }), /maxTabs/);
+  await manager.open({ url: url('A'), engine: 'chromium', executablePath, maxTabs: 3 });
+  await manager.newTab({ url: url('B') });
+  await manager.newTab({ url: url('C') });
+  await manager.switchTab({ index: 0 });
+  await manager.newTab({ url: url('D') });
+  assert.deepEqual((await manager.tabs()).tabs.map(tab => [tab.title, tab.active]), [['A', false], ['C', false], ['D', true]]);
+  await manager.open({ url: url('E'), maxTabs: 1 });
+  assert.equal((await manager.tabs()).tabs.length, 1);
+  await manager.newTab({ url: url('F') });
+  assert.deepEqual((await manager.tabs()).tabs.map(tab => [tab.title, tab.active]), [['F', true]]);
+});
+
+test('retires only idle sessions, never sessions with queued or active work', live, async (t) => {
+  const manager = new SessionManager({ idleTimeoutMs: 250 });
+  t.after(() => manager.closeAll());
+  const url = 'about:blank';
+  await manager.open({ url, session: 'idle', engine: 'chromium', executablePath });
+  await manager.open({ url, session: 'active', engine: 'chromium', executablePath });
+  const waiting = manager.wait({ session: 'active', target: 500 });
+  const queued = manager.status({ session: 'active' });
+  await waiting;
+  assert.equal((await queued).open, true);
+  assert.deepEqual(manager.listSessions(), ['active']);
+  const deadline = Date.now() + 5_000;
+  while (manager.listSessions().length && Date.now() < deadline) await delay(25);
+  assert.equal((await manager.status({ session: 'active' })).open, false);
+  assert.throws(() => new SessionManager({ idleTimeoutMs: -1 }), /idleTimeoutMs/);
+});
 
 test('skips pre-aborted and queued session requests', async () => {
   const manager = new SessionManager();

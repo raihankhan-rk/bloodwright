@@ -370,6 +370,21 @@ test('keeps CLI sessions alive across subprocesses and stops the daemon', {
     assert.match(diff.text, /\+ .*value="Jo"/);
     assert.equal(await cli('text', 'output', '-s', 'fixture'), 'Updated');
     assert.equal(await cli('snapshot', '-i', '-d', '-s', 'fixture'), '(no changes)');
+    const fused = JSON.parse(await cli('fill', input, 'Jules', '--snap-diff', '-i', '-s', 'fixture', '--json'));
+    assert.equal(fused.snapshot.isDiff, true);
+    assert.match(fused.snapshot.text, /\+ .*value="Jules"/);
+    const scoped = await cli('click', 'button', '--snap', '--selector', 'label', '--viewport-only', '-s', 'fixture');
+    assert.match(scoped, /textbox "Name"/);
+    assert.doesNotMatch(scoped, /Update/);
+    const batched = JSON.parse(await cli('batch', JSON.stringify([
+      { action: 'fill', target: 'input', value: 'Batch' }, { action: 'wait', target: 1 },
+    ]), '--snap', '--max-nodes', '1', '--max-chars', '100', '-s', 'fixture', '--json'));
+    assert.equal(batched.stepsCompleted, 2);
+    assert.equal(batched.snapshot.truncated, true);
+    assert.match(batched.snapshot.text, /truncated/);
+    await assert.rejects(cli('batch', '[{"action":"click","target":"@e999"}]', '-s', 'fixture', '--json'),
+      error => error.code === 1 && JSON.parse(error.stdout).stepIndex === 0);
+    await assert.rejects(cli('click', 'button', '--snap', '--snap-diff', '-s', 'fixture'), /not both/);
     await cli('tab', 'new', url, '-s', 'fixture');
     await assert.rejects(cli('wait', '.never-present', '--timeout', '150', '-s', 'fixture'), {
       code: 1, stderr: /locator\.waitFor: Timeout 150ms exceeded/,

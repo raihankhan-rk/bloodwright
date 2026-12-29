@@ -237,8 +237,9 @@ function listen(server, options) {
   });
 }
 
-export async function startDaemonServer({ daemonDir, idleTimeoutMs = 900_000 } = {}) {
-  operationTimeout(idleTimeoutMs);
+export async function startDaemonServer({ daemonDir, idleTimeoutMs } = {}) {
+  const sessionIdleTimeoutMs = Number(process.env.BLOODWRIGHT_IDLE_TIMEOUT_MS ?? idleTimeoutMs ?? 900_000);
+  const shutdownTimeoutMs = operationTimeout(idleTimeoutMs ?? Math.max(900_000, sessionIdleTimeoutMs));
   const dir = directory(daemonDir);
   await mkdir(dir, { mode: 0o700, recursive: true });
   await checkDirectory(dir);
@@ -247,9 +248,9 @@ export async function startDaemonServer({ daemonDir, idleTimeoutMs = 900_000 } =
   const socketPath = join(dir, 'daemon.sock');
   const metadata = join(dir, 'daemon.json');
   const profileDir = join(dir, 'profiles');
+  const manager = new SessionManager({ profileDir, idleTimeoutMs: sessionIdleTimeoutMs });
   await claim(dir, pidFile);
 
-  const manager = new SessionManager({ profileDir });
   const token = windows ? randomUUID() : undefined;
   const sockets = new Set();
   let finished;
@@ -260,8 +261,8 @@ export async function startDaemonServer({ daemonDir, idleTimeoutMs = 900_000 } =
 
   function scheduleIdle() {
     clearTimeout(idle);
-    if (!shutdown && !active && idleTimeoutMs) {
-      idle = setTimeout(() => { stop().catch(() => {}); }, idleTimeoutMs);
+    if (!shutdown && !active && shutdownTimeoutMs) {
+      idle = setTimeout(() => { stop().catch(() => {}); }, shutdownTimeoutMs);
       idle.unref();
     }
   }
@@ -316,6 +317,9 @@ export async function startDaemonServer({ daemonDir, idleTimeoutMs = 900_000 } =
         stopRequested = true;
         await closeSessions();
         result = { running: false };
+      } else if (method === 'batch') {
+        const { session, ...options } = params;
+        result = await manager.batch(session, options, signal);
       } else if (sessionMethods.has(method)) {
         result = await manager[method]({ ...params, signal });
       } else {

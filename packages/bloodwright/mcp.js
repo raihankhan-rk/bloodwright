@@ -14,6 +14,16 @@ const boolean = { type: 'boolean' };
 const index = { type: 'integer', minimum: 0, description: 'Zero-based tab index.' };
 const timeout = { type: 'integer', minimum: 0, maximum: 2_147_483_647, description: 'Milliseconds; 0 disables the timeout.' };
 const selector = { ...string, maxLength: 8_192, description: 'A snapshot ref such as @e1, or a Playwright selector.' };
+const positiveInteger = { type: 'integer', minimum: 1 };
+const snapshotOptions = {
+  interactive: { ...boolean, description: 'Show only interactive elements.' },
+  maxNodes: { ...positiveInteger, description: 'Maximum snapshot nodes to display.' },
+  maxChars: { ...positiveInteger, description: 'Maximum snapshot text length.' },
+  selector: { ...string, maxLength: 8_192, description: 'Scope the snapshot to the first matching CSS element.' },
+  viewportOnly: { ...boolean, description: 'Show only nodes that intersect the viewport.' },
+};
+const fusedOptions = { ...snapshotOptions, snapshot: { type: 'string', enum: ['full', 'diff'] } };
+const actions = ['open', 'click', 'fill', 'type', 'press', 'hover', 'select', 'back', 'forward', 'reload'];
 
 function tool(name, method, description, properties = {}, required = []) {
   return {
@@ -23,7 +33,10 @@ function tool(name, method, description, properties = {}, required = []) {
       description,
       inputSchema: {
         type: 'object',
-        properties: { ...properties, session: { ...string, maxLength: 256, description: 'Named browser session.' } },
+        properties: {
+          ...properties, ...(actions.includes(method) && fusedOptions),
+          session: { ...string, maxLength: 256, description: 'Named browser session.' },
+        },
         ...(required.length ? { required } : {}),
         additionalProperties: false,
       },
@@ -35,11 +48,12 @@ const tools = [
   tool('open', 'open', 'Open a URL in a new or existing browser session.', {
     url,
     engine: { ...string, enum: ['auto', 'blood', 'chromium'] },
-    executablePath: path, cdpUrl: url, headless: boolean, lowMemory: boolean, timeout,
+    executablePath: path, cdpUrl: url, headless: boolean, lowMemory: boolean, timeout, blockMedia: boolean,
+    maxTabs: positiveInteger,
   }, ['url']),
   tool('snapshot', 'snapshot', 'Read an ARIA snapshot. Use refs such as @e1 in later actions.', {
     diff: { ...boolean, description: 'Return only changes since the last snapshot of this tab.' },
-    interactive: { ...boolean, description: 'Show only interactive elements.' },
+    ...snapshotOptions,
   }),
   tool('click', 'click', 'Click an element.', { target: selector }, ['target']),
   tool('fill', 'fill', 'Replace the value of an input.', { target: selector, value: string }, ['target', 'value']),
@@ -62,6 +76,19 @@ const tools = [
   }, ['target']),
   tool('close', 'close', 'Close a browser session and all of its tabs.'),
 ];
+const stepSchemas = tools.filter(({ method }) => actions.includes(method) || method === 'wait')
+  .map(({ method, definition: { inputSchema } }) => {
+    const { session, ...properties } = inputSchema.properties;
+    return {
+      ...inputSchema, required: ['action', ...inputSchema.required ?? []],
+      properties: { ...properties, timeout, action: { type: 'string', enum: [method] } },
+    };
+  });
+tools.push(tool('batch', 'batch', 'Run ordered actions in one browser session and optionally return a final snapshot.', {
+  steps: { type: 'array', maxItems: maxBatchSize, items: { anyOf: stepSchemas } },
+  stopOnError: { ...boolean, description: 'Stop at the first failed action (default: true).' },
+  ...fusedOptions,
+}, ['steps']));
 const toolsByName = new Map(tools.map(entry => [entry.definition.name, entry]));
 
 function isRecord(value) {
@@ -70,6 +97,14 @@ function isRecord(value) {
 
 function matches(value, schema) {
   if (schema.anyOf) return schema.anyOf.some(option => matches(value, option));
+  if (schema.type === 'array') {
+    return Array.isArray(value) && value.length <= schema.maxItems && value.every(item => matches(item, schema.items));
+  }
+  if (schema.type === 'object') {
+    return isRecord(value) && (schema.required ?? []).every(key => Object.hasOwn(value, key))
+      && Object.entries(value).every(([key, item]) =>
+        Object.hasOwn(schema.properties, key) && matches(item, schema.properties[key]));
+  }
   if (schema.type === 'integer') {
     return Number.isSafeInteger(value) && value >= schema.minimum && value <= (schema.maximum ?? Infinity);
   }
@@ -147,6 +182,20 @@ function textResult(text) {
   return { content: [{ type: 'text', text }] };
 }
 
+function openDefaults(args, defaults) {
+  return {
+    ...args,
+    engine: args.engine ?? defaults.defaultEngine,
+    headless: args.headless ?? defaults.defaultHeadless,
+    cdpUrl: args.cdpUrl ?? defaults.defaultCdpUrl,
+  };
+}
+
+function validateUrls(args, policy) {
+  if (args.url !== undefined) validateUrl(args.url, 'url', policy.allowUnsafeUrls);
+  if (args.cdpUrl !== undefined) validateUrl(args.cdpUrl, 'cdpUrl', policy.allowUnsafeUrls);
+}
+
 async function callTool(manager, defaults, policy, params) {
   try {
     const entry = toolsByName.get(params?.name);
@@ -154,16 +203,19 @@ async function callTool(manager, defaults, policy, params) {
     const { method, definition } = entry;
     const args = params.arguments === undefined ? {} : params.arguments;
     validateArguments(args, definition.inputSchema);
-    if (args.url !== undefined) validateUrl(args.url, 'url', policy.allowUnsafeUrls);
-    if (args.cdpUrl !== undefined) validateUrl(args.cdpUrl, 'cdpUrl', policy.allowUnsafeUrls);
+    validateUrls(args, policy);
     const options = { session: defaults.defaultSession, timeout: defaults.defaultTimeout, ...args };
     if (args.path !== undefined) options.path = screenshotPath(args.path, policy.outputDir);
-    if (method === 'open') {
-      options.engine ??= defaults.defaultEngine;
-      options.headless ??= defaults.defaultHeadless;
-      options.cdpUrl ??= defaults.defaultCdpUrl;
+    if (method === 'batch') {
+      const { session, ...batch } = options;
+      batch.steps = args.steps.map(step => {
+        validateUrls(step, policy);
+        return step.action === 'open' ? openDefaults(step, defaults) : step;
+      });
+      const result = await manager.batch(session, batch);
+      return { ...textResult(serialize(result)), ...(result.error && { isError: true }) };
     }
-    const result = await manager[method](options);
+    const result = await manager[method](method === 'open' ? openDefaults(options, defaults) : options);
     if (method === 'snapshot' || method === 'text') return textResult(result.text);
     if (method === 'screenshot') {
       if (result.base64 !== undefined) {

@@ -26,12 +26,19 @@ export async function check(endpoint: string): Promise<Browser> {
 export const checkDirectAlias: typeof import('bloodwright-core') = directAlias;
 
 export async function checkSession(daemonDir: string, url: string): Promise<SessionSnapshot> {
-  const manager = new SessionManager();
-  await manager.open({ url, engine: 'chromium' });
-  const snapshot = await manager.snapshot({ diff: true });
+  const manager = new SessionManager({ idleTimeoutMs: 5_000 });
+  const { snapshot: opened } = await manager.open({
+    url, engine: 'chromium', snapshot: 'full', maxNodes: 20, blockMedia: true, maxTabs: 2,
+  });
+  const snapshot = await manager.snapshot({ diff: true, selector: 'main', viewportOnly: true, maxChars: 256 });
+  await manager.click({ target: 'button', snapshot: 'diff', interactive: true });
+  const batch = await manager.batch('default', {
+    steps: [{ action: 'wait', target: 10 }, { action: 'reload' }], snapshot: 'diff',
+  });
   await manager.closeAll();
-  const initial = formatAriaTree([]).lines;
+  const initial = formatAriaTree([], { maxNodes: 20 }).lines;
   diffSnapshots(initial, snapshot.text.split('\n'));
+  diffSnapshots(opened.text.split('\n'), batch.snapshot?.text.split('\n') ?? []);
   const ref: string | null = parseRef('@e1');
   const server = await startDaemonServer({ daemonDir, idleTimeoutMs: 0 });
   await getDaemonStatus({ daemonDir });

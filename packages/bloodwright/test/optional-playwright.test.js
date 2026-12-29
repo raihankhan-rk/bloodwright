@@ -156,6 +156,16 @@ test('packed CLI opens, acts on refs and CSS, navigates, and closes without Play
   await run('type', 'input', '!');
   await run('press', 'input', 'Backspace');
   assert.match(await run('snapshot', '--diff'), /\+ .*value="Ada"/);
+  const fused = JSON.parse(await run('batch', JSON.stringify([
+    { action: 'fill', target: 'input', value: 'direct' },
+    { action: 'press', target: 'input', key: 'End' },
+  ]), '--snap-diff', '--json'));
+  assert.equal(fused.stepsCompleted, 2);
+  assert.equal(fused.snapshot.isDiff, true);
+  assert.match(fused.snapshot.text, /\+ .*value="direct"/);
+  const scoped = await run('snapshot', '--selector', 'label', '--viewport-only');
+  assert.match(scoped, /textbox/);
+  assert.doesNotMatch(scoped, /Update/);
   assert.equal(await run('text', 'output'), 'Updated');
   assert.equal(await run('eval', 'confirm("Continue?")', '--timeout', '2000'), 'false');
   const complex = `(${() => {

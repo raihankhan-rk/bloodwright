@@ -1,15 +1,15 @@
 import assert from 'node:assert/strict';
 import { execFile, fork } from 'node:child_process';
 import { once } from 'node:events';
-import { copyFile, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { constants } from 'node:fs';
+import { access, copyFile, mkdtemp, rm, stat, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { createRequire } from 'node:module';
 import { availableParallelism, release, tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { delimiter, join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs, promisify } from 'node:util';
-import { discoverBrowser } from '../packages/bloodwright/launcher.js';
 import manifest from '../packages/bloodwright/package.json' with { type: 'json' };
 import { sampleMemory } from './memory.mjs';
 
@@ -24,6 +24,28 @@ const quadrants = [
   { task: 'Long', steps: 20, page: 'Heavy', cards: 750 },
 ];
 
+/** @typedef {(typeof quadrants)[number]} Quadrant */
+/** @typedef {{ arm: string, quadrant: Quadrant, url: string, executablePath: string, directEntry: string }} Request */
+/** @typedef {Awaited<ReturnType<typeof measure>>} Measurement */
+/** @typedef {{ measurement?: Measurement, error?: string }} Response */
+
+/** @param {string} name */
+async function findChrome(name) {
+  const candidates = name.includes('/') ? [resolve(name)]
+    : (process.env.PATH ?? '').split(delimiter).filter(Boolean).map(dir => resolve(dir, name));
+  for (const candidate of candidates) {
+    try {
+      await access(candidate, constants.X_OK);
+      if ((await stat(candidate)).isFile()) return candidate;
+    } catch (error) {
+      if (!(error instanceof Error && 'code' in error
+        && ['ENOENT', 'ENOTDIR', 'EACCES'].includes(String(error.code)))) throw error;
+    }
+  }
+  throw new Error('Chrome executable not found; set BLOODWRIGHT_BENCH_CHROME');
+}
+
+/** @param {number} cards */
 function fixturePage(cards) {
   const catalog = Array.from({ length: cards }, (_, index) => {
     const item = index + 1;
@@ -50,9 +72,10 @@ function fixturePage(cards) {
 async function startFixture() {
   const pages = new Map(quadrants.map(({ page, cards }) => ['/' + page.toLowerCase(), fixturePage(cards)]));
   const server = createServer((request, response) => {
-    const html = pages.get(request.url);
+    const path = request.url ?? '';
+    const html = pages.get(path);
     if (html) return response.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }).end(html);
-    if (/^\/media\/\d+\.svg$/.test(request.url)) {
+    if (/^\/media\/\d+\.svg$/.test(path)) {
       return response.writeHead(200, { 'Content-Type': 'image/svg+xml' }).end(
         '<svg xmlns="http://www.w3.org/2000/svg" width="32" height="24"><rect width="32" height="24" fill="teal"/></svg>',
       );
@@ -61,23 +84,32 @@ async function startFixture() {
   });
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
+  const address = server.address();
+  assert(address && typeof address !== 'string', 'Expected a TCP fixture address');
   return {
-    origin: 'http://127.0.0.1:' + server.address().port,
-    close: () => new Promise((done, reject) => server.close(error => error ? reject(error) : done())),
+    origin: 'http://127.0.0.1:' + address.port,
+    close: () => new Promise((done, reject) => server.close(error => error ? reject(error) : done(undefined))),
   };
 }
 
+/** @param {number} steps */
 function task(steps) {
   const items = Array.from({ length: steps / 2 }, (_, index) => 'item-' + (index + 1));
+  /** @type {({ action: 'fill', target: string, value: string } | { action: 'click', target: string })[]} */
   const actions = items.flatMap(value => [{ action: 'fill', target: '#item', value }, { action: 'click', target: '#commit' }]);
   return { items, actions };
 }
 
+/** @param {Request} request */
 async function measure({ arm, quadrant, url, executablePath, directEntry }) {
   const { items, actions } = task(quadrant.steps);
   const heavy = quadrant.page === 'Heavy';
   const direct = arm === arms[0];
-  const implementation = direct ? await import(pathToFileURL(directEntry)) : requireFromSdk('playwright');
+  const bloodwright = direct
+    ? /** @type {typeof import('../packages/bloodwright/session.js')} */ (await import(pathToFileURL(directEntry).href))
+    : undefined;
+  const playwright = direct
+    ? undefined : /** @type {typeof import('../packages/bloodwright/compat.js')} */ (requireFromSdk('playwright'));
   const controller = new AbortController();
   let peakPssMiB = 0;
   async function sample() {
@@ -97,17 +129,18 @@ async function measure({ arm, quadrant, url, executablePath, directEntry }) {
 
   let close;
   let verify;
-  let lastSnapshot;
+  let lastSnapshot = '';
   let payloadBytes = 0;
   let roundTrips = 0;
+  /** @param {string} text */
   function snapshot(text) {
     lastSnapshot = text;
     payloadBytes += Buffer.byteLength(text, 'utf8');
   }
   const started = performance.now();
   try {
-    if (direct) {
-      const manager = new implementation.SessionManager({ idleTimeoutMs: 0 });
+    if (bloodwright) {
+      const manager = new bloodwright.SessionManager({ idleTimeoutMs: 0 });
       close = () => manager.closeAll();
       verify = async () => (await manager.eval({ expression: 'window.commits' })).value;
       const budget = heavy ? { maxNodes: 80 } : {};
@@ -115,13 +148,17 @@ async function measure({ arm, quadrant, url, executablePath, directEntry }) {
         url, executablePath, engine: 'chromium', timeout, blockMedia: heavy, snapshot: 'full', ...budget,
       });
       ++roundTrips;
+      assert(opened.snapshot, opened.snapshotError);
       if (heavy) assert.equal(opened.snapshot.truncated, true);
       snapshot(opened.snapshot.text);
-      const observation = { snapshot: 'diff', ...budget };
+      const observation = /** @type {const} */ ({ snapshot: 'diff', ...budget });
       if (quadrant.task === 'Small') {
-        for (const { action, ...params } of actions) {
-          const result = await manager[action]({ ...params, ...observation, timeout });
+        for (const step of actions) {
+          const result = step.action === 'fill'
+            ? await manager.fill({ target: step.target, value: step.value, ...observation, timeout })
+            : await manager.click({ target: step.target, ...observation, timeout });
           ++roundTrips;
+          assert(result.snapshot, result.snapshotError);
           assert.equal(result.snapshot.isDiff, true);
           snapshot(result.snapshot.text);
         }
@@ -131,6 +168,7 @@ async function measure({ arm, quadrant, url, executablePath, directEntry }) {
           const result = await manager.batch('default', { steps, ...observation, timeout });
           ++roundTrips;
           assert.equal(result.stepsCompleted, steps.length, result.error);
+          assert(result.snapshot, result.snapshotError);
           assert.equal(result.snapshot.isDiff, true);
           snapshot(result.snapshot.text);
           const completed = (index + steps.length) / 2;
@@ -138,7 +176,8 @@ async function measure({ arm, quadrant, url, executablePath, directEntry }) {
         }
       }
     } else {
-      const browser = await implementation.chromium.launch({ executablePath, headless: true, timeout });
+      assert(playwright);
+      const browser = await playwright.chromium.launch({ executablePath, headless: true, timeout });
       close = () => browser.close();
       const page = await browser.newPage({ viewport: null });
       verify = () => page.evaluate('window.commits');
@@ -146,9 +185,9 @@ async function measure({ arm, quadrant, url, executablePath, directEntry }) {
       const body = page.locator('body');
       snapshot(await body.ariaSnapshot({ timeout }));
       roundTrips += 2;
-      for (const { action, target, value } of actions) {
-        const locator = page.locator(target);
-        if (action === 'fill') await locator.fill(value, { timeout });
+      for (const step of actions) {
+        const locator = page.locator(step.target);
+        if (step.action === 'fill') await locator.fill(step.value, { timeout });
         else await locator.click({ timeout });
         snapshot(await body.ariaSnapshot({ timeout }));
         roundTrips += 2;
@@ -171,11 +210,13 @@ async function measure({ arm, quadrant, url, executablePath, directEntry }) {
   }
 }
 
+/** @param {Request} request @returns {Promise<Measurement>} */
 function runTrial(request) {
   return new Promise((resolve, reject) => {
     const worker = fork(new URL(import.meta.url), { execArgv: [] });
+    /** @type {Response | undefined} */
     let response;
-    worker.once('message', message => { response = message; });
+    worker.once('message', message => { response = /** @type {Response} */ (message); });
     worker.once('error', reject);
     worker.once('close', (code, signal) => {
       if (code === 0 && response?.measurement) resolve(response.measurement);
@@ -185,6 +226,7 @@ function runTrial(request) {
   });
 }
 
+/** @param {number[]} values */
 function median(values) {
   values.sort((a, b) => a - b);
   return (values[Math.floor(values.length / 2)] + values[Math.floor((values.length - 1) / 2)]) / 2;
@@ -195,9 +237,7 @@ async function main() {
   const runs = Number(values.runs);
   if (!/^\d+$/.test(values.runs) || !Number.isSafeInteger(runs) || runs < 1) throw new Error('--runs must be a positive integer');
   if (process.platform !== 'linux') throw new Error('This benchmark requires Linux /proc');
-  const { executablePath } = await discoverBrowser({
-    engine: 'chromium', executablePath: process.env.BLOODWRIGHT_BENCH_CHROME ?? 'google-chrome',
-  });
+  const executablePath = await findChrome(process.env.BLOODWRIGHT_BENCH_CHROME ?? 'google-chrome');
   const { stdout } = await promisify(execFile)(executablePath, ['--version']);
   const versions = {
     chrome: stdout.trim(), executablePath, playwright: requireFromSdk('playwright/package.json').version,
@@ -235,7 +275,7 @@ async function main() {
   for (const { task, page } of quadrants) {
     for (const arm of arms) {
       const group = trials.filter(row => row.task === task && row.page === page && row.arm === arm);
-      const metrics = ['wallMs', 'peakPssMiB', 'roundTrips', 'payloadKiB']
+      const metrics = (/** @type {const} */ (['wallMs', 'peakPssMiB', 'roundTrips', 'payloadKiB']))
         .map(key => median(group.map(row => row[key])).toFixed(key === 'roundTrips' ? 0 : 2));
       console.log(`| ${task} × ${page} | ${arm} | ${metrics.join(' | ')} |`);
     }
@@ -244,14 +284,14 @@ async function main() {
 }
 
 if (process.send) {
-  process.once('message', async request => {
+  process.once('message', async (/** @type {Request} */ request) => {
     let response;
     try {
       response = { measurement: await measure(request) };
     } catch (error) {
       response = { error: error instanceof Error ? error.stack : String(error) };
     }
-    process.send(response, () => process.disconnect());
+    process.send?.(response, () => process.disconnect?.());
   });
 } else {
   await main();

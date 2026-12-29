@@ -72,7 +72,7 @@ If you only need raw CDP, use `pip install bloodwright` or `uv add bloodwright` 
 
 ## What's new in `0.2.0`
 
-- **Lightweight test runner:** `bloodwright test ./tests --workers 2` runs a subset of Playwright specs over direct CDP without loading Playwright. It supports the `page` fixture, CSS and basic role/text locators, hooks, and `test.use({ viewport, baseURL })`; use `playwright test` with the adapter for configs, projects, custom fixtures, and the full API. See the [lightweight runner](packages/bloodwright/README.md#lightweight-runner).
+- **Lightweight test runner:** `bloodwright test ./tests --workers 2` runs a subset of Playwright specs over direct CDP without loading Playwright. It supports the `page` fixture, CSS and basic role/text locators, hooks, `test.extend` fixtures, and `test.use({ viewport, baseURL, colorScheme, reducedMotion })`; use `playwright test` with the adapter for configs, projects, and the full API. See the [lightweight runner](packages/bloodwright/README.md#lightweight-runner).
 - **CDP pipe for direct launches:** On Linux and macOS, `launchDirect()` talks to a local browser over a private CDP pipe (fd 3/4) instead of a WebSocket. Pass `{ transport: 'websocket' }` to opt out; Windows, `cdpUrl`, and `connectDirect()` still use WebSocket.
 - **Key presses in direct CDP:** `DirectPage.press` sends correct virtual-key codes for punctuation and non-ASCII characters, and `pressSequentially` types tabs as `Tab`.
 - **Windows daemon:** Claiming and cleaning up the daemon directory retries on `EBUSY`.

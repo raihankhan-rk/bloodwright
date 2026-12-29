@@ -1,3 +1,4 @@
+import type { A11yReport, ConsoleReport, Cookie, LcpReport, MemoryReport, NetworkReport } from './devtools.js';
 import type { LaunchOptions } from './direct.js';
 
 export interface SessionOptions {
@@ -16,6 +17,8 @@ interface TargetOptions extends TimedOptions {
 export interface OpenOptions extends SessionOptions,
   Pick<LaunchOptions, 'engine' | 'executablePath' | 'cdpUrl' | 'headless' | 'lowMemory' | 'timeout'> {
   url: string;
+  /** Record console messages, issues, and network traffic from before the first navigation. */
+  capture?: boolean;
 }
 
 export interface PageInfo {
@@ -56,6 +59,15 @@ export class SessionManager {
   switchTab(options: SessionOptions & { index: number }): Promise<SessionPage>;
   closeTab(options?: SessionOptions & { index?: number }): Promise<{ session: string; tabIndex: number }>;
   wait(options: TimedOptions & { target: number | string }): Promise<void>;
+  console(options?: SessionOptions & { clear?: boolean }): Promise<ConsoleReport & { session: string }>;
+  network(options?: SessionOptions & { clear?: boolean }): Promise<NetworkReport & { session: string }>;
+  cookies(options?: SessionOptions & { all?: boolean; clear?: boolean }): Promise<{ session: string; cookies: Cookie[] }>;
+  perf(options?: SessionOptions): Promise<LcpReport & { session: string }>;
+  a11y(options?: SessionOptions): Promise<A11yReport & { session: string }>;
+  memory(options?: SessionOptions): Promise<MemoryReport & { session: string }>;
+  heapSnapshot(options: SessionOptions & { path: string }): Promise<{ path: string }>;
+  traceStart(options?: SessionOptions): Promise<void>;
+  traceStop(options: SessionOptions & { path: string }): Promise<{ path: string }>;
   listSessions(): string[];
   status(options?: SessionOptions): Promise<{
     session: string; open: boolean; tabs: number; url: string | null; title: string | null; tabIndex: number | null;

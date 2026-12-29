@@ -1,5 +1,6 @@
 import { chromium, devices, type Browser } from 'bloodwright-core';
 import { expect, test } from 'bloodwright-core/test';
+import { attachDevTools } from 'bloodwright-core/devtools';
 import { ensureDaemon, getDaemonStatus, sendDaemonRequest, startDaemonServer, stopDaemon } from 'bloodwright-core/daemon';
 import { connectDirect, launchDirect } from 'bloodwright-core/direct';
 import { createMcpServer, startMcpServer, type McpOptions } from 'bloodwright-core/mcp';
@@ -50,12 +51,25 @@ export async function checkLaunchOptions(): Promise<void> {
   await browser.close();
 }
 
+export async function checkDevTools(manager: SessionManager): Promise<number> {
+  const browser = await chromium.launch();
+  const tools = await attachDevTools(await browser.newPage());
+  await tools.capture();
+  const { requests } = await tools.network({ clear: true });
+  const { lcp } = await tools.lcp();
+  await manager.open({ url: 'about:blank', capture: true });
+  const { messages } = await manager.console({ clear: true });
+  await manager.traceStop({ path: 'trace.json' });
+  await browser.close();
+  return requests.length + messages.length + (lcp?.time ?? 0);
+}
+
 export async function checkRunner(paths: string[]): Promise<number> {
   return (await runTests(paths, { workers: 2, headless: true })).failed;
 }
 
 fastTest.describe('lightweight runner types', () => {
-  fastTest.use({ viewport: null });
+  fastTest.use({ viewport: null, colorScheme: 'dark', reducedMotion: 'reduce' });
   fastTest.beforeEach(async ({ page }: { page: Page }) => {
     await page.setContent('<button>Run</button>');
   });
@@ -66,6 +80,24 @@ fastTest.describe('lightweight runner types', () => {
     const { result } = await page.send<{ result: { value: string } }>('Runtime.evaluate', { expression: 'document.title' });
     fastExpect(result.value.trim()).toBe('');
     await page.reload({ timeout: 1_000 });
+    await page.emulateMedia({ colorScheme: 'dark', reducedMotion: null });
+    await page.setViewportSize({ width: 1, height: 1 });
+    await page.addInitScript((name: string) => name, 'x');
+    const ready: number = await page.waitForFunction((n: number) => n, 1, { timeout: 1 });
+    await page.mouse.click(1, 2, { button: 'right' });
+    await page.keyboard.type('a', { delay: 1 });
+    await page.keyboard.insertText('b');
+    const target = page.locator('input');
+    await target.hover();
+    await target.focus();
+    const width: number | undefined = (await target.boundingBox())?.width;
+    const id: string = await target.evaluate((element: { id: string }, suffix: string) => element.id + suffix, '!');
+    await fastExpect(target).toBeFocused();
+    await fastExpect(target).toHaveCSS('color', /rgb/);
+    await fastExpect.poll(() => ready, { timeout: 1 }).not.toBeNull();
+    fastExpect({ id, width }).toMatchObject({ id });
+    fastExpect(ready).toBeGreaterThan(0);
+    fastExpect(ready).toBeLessThan(2);
   });
 });
 

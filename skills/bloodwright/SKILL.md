@@ -47,6 +47,10 @@ Refs come from the latest snapshot and are cleared on navigation, so snapshot ag
 | `press [target] <key>`, `select <target> <value>` | Keys and dropdowns |
 | `text [target]`, `eval <expression>` | Read content or run JavaScript |
 | `screenshot [path] [--full-page]` | Capture the page |
+| `open <url> --capture`, `console [--clear]`, `network [--clear]` | Console errors, issues, and request/response headers |
+| `cookies [--all] [--clear]` | Inspect or clear cookies, including HttpOnly |
+| `perf`, `trace start`, `trace stop <path>` | LCP breakdown and performance traces |
+| `a11y`, `memory`, `heap-snapshot <path>` | Accessibility and memory checks |
 | `back`, `forward`, `reload`, `wait <ms-or-selector>` | Navigation and waiting |
 | `tabs`, `tab new [url]`, `tab switch <index>`, `tab close [index]` | Tabs (zero-based) |
 | `status`, `sessions`, `close` | Session management |

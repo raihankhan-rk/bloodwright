@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
+import { attachDevTools } from './devtools.js';
 import { launchDirectSession } from './direct-session.js';
 import { launchTrackedChromium, withBloodwright } from './launch.js';
 import { discoverBrowser, operationTimeout } from './launcher.js';
@@ -33,6 +34,7 @@ class BrowserSession {
   snapshots = new WeakMap();
   lifetime = new AbortController();
   activePage;
+  capturing = false;
 
   constructor(context, launchOptions, close) {
     this.context = context;
@@ -47,7 +49,7 @@ class BrowserSession {
 
   state(page) {
     if (!this.snapshots.has(page)) {
-      const state = { cdp: undefined, lastSnapshotLines: undefined, refs: new Map() };
+      const state = { cdp: undefined, devtools: undefined, lastSnapshotLines: undefined, refs: new Map() };
       this.snapshots.set(page, state);
       page.on('framenavigated', (frame) => {
         if (frame !== page.mainFrame()) return;
@@ -61,6 +63,13 @@ class BrowserSession {
   async cdp(page) {
     const state = this.state(page);
     return state.cdp ??= await this.context.newCDPSession(page);
+  }
+
+  async devtools(page) {
+    const state = this.state(page);
+    const tools = await (state.devtools ??= attachDevTools(page));
+    if (this.capturing) await tools.capture();
+    return tools;
   }
 
   async info(page) {
@@ -186,7 +195,7 @@ export class SessionManager {
     }
   }
 
-  open({ session = 'default', url, engine, executablePath, cdpUrl, headless, lowMemory, timeout, signal }) {
+  open({ session = 'default', url, engine, executablePath, cdpUrl, headless, lowMemory, capture, timeout, signal }) {
     const options = { engine, executablePath, cdpUrl, headless, lowMemory, timeout };
     return this.#run(session, async (queue) => {
       let current = this.#sessions.get(session);
@@ -203,6 +212,10 @@ export class SessionManager {
       const state = current.state(page);
       state.lastSnapshotLines = undefined;
       state.refs.clear();
+      if (capture) {
+        current.capturing = true;
+        await current.devtools(page);
+      }
       await page.goto(url, { timeout });
       return { session, ...await current.info(page) };
     }, signal);
@@ -336,6 +349,7 @@ export class SessionManager {
     return this.#run(session, async () => {
       const current = this.#get(session);
       const page = current.activePage = await current.context.newPage();
+      if (current.capturing) await current.devtools(page);
       if (url !== undefined) await page.goto(url, { timeout });
       return { session, ...await current.info(page) };
     }, signal);
@@ -376,6 +390,57 @@ export class SessionManager {
     }
     return this.#target(session, target, (element, isRef) => isRef
       ? element.waitForElementState('visible', { timeout }) : element.waitFor({ state: 'visible', timeout }), signal);
+  }
+
+  #devtools(name, operation, signal) {
+    return this.#withPage(name, async (current, page) => operation(await current.devtools(page), current, page), signal);
+  }
+
+  #captured(name, method, clear, signal) {
+    return this.#devtools(name, async (tools, current) => {
+      current.capturing = true;
+      return { session: name, ...await tools[method]({ clear }) };
+    }, signal);
+  }
+
+  console({ session = 'default', clear, signal } = {}) {
+    return this.#captured(session, 'console', clear, signal);
+  }
+
+  network({ session = 'default', clear, signal } = {}) {
+    return this.#captured(session, 'network', clear, signal);
+  }
+
+  cookies({ session = 'default', all, clear, signal } = {}) {
+    return this.#devtools(session, async (tools) => {
+      const cookies = await tools.cookies({ all });
+      if (clear) await tools.clearCookies();
+      return { session, cookies };
+    }, signal);
+  }
+
+  perf({ session = 'default', signal } = {}) {
+    return this.#devtools(session, async tools => ({ session, ...await tools.lcp() }), signal);
+  }
+
+  a11y({ session = 'default', signal } = {}) {
+    return this.#devtools(session, async tools => ({ session, ...await tools.a11y() }), signal);
+  }
+
+  memory({ session = 'default', signal } = {}) {
+    return this.#devtools(session, async tools => ({ session, ...await tools.memory() }), signal);
+  }
+
+  heapSnapshot({ session = 'default', path, signal }) {
+    return this.#devtools(session, tools => tools.heapSnapshot(path), signal);
+  }
+
+  traceStart({ session = 'default', signal } = {}) {
+    return this.#devtools(session, tools => tools.startTrace(), signal);
+  }
+
+  traceStop({ session = 'default', path, signal }) {
+    return this.#devtools(session, tools => tools.stopTrace(path), signal);
   }
 
   listSessions() {

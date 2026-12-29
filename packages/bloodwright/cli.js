@@ -10,7 +10,7 @@ const { version } = manifest;
 
 const help = `Usage: bloodwright [global options] <command>
 
-  open <url> [--engine auto|blood|chromium] [--headed] [--cdp-url <url>]
+  open <url> [--engine auto|blood|chromium] [--headed] [--cdp-url <url>] [--capture]
   snapshot [--diff|-d] [--interactive|-i]
   click <target>           fill <target> <value>   type <target> <text>
   press [target] <key>     hover <target>          select <target> <value>
@@ -18,10 +18,13 @@ const help = `Usage: bloodwright [global options] <command>
   back | forward | reload
   tabs | tab new [url] | tab switch <index> | tab close [index]
   wait <ms-or-selector>
+  console [--clear]        network [--clear]       cookies [--all] [--clear]
+  perf                     a11y                    memory
+  heap-snapshot <path>     trace start | trace stop <path>
   status | sessions | close
   daemon start | stop | status
   mcp [--engine auto|blood|chromium] [--headed] [--cdp-url <url>]
-  test [paths...] [--workers N] [--executable-path PATH] [--headless] [--no-sandbox] [--timeout MS]
+  test [paths...] [--workers N] [--grep|-g PATTERN] [--durations] [--executable-path PATH] [--headless] [--no-sandbox] [--timeout MS]
 
 Targets can be snapshot refs (@e1 or e1) or CSS selectors.
 Playwright-specific selectors require the optional playwright package. Tab indexes are zero-based.
@@ -45,6 +48,15 @@ const commands = {
   reload: [0, 0],
   tabs: [0, 0],
   wait: [1, 1],
+  console: [0, 0],
+  network: [0, 0],
+  cookies: [0, 0],
+  perf: [0, 0],
+  a11y: [0, 0],
+  memory: [0, 0],
+  'heap-snapshot': [1, 1, 'heapSnapshot'],
+  'trace start': [0, 0, 'traceStart'],
+  'trace stop': [1, 1, 'traceStop'],
   status: [0, 0],
   sessions: [0, 0, 'listSessions'],
   close: [0, 0],
@@ -60,11 +72,14 @@ const commands = {
 
 const browserOptions = ['engine', 'headed', 'cdp-url'];
 const commandOptions = {
-  open: browserOptions,
+  open: [...browserOptions, 'capture'],
+  console: ['clear'],
+  network: ['clear'],
+  cookies: ['all', 'clear'],
   mcp: browserOptions,
   snapshot: ['diff', 'interactive'],
   screenshot: ['full-page'],
-  test: ['workers', 'executable-path', 'headless', 'no-sandbox'],
+  test: ['workers', 'grep', 'durations', 'executable-path', 'headless', 'no-sandbox'],
 };
 
 const timedCommands = new Set([
@@ -88,7 +103,10 @@ function tabIndex(value) {
 function parameters(method, [first, second], options) {
   switch (method) {
     case 'open':
-      return { url: first, engine: options.engine, headless: options.headed ? false : undefined, cdpUrl: options['cdp-url'] };
+      return {
+        url: first, engine: options.engine, headless: options.headed ? false : undefined, cdpUrl: options['cdp-url'],
+        capture: options.capture,
+      };
     case 'snapshot': return { diff: options.diff, interactive: options.interactive };
     case 'fill':
     case 'select': return { target: first, value: second };
@@ -100,12 +118,33 @@ function parameters(method, [first, second], options) {
     case 'wait': return { target: first };
     case 'eval': return { expression: first };
     case 'screenshot': return { path: first === undefined ? undefined : resolve(first), fullPage: options['full-page'] };
+    case 'console':
+    case 'network': return { clear: options.clear };
+    case 'cookies': return { all: options.all, clear: options.clear };
+    case 'heapSnapshot':
+    case 'traceStop': return { path: resolve(first) };
     case 'newTab': return { url: first };
     case 'switchTab':
     case 'closeTab': return { index: tabIndex(first) };
     default: return {};
   }
 }
+
+const lines = (items, empty) => items.length ? items.join('\n') : empty;
+
+function humanRequest({ status, method, url, failure, requestHeaders, responseHeaders }) {
+  const cookies = [['cookie', requestHeaders.cookie], ['set-cookie', responseHeaders['set-cookie']]]
+    .flatMap(([name, value]) => value ? value.split('\n').map(line => `    ${name}: ${line}`) : []);
+  return [`${failure ?? status ?? 'pending'} ${method} ${url}`, ...cookies].join('\n');
+}
+
+function humanCookie({ name, value, domain, path, httpOnly, secure, sameSite }) {
+  return [`${name}=${value}`, `Domain=${domain}`, `Path=${path}`, httpOnly && 'HttpOnly', secure && 'Secure',
+    sameSite && `SameSite=${sameSite}`].filter(Boolean).join('; ');
+}
+
+const humanIssues = issues => issues.map(issue =>
+  [issue.rule, issue.element, issue.message].filter(Boolean).join(': '));
 
 function humanOutput(method, result) {
   switch (method) {
@@ -116,6 +155,26 @@ function humanOutput(method, result) {
     case 'tabs': return result.tabs.map(tab => `${tab.active ? '*' : ' '} ${tab.tabIndex} ${tab.url}`).join('\n');
     case 'listSessions': return result.length ? result.join('\n') : '(no sessions)';
     case 'status': return result.open ? `${result.session}: ${result.url ?? '(no tabs)'}` : `${result.session}: closed`;
+    case 'console': return lines([
+      ...result.messages.map(({ level, text, url }) => `[${level}] ${text}${url ? ` (${url})` : ''}`),
+      ...result.unsupported.map(domain => `(${domain} is not supported by this browser)`),
+    ], '(no messages)');
+    case 'network': return lines([
+      ...result.requests.map(humanRequest),
+      ...result.unsupported.map(domain => `(${domain} is not supported by this browser)`),
+    ], '(no requests)');
+    case 'cookies': return lines(result.cookies.map(humanCookie), '(no cookies)');
+    case 'perf': return result.lcp ? lines([
+      `LCP ${result.lcp.time} ms ${result.lcp.element ?? ''} ${result.lcp.url ?? ''}`.trimEnd(),
+      `TTFB ${result.lcp.ttfb} ms, load delay ${result.lcp.loadDelay} ms, `
+        + `load duration ${result.lcp.loadDuration} ms, render delay ${result.lcp.renderDelay} ms`,
+      ...humanIssues(result.issues),
+    ]) : '(no largest contentful paint recorded)';
+    case 'a11y': return [result.text, '', lines(humanIssues(result.issues), '(no issues found)')].join('\n');
+    case 'memory': return Object.entries(result).filter(([key]) => key !== 'session')
+      .map(([key, value]) => `${key}: ${value}`).join('\n');
+    case 'heapSnapshot':
+    case 'traceStop': return result.path;
     case 'close': return result.closed ? `Closed ${result.session}` : `${result.session}: closed`;
     case 'daemon start':
     case 'daemon status': return result.running ? `Daemon running (PID ${result.pid})` : 'Daemon not running';
@@ -141,6 +200,11 @@ async function main() {
       interactive: { type: 'boolean', short: 'i' },
       'full-page': { type: 'boolean' },
       workers: { type: 'string' },
+      grep: { type: 'string', short: 'g' },
+      durations: { type: 'boolean' },
+      capture: { type: 'boolean' },
+      clear: { type: 'boolean' },
+      all: { type: 'boolean' },
       'executable-path': { type: 'string' },
       headless: { type: 'boolean' },
       'no-sandbox': { type: 'boolean' },
@@ -156,7 +220,7 @@ async function main() {
   }
 
   const [verb, ...args] = positionals;
-  const command = verb === 'tab' || verb === 'daemon' ? verb + ' ' + (args.shift() ?? '') : verb;
+  const command = ['tab', 'daemon', 'trace'].includes(verb) ? verb + ' ' + (args.shift() ?? '') : verb;
   if (!Object.hasOwn(commands, command)) throw new Error('Unknown command: ' + command.trim());
   const [min, max, method = command] = commands[command];
   if (args.length < min || args.length > max) throw new Error('Incorrect number of arguments for ' + command);
@@ -183,7 +247,7 @@ async function main() {
       const workers = values.workers;
       if (workers !== undefined && !/^\d+$/.test(workers)) throw new Error('Workers must be a positive integer');
       const { failed } = await runTests(args, {
-        workers: workers === undefined ? undefined : Number(workers),
+        workers: workers === undefined ? undefined : Number(workers), grep: values.grep, durations: values.durations,
         executablePath: values['executable-path'], headless: values.headless,
         chromiumSandbox: !values['no-sandbox'], timeout,
       });

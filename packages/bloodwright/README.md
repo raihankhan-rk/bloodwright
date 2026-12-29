@@ -68,9 +68,61 @@ The package is ES modules only: on Node.js older than 22.12, set `"type": "modul
 
 `bloodwright test ./tests --workers 2 --executable-path /path/to/chrome` runs a subset of Playwright specs without loading Playwright. It redirects ESM imports of `@playwright/test` and `bloodwright-core/test`, runs headlessly by default, and gives every test a fresh context. The default single worker runs in the CLI process. TypeScript specs need Node 22.7 or later.
 
-This runner supports the `page` fixture, CSS and basic DOM role/text locators, hooks, and `test.use({ viewport, baseURL })`. It does not load Playwright configs or support Playwright projects, custom fixtures, or the full Playwright API. Keep using `playwright test` with the adapter for those features.
+This runner supports the `page` fixture, custom fixtures through `test.extend`, CSS and basic DOM role/text locators, hooks, and `test.use({ viewport, baseURL, colorScheme, reducedMotion })`. It does not load Playwright configs or support Playwright projects or the full Playwright API. Keep using `playwright test` with the adapter for those features.
+
+The supported subset includes:
+
+- Page: `emulateMedia` (`colorScheme`, `reducedMotion`, `media`), `setViewportSize`, `addInitScript`, `waitForFunction`, `mouse`, and `keyboard.press`, `down`, `up`, `type`, and `insertText`.
+- Locator: `hover`, `focus`, `evaluate`, and `boundingBox`, alongside the actions and queries declared in the package types.
+- Matchers: `toBeNull`, `toBeGreaterThan`, `toBeLessThan`, `toMatchObject`, `toBeFocused`, `toHaveCSS`, and `expect.poll`, among others.
+
+Pass `--grep <pattern>` (`-g`) to run only tests whose describe and test titles match. A plain pattern is a case-insensitive regular expression; `/pattern/flags` uses the given flags. Pass `--durations` to print every result with its duration.
 
 The programmatic `runTests()` entry point supports one run per process. Start a new process for each run so imported setup modules execute again.
+
+### DevTools diagnostics
+
+`bloodwright-core/devtools` wraps standard CDP domains for console, network, cookie, performance, accessibility, and memory debugging. It accepts a Playwright Chromium page or a lightweight runner page.
+
+```ts
+import { attachDevTools } from 'bloodwright-core/devtools';
+
+const devtools = await attachDevTools(page);
+await devtools.capture(); // record from here on, across navigations
+await page.goto('https://example.com');
+
+console.log(await devtools.console()); // logs, uncaught errors, and browser issues
+console.log(await devtools.network()); // headers, including Cookie and Set-Cookie
+console.log(await devtools.cookies()); // includes HttpOnly cookies
+console.log(await devtools.lcp()); // LCP timing breakdown and element issues
+console.log(await devtools.a11y()); // accessibility tree, missing names, low contrast
+console.log(await devtools.memory());
+await devtools.heapSnapshot('page.heapsnapshot');
+await devtools.startTrace();
+await page.reload();
+await devtools.stopTrace('trace.json'); // open in the DevTools Performance panel
+await devtools.detach();
+```
+
+The CLI has the same tools for a named session:
+
+```sh
+bloodwright open https://example.com --capture
+bloodwright console [--clear]
+bloodwright network [--clear]
+bloodwright cookies [--all] [--clear]
+bloodwright perf
+bloodwright a11y
+bloodwright memory
+bloodwright heap-snapshot page.heapsnapshot
+bloodwright trace start
+bloodwright reload
+bloodwright trace stop trace.json
+```
+
+Console and network history starts with `open --capture` or the first `console` or `network` command, and keeps the latest 1,000 entries each. Add `--json` for full records. Use a separate `--session` for a clean profile with its own cookies.
+
+Network records, cookies, traces, and heap snapshots can contain credentials; handle the output as sensitive. The contrast check is a heuristic for text on solid backgrounds, not a full accessibility audit. These wrappers are tested on Chrome and Chromium. Blood Browser support depends on [blood-browser#833](https://github.com/context-dot-dev/blood-browser/issues/833); domains it rejects are listed in `unsupported`.
 
 For raw CDP without Playwright:
 

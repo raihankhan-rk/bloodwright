@@ -81,9 +81,17 @@ function createTest(fixtures = new Map()) {
   test.describe.skip = (title, body) => describe(title, body, 'skip');
   test.describe.only = (title, body) => describe(title, body, 'only');
   test.use = options => {
-    const { viewport, baseURL } = options;
+    const { viewport, baseURL, colorScheme, reducedMotion } = options;
     for (const key of Object.keys(options)) {
-      if (key !== 'viewport' && key !== 'baseURL') throw new Error('Unsupported lightweight runner fixture option: ' + key);
+      if (!['viewport', 'baseURL', 'colorScheme', 'reducedMotion'].includes(key)) {
+        throw new Error('Unsupported lightweight runner fixture option: ' + key);
+      }
+    }
+    if (![undefined, null, 'light', 'dark', 'no-preference'].includes(colorScheme)) {
+      throw new TypeError('colorScheme must be light, dark, no-preference, or null');
+    }
+    if (![undefined, null, 'reduce', 'no-preference'].includes(reducedMotion)) {
+      throw new TypeError('reducedMotion must be reduce, no-preference, or null');
     }
     if (viewport !== undefined && viewport !== null
         && !['width', 'height'].every(key => Number.isInteger(viewport[key]) && viewport[key] > 0)) {
@@ -541,8 +549,10 @@ async function execute(cases, options, workerIndex, shutdown) {
         file: entry.file, retry: 0, timeout,
       };
       let result;
+      const began = performance.now();
       try { await run(entry, info); result = { name: entry.name, status: 'passed' }; }
       catch (error) { result = failure(entry.name, error); }
+      const duration = Math.round(performance.now() - began);
       for (const group of [...entry.groups].reverse()) {
         const count = remaining.get(group) - 1;
         remaining.set(group, count);
@@ -554,7 +564,7 @@ async function execute(cases, options, workerIndex, shutdown) {
           }
         }
       }
-      results.push(result);
+      results.push({ ...result, duration });
     }
     const errors = [];
     await tearDown(workerInstances, errors, 'Worker');
@@ -653,14 +663,25 @@ function assignments(active, workers, singleFile) {
   return slices;
 }
 
-export async function runTests(paths = [], { workers = 1, timeout, ...options } = {}) {
-  return withSignalCleanup(shutdown => run(paths, workers, timeout, options, shutdown));
+function titleFilter(grep) {
+  if (grep === undefined) return () => true;
+  const literal = typeof grep === 'string' && /^\/(.*)\/([a-z]*)$/.exec(grep);
+  const pattern = literal ? new RegExp(literal[1], literal[2])
+    : typeof grep === 'string' ? new RegExp(grep, 'i') : new RegExp(grep);
+  return entry => {
+    pattern.lastIndex = 0;
+    return pattern.test(entry.titlePath.join(' '));
+  };
 }
 
-async function run(paths, workers, timeout, options, shutdown) {
+export async function runTests(paths = [], { workers = 1, timeout, grep, durations = false, ...options } = {}) {
+  return withSignalCleanup(shutdown => run(paths, workers, timeout, titleFilter(grep), durations, options, shutdown));
+}
+
+async function run(paths, workers, timeout, matchesTitle, durations, options, shutdown) {
   if (!Number.isSafeInteger(workers) || workers < 1) throw new Error('Workers must be a positive integer');
   const files = await specFiles(paths);
-  const cases = await collect(files);
+  const cases = (await collect(files)).filter(matchesTitle);
   if (!cases.length) throw new Error('No tests found');
   const focused = cases.some(entry => entry.focused && !entry.skipped);
   const active = cases.filter(entry => !entry.skipped && (!focused || entry.focused));
@@ -678,8 +699,11 @@ async function run(paths, workers, timeout, options, shutdown) {
   }
   shutdown.signal.throwIfAborted();
   const results = reports.flatMap(report => report.results);
-  for (const result of results) {
-    if (result.status === 'failed') console.error('FAIL ' + result.name + '\n' + result.error);
+  for (const { name, status, duration, error } of results) {
+    const line = { passed: 'PASS ', failed: 'FAIL ', skipped: 'SKIP ' }[status] + name
+      + (durations ? ' (' + duration + ' ms)' : '');
+    if (status === 'failed') console.error(line + '\n' + error);
+    else if (durations) console.log(line);
   }
   const passed = results.filter(result => result.status === 'passed').length;
   const failed = results.filter(result => result.status === 'failed').length;

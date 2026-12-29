@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
 import { setTimeout as delay } from 'node:timers/promises';
+import { isDeepStrictEqual } from 'node:util';
 import { DirectPage } from './direct-session.js';
 import { operationTimeout } from './launcher.js';
 
@@ -116,16 +118,24 @@ async function inspect({ selectors, operation, value, remaining, previous }) {
   if (operation === 'count') return nodes.length;
   if (operation === 'texts') return nodes.map(textOf);
   if (operation === 'state') return { count: nodes.length, visible: nodes.length === 1 && visible(nodes[0]) };
+  if (operation === 'element') return nodes.length === 1 ? nodes[0] : nodes.length;
   if (nodes.length !== 1) return { count: nodes.length };
   const [el] = nodes;
+  if (operation === 'css') {
+    const style = getComputedStyle(el);
+    return { count: 1, css: style.getPropertyValue(value) || String(style[value] ?? '') };
+  }
   if (operation === 'read') {
+    const { x, y, width, height } = el.getBoundingClientRect();
     return { count: 1, visible: visible(el), enabled: enabled(el), checked: checked(el),
+      focused: el.getRootNode().activeElement === el,
+      box: el.getClientRects().length && getComputedStyle(el).visibility === 'visible' ? { x, y, width, height } : null,
       text: textOf(el), innerText: el.innerText ?? textOf(el),
       value: el.matches('input,textarea,select') ? el.value : undefined,
       attribute: value === undefined ? undefined : el.getAttribute(value) };
   }
   const blocked = reason => ({ count: 1, reason });
-  if (!enabled(el)) return blocked('element disabled');
+  if (operation !== 'hover' && !enabled(el)) return blocked('element disabled');
   if (operation === 'focus') {
     el.focus?.();
     return el.contains(document.activeElement) ? { count: 1 } : blocked('element not focusable');
@@ -212,7 +222,7 @@ async function inspect({ selectors, operation, value, remaining, previous }) {
   if (!el.isConnected) return { count: 0 };
   if (!stable) return blocked('element position not stable');
   if (!visible(el)) return blocked('element not visible');
-  if (!enabled(el)) return blocked('element disabled');
+  if (operation !== 'hover' && !enabled(el)) return blocked('element disabled');
   return { ...hitTest(clickPoint(stable)), box: stable };
 }
 
@@ -220,11 +230,83 @@ function textQuery(value, exact = false) {
   return value instanceof RegExp ? { pattern: value.source, flags: value.flags } : { text: normalize(value), exact };
 }
 
+const buttonBits = { left: 1, right: 2, middle: 4 };
+
+class Mouse {
+  #x = 0;
+  #y = 0;
+  #buttons = 0;
+
+  constructor(page) {
+    this.page = page;
+  }
+
+  #dispatch(type, params) {
+    return this.page.send('Input.dispatchMouseEvent', { x: this.#x, y: this.#y, type, buttons: this.#buttons, ...params });
+  }
+
+  async move(x, y, { steps = 1 } = {}) {
+    const fromX = this.#x, fromY = this.#y;
+    const button = Object.keys(buttonBits).find(name => this.#buttons & buttonBits[name]) ?? 'none';
+    for (let step = 1; step <= steps; step++) {
+      this.#x = fromX + (x - fromX) * step / steps;
+      this.#y = fromY + (y - fromY) * step / steps;
+      await this.#dispatch('mouseMoved', { button });
+    }
+  }
+
+  down({ button = 'left', clickCount = 1 } = {}) {
+    this.#buttons |= buttonBits[button];
+    return this.#dispatch('mousePressed', { button, clickCount });
+  }
+
+  up({ button = 'left', clickCount = 1 } = {}) {
+    this.#buttons &= ~buttonBits[button];
+    return this.#dispatch('mouseReleased', { button, clickCount });
+  }
+
+  async click(x, y, { button, clickCount = 1, delay: hold = 0 } = {}) {
+    await this.move(x, y);
+    for (let count = 1; count <= clickCount; count++) {
+      await this.down({ button, clickCount: count });
+      if (hold) await delay(hold, undefined, { signal: this.page.signal });
+      await this.up({ button, clickCount: count });
+    }
+  }
+
+  dblclick(x, y, options) { return this.click(x, y, { ...options, clickCount: 2 }); }
+  wheel(deltaX, deltaY) { return this.#dispatch('mouseWheel', { deltaX, deltaY }); }
+}
+
+const scriptSource = (fn, arg) => typeof fn === 'function'
+  ? '(' + fn.toString() + ')(' + (JSON.stringify(arg) ?? 'undefined') + ')' : fn;
+
+function decode(result) {
+  const special = result.unserializableValue;
+  if (special?.endsWith('n')) return BigInt(special.slice(0, -1));
+  return special === undefined ? result.value : Number(special);
+}
+
+function thrown(exceptionDetails) {
+  return new Error(exceptionDetails.exception?.description ?? exceptionDetails.text);
+}
+
 export class Page extends DirectPage {
   constructor(client, targetId, options, getScope) {
     super(client, targetId);
     this.options = options;
     this.getScope = getScope;
+    this.mouse = new Mouse(this);
+    this.media = {};
+    Object.assign(this.keyboard, {
+      insertText: text => this.send('Input.insertText', { text }),
+      type: async (text, { delay: pause = 0 } = {}) => {
+        for (const char of text) {
+          await this.press(char === '\n' ? 'Enter' : char === '\t' ? 'Tab' : char);
+          if (pause) await delay(pause, undefined, { signal: this.signal });
+        }
+      },
+    });
   }
 
   get signal() { return this.getScope()?.signal; }
@@ -246,6 +328,10 @@ export class Page extends DirectPage {
         ...viewport, deviceScaleFactor: 1, mobile: false,
       });
       else await page.attach();
+      const { colorScheme, reducedMotion } = options;
+      if (colorScheme !== undefined || reducedMotion !== undefined) {
+        await page.emulateMedia({ colorScheme, reducedMotion });
+      }
       return page;
     } catch (error) {
       page.dispose();
@@ -259,16 +345,44 @@ export class Page extends DirectPage {
   }
 
   async evaluate(expression, arg) {
-    if (typeof expression === 'function') {
-      expression = '0, (' + expression.toString() + ')(' + (JSON.stringify(arg) ?? 'undefined') + ')';
-    }
+    if (typeof expression === 'function') expression = '0, ' + scriptSource(expression, arg);
     const { result, exceptionDetails } = await this.send('Runtime.evaluate', {
       expression, awaitPromise: true, returnByValue: true, userGesture: true,
     });
-    if (exceptionDetails) throw new Error(exceptionDetails.exception?.description ?? exceptionDetails.text);
-    const special = result.unserializableValue;
-    if (special?.endsWith('n')) return BigInt(special.slice(0, -1));
-    return special === undefined ? result.value : Number(special);
+    if (exceptionDetails) throw thrown(exceptionDetails);
+    return decode(result);
+  }
+
+  async emulateMedia(options = {}) {
+    Object.assign(this.media, Object.fromEntries(Object.entries(options).filter(([, value]) => value !== undefined)));
+    const { media, colorScheme, reducedMotion } = this.media;
+    await this.send('Emulation.setEmulatedMedia', {
+      media: media ?? '',
+      features: [
+        { name: 'prefers-color-scheme', value: colorScheme ?? '' },
+        { name: 'prefers-reduced-motion', value: reducedMotion ?? '' },
+      ],
+    });
+  }
+
+  async setViewportSize({ width, height }) {
+    await this.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
+  }
+
+  async addInitScript(script, arg) {
+    if (typeof script === 'object') script = script.content ?? await readFile(script.path, 'utf8');
+    await this.send('Page.addScriptToEvaluateOnNewDocument', { source: scriptSource(script, arg) });
+  }
+
+  waitForFunction(fn, arg, { timeout = this.options.timeout } = {}) {
+    return this.trackStep('page.waitForFunction()', async () => (await poll(async () => {
+      try {
+        const value = await this.evaluate(fn, arg);
+        return value ? { value } : undefined;
+      } catch (error) {
+        if (!/context was destroyed|Cannot find context|navigated or closed/i.test(error.message)) throw error;
+      }
+    }, timeout, 'Timed out waiting for function', this.signal)).value);
   }
 
   setContent(html, { timeout = this.options.timeout } = {}) {
@@ -357,16 +471,46 @@ export class Locator {
     const { point } = await this.#retry(async remaining => {
       const state = await this.inspect(operation, value, { remaining: Number.isFinite(remaining) ? remaining : undefined });
       if (!state.point) return state;
-      await this.page.send('Input.dispatchMouseEvent', { ...state.point, type: 'mouseMoved' });
+      await this.page.mouse.move(state.point.x, state.point.y);
       return this.inspect(operation, value, { previous: state });
     }, timeout, step);
-    if (!point) return;
-    for (const type of ['mousePressed', 'mouseReleased']) {
-      await this.page.send('Input.dispatchMouseEvent', { ...point, type, button: 'left', clickCount: 1 });
-    }
+    if (!point || operation === 'hover') return;
+    await this.page.mouse.down();
+    await this.page.mouse.up();
   }
 
   click(options) { return this.#step('click', step => this.#click('click', undefined, options, step)); }
+  hover(options) { return this.#step('hover', step => this.#click('hover', undefined, options, step)); }
+  focus(options) {
+    return this.#step('focus', async step => { await this.#find('focus', undefined, options, step); });
+  }
+  boundingBox(options) { return this.#read('boundingBox', 'box', undefined, options); }
+
+  evaluate(fn, arg, { timeout = this.page.options.timeout } = {}) {
+    return this.#step('evaluate', async step => {
+      const element = await poll(async () => {
+        const { result, exceptionDetails } = await this.page.send('Runtime.evaluate', {
+          expression: '(' + inspect + ')(' + JSON.stringify({ selectors: this.selectors, operation: 'element' }) + ')',
+          awaitPromise: true,
+        });
+        if (exceptionDetails) throw thrown(exceptionDetails);
+        if (result.objectId) return result;
+        this.#unique({ count: result.value });
+        step.reason = 'element not found';
+      }, timeout, () => 'Timed out waiting for ' + step.label + ': ' + step.reason, this.page.signal);
+      try {
+        const { result, exceptionDetails } = await this.page.send('Runtime.callFunctionOn', {
+          objectId: element.objectId,
+          functionDeclaration: 'function (arg) { return (' + fn.toString() + ')(this, arg); }',
+          arguments: [{ value: arg }], awaitPromise: true, returnByValue: true, userGesture: true,
+        });
+        if (exceptionDetails) throw thrown(exceptionDetails);
+        return decode(result);
+      } finally {
+        await this.page.release(element.objectId);
+      }
+    });
+  }
   fill(value, options) {
     return this.#step('fill', async step => {
       await this.#find('fill', undefined, options, step);
@@ -437,7 +581,32 @@ const sync = {
   toBeFalsy: actual => !actual,
   toMatch: (actual, expected) => expected instanceof RegExp ? new RegExp(expected).test(actual) : actual.includes(expected),
   toHaveLength: (actual, expected) => actual.length === expected,
+  toBeNull: actual => actual === null,
+  toBeGreaterThan: (actual, expected) => numeric(actual) > numeric(expected),
+  toBeLessThan: (actual, expected) => numeric(actual) < numeric(expected),
+  toMatchObject: (actual, expected) => {
+    if (!actual || typeof actual !== 'object' || !expected || typeof expected !== 'object') {
+      throw new TypeError('toMatchObject expects objects');
+    }
+    return matchesObject(actual, expected);
+  },
 };
+
+function numeric(value) {
+  if (typeof value !== 'number' && typeof value !== 'bigint') throw new TypeError('Expected a number: ' + format(value));
+  return value;
+}
+
+function matchesObject(actual, expected) {
+  if (Array.isArray(expected)) {
+    return Array.isArray(actual) && actual.length === expected.length
+      && expected.every((item, index) => matchesObject(actual[index], item));
+  }
+  if (Object.prototype.toString.call(expected) !== '[object Object]') return isDeepStrictEqual(actual, expected);
+  return Boolean(actual) && typeof actual === 'object' && Reflect.ownKeys(expected)
+    .filter(key => Object.prototype.propertyIsEnumerable.call(expected, key))
+    .every(key => key in actual && matchesObject(actual[key], expected[key]));
+}
 const format = (value) => JSON.stringify(value, (_, item) => typeof item === 'bigint' ? item + 'n' : item) ?? String(value);
 
 export function expect(actual, negated = false) {
@@ -453,8 +622,8 @@ export function expect(actual, negated = false) {
   }
   const web = (name, probe) => (expected, { timeout } = {}) => retry(name, expected, timeout, () => probe(expected));
   const state = (name, probe) => ({ timeout } = {}) => retry(name, undefined, timeout, probe);
-  async function read(probe, attribute) {
-    const result = await actual.inspect('read', attribute);
+  async function read(probe, attribute, operation = 'read') {
+    const result = await actual.inspect(operation, attribute);
     if (result.count > 1) throw new Error('Strict locator matched ' + result.count + ' elements');
     return result.count ? probe(result) : undefined;
   }
@@ -479,6 +648,9 @@ export function expect(actual, negated = false) {
       toBeChecked: state('toBeChecked', () => read(result => result.checked)),
       toBeDisabled: state('toBeDisabled', () => read(result => !result.enabled)),
       toBeEnabled: state('toBeEnabled', () => read(result => result.enabled)),
+      toBeFocused: state('toBeFocused', () => read(result => result.focused)),
+      toHaveCSS: (name, expected, { timeout } = {}) => retry('toHaveCSS', expected, timeout,
+        () => read(({ css }) => matchesExact(css, expected), name, 'css')),
     } : page ? {
       toHaveTitle: web('toHaveTitle', async expected => matches(await actual.title(), expected)),
       toHaveURL: web('toHaveURL', expected => matches(actual.url(),
@@ -486,6 +658,24 @@ export function expect(actual, negated = false) {
     } : {}),
   };
 }
+
+function pollValue(probe, options, negated) {
+  const { timeout = assertionTimeout, message } = options;
+  return {
+    get not() { return pollValue(probe, options, !negated); },
+    ...Object.fromEntries(Object.entries(sync).map(([name, matcher]) => [name, async (expected) => {
+      let actual;
+      await poll(async () => {
+        actual = await probe();
+        try { return Boolean(matcher(actual, expected)) !== negated || undefined; }
+        catch { return undefined; }
+      }, timeout, () => (message ? message + ': ' : '') + 'Expected polled ' + format(actual) + ' '
+        + (negated ? 'not ' : '') + name + (expected === undefined ? '' : ' ' + format(expected)));
+    }])),
+  };
+}
+
+expect.poll = (probe, options = {}) => pollValue(probe, options, false);
 
 function compareTexts(actual, expected, contains) {
   if (!contains) return actual.length === expected.length && expected.every((text, index) => matches(actual[index], text));

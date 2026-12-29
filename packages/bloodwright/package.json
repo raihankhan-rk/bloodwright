@@ -48,6 +48,10 @@
       "types": "./runner.d.ts",
       "default": "./runner.js"
     },
+    "./devtools": {
+      "types": "./devtools.d.ts",
+      "default": "./devtools.js"
+    },
     "./snapshot": {
       "types": "./snapshot.d.ts",
       "default": "./snapshot.js"
@@ -80,6 +84,8 @@
     "playwright-peer.js",
     "test.js",
     "test.d.ts",
+    "devtools.js",
+    "devtools.d.ts",
     "launch.js",
     "launcher.js",
     "snapshot.js",

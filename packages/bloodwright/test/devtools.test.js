@@ -23,8 +23,9 @@ const html = `<!doctype html><title>Diagnostics</title><main>
   <button id="icon"></button>
   <script>console.log('hello', 42); console.error('broken'); fetch('/api')</script></main>`;
 
-async function serve(t) {
+async function serve(t, held = []) {
   const server = createServer((request, response) => {
+    if (request.url === '/slow') return held.push(response);
     if (request.url.startsWith('/hero.png')) return response.writeHead(200, { 'content-type': 'image/png' }).end(pixel);
     if (request.url === '/start') {
       return response.writeHead(302, { location: '/', 'set-cookie': 'hop=1; Path=/' }).end();
@@ -54,7 +55,8 @@ async function eventually(probe) {
 }
 
 test('DevTools helpers work on a Playwright page', live, async (t) => {
-  const url = await serve(t);
+  const held = [];
+  const url = await serve(t, held);
   const directory = await mkdtemp(join(tmpdir(), 'bloodwright-devtools-'));
   const browser = await chromium.launch({ executablePath, engine: 'chromium' });
   t.after(async () => { await browser.close(); await rm(directory, { recursive: true, force: true }); });
@@ -111,6 +113,18 @@ test('DevTools helpers work on a Playwright page', live, async (t) => {
   assert.ok(messages.some(message => message.level === 'error' && message.text === 'broken'));
   assert.ok(messages.some(message => message.text === 'second page'));
   assert.deepEqual((await tools.console()).messages, []);
+
+  const slow = async () => (await tools.network()).requests.find(request => request.url === url + '/slow');
+  await page.evaluate(() => { void fetch('/slow'); });
+  await eventually(async () => held.length && await slow());
+  await tools.network({ clear: true });
+  assert.equal((await slow()).status, undefined);
+  held[0].writeHead(201).end('done');
+  await eventually(async () => (await slow())?.status === 201);
+  await eventually(async () => {
+    await tools.network({ clear: true });
+    return !(await slow());
+  });
 
   const other = await browser.newContext();
   const clean = await attachDevTools(await other.newPage());

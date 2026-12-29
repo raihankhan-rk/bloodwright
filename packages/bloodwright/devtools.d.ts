@@ -63,6 +63,7 @@ export interface DevTools {
   /** Starts recording console messages, issues, and network traffic. */
   capture(): Promise<void>;
   console(options?: { clear?: boolean }): Promise<ConsoleReport>;
+  /** `clear` keeps requests that are still in flight. */
   network(options?: { clear?: boolean }): Promise<NetworkReport>;
   /** Cookies for the current page, or every cookie in its browser context with `all`. */
   cookies(options?: { all?: boolean }): Promise<Cookie[]>;

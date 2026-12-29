@@ -120,7 +120,7 @@ bloodwright reload
 bloodwright trace stop trace.json
 ```
 
-Console and network history starts with `open --capture` or the first `console` or `network` command, and keeps the latest 1,000 entries each. `cookies --clear` deletes the listed cookies: the current page's, or with `--all` every cookie in the context. Add `--json` for full records. Use a separate `--session` for a clean profile with its own cookies.
+Console and network history starts with `open --capture` or the first `console` or `network` command, and keeps the latest 1,000 entries each. `network --clear` keeps requests still in flight. `cookies --clear` deletes the listed cookies: the current page's, or with `--all` every cookie in the context. Add `--json` for full records. Use a separate `--session` for a clean profile with its own cookies.
 
 Network records, cookies, traces, and heap snapshots can contain credentials; handle the output as sensitive. The contrast check is a heuristic for text on solid backgrounds, not a full accessibility audit. These wrappers are tested on Chrome and Chromium. Blood Browser support depends on [blood-browser#833](https://github.com/context-dot-dev/blood-browser/issues/833); domains it rejects are listed in `unsupported`.
 

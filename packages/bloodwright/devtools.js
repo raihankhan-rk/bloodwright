@@ -192,8 +192,14 @@ class DevTools {
     });
     on('Network.responseReceivedExtraInfo', event => this.#request(event.requestId).received.push(event));
     on('Network.loadingFailed', ({ requestId, errorText, blockedReason }) => {
-      const hop = this.#requests.get(requestId)?.hops.at(-1);
+      const request = this.#requests.get(requestId);
+      const hop = request?.hops.at(-1);
       if (hop) hop.failure = blockedReason ?? errorText;
+      if (request) request.done = true;
+    });
+    on('Network.loadingFinished', ({ requestId }) => {
+      const request = this.#requests.get(requestId);
+      if (request) request.done = true;
     });
     for (const domain of ['Runtime', 'Log', 'Audits', 'Network']) {
       try {
@@ -236,7 +242,9 @@ class DevTools {
         });
       }
     }
-    if (clear) this.#requests.clear();
+    if (clear) {
+      for (const [id, { done }] of this.#requests) if (done) this.#requests.delete(id);
+    }
     return { requests, unsupported: this.#unsupported.filter(domain => domain === 'Network') };
   }
 

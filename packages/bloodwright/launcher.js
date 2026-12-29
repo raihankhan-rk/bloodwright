@@ -340,8 +340,7 @@ async function launchLocal(options, pipeTransport, signal) {
   let spawnError;
   const exited = new Promise(resolve => {
     function finish() {
-      child.stdout?.destroy();
-      child.stderr.destroy();
+      for (const stream of child.stdio) stream?.destroy();
       resolve();
     }
     child.once('exit', finish);

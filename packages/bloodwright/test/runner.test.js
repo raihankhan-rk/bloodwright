@@ -116,6 +116,28 @@ test('runner click preserves scroll for a visible target and sends a mouse move 
   assert.match(stdout, /1 passed, 0 failed, 0 skipped/);
 });
 
+test('runner click can scroll a target out from under a fixed header', live, async (t) => {
+  const { path } = await spec(t, `
+    import assert from 'node:assert/strict';
+    import { test } from '@playwright/test';
+    test('fixed header', async ({ page }) => {
+      await page.setContent('<header style="position:fixed;top:0;left:0;right:0;height:100px;z-index:1"></header>'
+        + '<div style="height:1500px"></div><button id="target">Click</button>'
+        + '<div style="height:1500px"></div>');
+      await page.evaluate(() => {
+        document.querySelector('#target').onclick = () => { window.clicked = true; };
+        scrollTo(0, 1500);
+      });
+      assert.equal(await page.evaluate('document.elementFromPoint(20, 20).localName'), 'header');
+      await page.locator('#target').click({ timeout: 1000 });
+      assert.equal(await page.evaluate('window.clicked'), true);
+      assert.ok(await page.evaluate('document.querySelector("#target").getBoundingClientRect().top > 100'));
+    });
+  `);
+  const { stdout } = await run(path, '--executable-path', executablePath);
+  assert.match(stdout, /1 passed, 0 failed, 0 skipped/);
+});
+
 test('runner type and press can focus a zero-size textarea but do not type into an unfocusable element', live, async (t) => {
   const { path } = await spec(t, `
     import assert from 'node:assert/strict';
@@ -682,6 +704,10 @@ test('runner signals clean up active browsers, profiles, and forked workers', {
     import { test } from '@playwright/test';
     for (const title of ['first', 'second']) {
       test(title, async ({ page }) => {
+        if (process.send) {
+          process.removeAllListeners('SIGINT');
+          process.removeAllListeners('SIGTERM');
+        }
         console.log('ready ' + process.pid + ' ' + page.client.pid);
         setInterval(() => {}, 1000);
         await new Promise(() => {});
@@ -720,6 +746,44 @@ test('runner signals clean up active browsers, profiles, and forked workers', {
           catch (error) { if (error.code !== 'ESRCH') throw error; }
         }
       }
+    }
+  }
+});
+
+test('runner force-kills a blocked worker after the IPC shutdown grace period', {
+  skip: process.platform === 'win32' && 'Requires POSIX signals',
+  timeout: 10_000,
+}, async (t) => {
+  const { path } = await spec(t, `
+    import { test } from '@playwright/test';
+    test('blocked worker', () => {
+      console.log('ready ' + process.pid);
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0);
+    });
+  `);
+  const child = spawn(process.execPath, [cli, 'test', path, '--workers', '2']);
+  t.after(() => child.kill('SIGKILL'));
+  const timeout = AbortSignal.timeout(7_000);
+  const exited = once(child, 'exit', { signal: timeout });
+  void exited.catch(() => {});
+  const lines = createInterface({ input: child.stdout, signal: timeout });
+  let workerPid;
+  try {
+    for await (const line of lines) {
+      const ready = /^ready (\d+)$/.exec(line);
+      if (ready) {
+        workerPid = Number(ready[1]);
+        break;
+      }
+    }
+    assert.ok(workerPid);
+    child.kill('SIGTERM');
+    assert.deepEqual(await exited, [143, null]);
+    assert.throws(() => process.kill(workerPid, 0), { code: 'ESRCH' });
+  } finally {
+    if (workerPid) {
+      try { process.kill(workerPid, 'SIGKILL'); }
+      catch (error) { if (error.code !== 'ESRCH') throw error; }
     }
   }
 });

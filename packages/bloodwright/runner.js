@@ -318,7 +318,7 @@ function checkErrors(errors) {
   if (errors.length) throw errors[0];
 }
 
-async function withSignalCleanup(run) {
+async function withSignalCleanup(run, worker = false) {
   const controller = new AbortController();
   const cleanups = [];
   let stopping;
@@ -335,14 +335,21 @@ async function withSignalCleanup(run) {
   }
   const interrupt = () => stop('SIGINT', 130);
   const terminate = () => stop('SIGTERM', 143);
+  function onMessage(message) {
+    if (message?.type !== 'shutdown') return;
+    if (message.signal === 'SIGINT') interrupt();
+    else if (message.signal === 'SIGTERM') terminate();
+  }
   process.on('SIGINT', interrupt);
   process.on('SIGTERM', terminate);
+  if (worker) process.on('message', onMessage);
   try {
     return await run({ signal: controller.signal, cleanups });
   } finally {
     await stopping;
     process.off('SIGINT', interrupt);
     process.off('SIGTERM', terminate);
+    if (worker) process.off('message', onMessage);
   }
 }
 
@@ -566,14 +573,26 @@ async function execute(cases, options, workerIndex, shutdown) {
 }
 
 const workerFlag = '--bloodwright-test-worker';
+
+async function workerExitedWithin(child, timeout) {
+  if (!child.pid || child.exitCode !== null || child.signalCode !== null) return true;
+  try {
+    await once(child, 'exit', { signal: AbortSignal.timeout(timeout) });
+    return true;
+  } catch (error) {
+    if (error.name === 'AbortError') return false;
+    throw error;
+  }
+}
+
 function worker(files, knownFiles, ids, options, workerIndex, shutdown) {
   return new Promise((resolve, reject) => {
     const child = fork(fileURLToPath(import.meta.url), [workerFlag], { execArgv: [] });
-    const exited = new Promise(resolve => child.once('exit', resolve));
     shutdown.cleanups.push(async signal => {
-      if (!child.pid || child.exitCode !== null || child.signalCode !== null) return;
-      child.kill(signal);
-      await exited;
+      if (child.connected) child.send({ type: 'shutdown', signal }, () => {});
+      if (await workerExitedWithin(child, 2500)) return;
+      child.kill('SIGKILL');
+      if (!await workerExitedWithin(child, 500)) throw new Error('Test worker did not exit: ' + child.pid);
     });
     let reply;
     child.once('message', message => { reply = message; });
@@ -594,17 +613,21 @@ function worker(files, knownFiles, ids, options, workerIndex, shutdown) {
 
 function workerMain() {
   process.once('message', async ({ files, knownFiles, ids, options, workerIndex }) => {
-    let reply;
-    try {
-      reply = await withSignalCleanup(async shutdown => {
+    await withSignalCleanup(async shutdown => {
+      let reply;
+      try {
         const cases = await collect(files, knownFiles);
         const byId = new Map(cases.map(entry => [entry.id, entry]));
         const selected = ids.map(id => byId.get(id));
         if (selected.some(entry => !entry || entry.skipped)) throw new Error('Worker and parent discovered different tests');
-        return execute(selected, options, workerIndex, shutdown);
-      });
-    } catch (error) { reply = { error: errorText(error) }; }
-    process.send(reply, () => process.disconnect());
+        reply = await execute(selected, options, workerIndex, shutdown);
+      } catch (error) { reply = { error: errorText(error) }; }
+      if (shutdown.signal.aborted || !process.connected) return;
+      await new Promise(resolve => process.send(reply, () => {
+        if (process.connected) process.disconnect();
+        resolve();
+      }));
+    }, true);
   });
 }
 

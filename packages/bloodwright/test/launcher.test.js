@@ -370,7 +370,7 @@ while [ ! -f "$RELEASE" ]; do sleep 0.05; done
   }
 });
 
-test('close does not wait for stderr inherited by a detached helper', {
+test('close does not wait for stderr and DevTools pipes inherited by a detached helper', {
   skip: process.platform === 'win32' && 'Requires POSIX process groups',
   timeout: 10_000,
 }, async (t) => {
@@ -389,7 +389,7 @@ test('close does not wait for stderr inherited by a detached helper', {
 const { spawn } = require('node:child_process');
 const { writeFileSync } = require('node:fs');
 const helper = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 15000)'], {
-  detached: true, stdio: ['ignore', 'ignore', 2],
+  detached: true, stdio: ['ignore', 'ignore', 2, 3, 4],
 });
 helper.unref();
 writeFileSync(process.env.HELPER_PID_FILE, String(helper.pid));

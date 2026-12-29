@@ -189,12 +189,11 @@ async function inspect({ selectors, operation, value, remaining, previous }) {
   if (previous) {
     return sameBox(previous.box, box()) ? hitTest(previous.point) : blocked('element position not stable');
   }
-  let point = clickPoint(box());
-  if (!point) {
+  let initial = hitTest(clickPoint(box()));
+  if (initial.reason) {
     el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
-    point = clickPoint(box());
+    initial = hitTest(clickPoint(box()));
   }
-  const initial = hitTest(point);
   if (initial.reason) return initial;
   const stable = await new Promise(resolve => {
     const timer = remaining === undefined ? undefined : setTimeout(() => {

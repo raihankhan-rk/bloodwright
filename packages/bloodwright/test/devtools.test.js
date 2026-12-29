@@ -115,7 +115,10 @@ test('DevTools helpers work on a Playwright page', live, async (t) => {
   const other = await browser.newContext();
   const clean = await attachDevTools(await other.newPage());
   assert.deepEqual(await clean.cookies({ all: true }), []);
+  await context.addCookies([{ name: 'kept', value: '1', url: 'https://other.example/' }]);
   await tools.clearCookies();
+  assert.deepEqual((await tools.cookies({ all: true })).map(cookie => cookie.name), ['kept']);
+  await tools.clearCookies({ all: true });
   assert.deepEqual(await tools.cookies({ all: true }), []);
   await assert.rejects(tools.stopTrace(trace));
   assert.ok(JSON.parse(await readFile(trace, 'utf8')).traceEvents.length > 0);
@@ -177,7 +180,12 @@ for (const playwright of [true, false]) {
 
     await run('open', url + '/second', '--session', 'clean', '--engine', 'chromium');
     assert.equal(await run('cookies', '--all', '--session', 'clean'), '(no cookies)\n');
+    await run('open', url.replace('127.0.0.1', 'localhost') + '/');
+    await run('open', url + '/second');
     await run('cookies', '--clear');
+    assert.equal(await run('cookies'), '(no cookies)\n');
+    assert.match(await run('cookies', '--all'), /secret=s3; Domain=localhost/);
+    await run('cookies', '--all', '--clear');
     assert.equal(await run('cookies', '--all'), '(no cookies)\n');
   });
 }

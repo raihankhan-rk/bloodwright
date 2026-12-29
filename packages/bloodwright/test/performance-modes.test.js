@@ -85,6 +85,26 @@ test('the default direct driver handles text selectors, typed inputs, labels, an
   assert.equal(value, '2030-01-02');
 });
 
+test('direct clicks reach targets in shadow roots and still reject covered ones', live, async (t) => {
+  const manager = new SessionManager();
+  t.after(() => manager.closeAll());
+  await manager.open({ engine: 'chromium', executablePath, url: page(`<title>Shadow</title><div id="outer"></div>
+    <script>
+      const inner = outer.attachShadow({ mode: 'open' }).appendChild(document.createElement('div'));
+      inner.attachShadow({ mode: 'open' }).innerHTML = '<button onclick="document.title = this.textContent">Deep</button>'
+        + '<button><slot></slot></button>';
+      inner.append('Slotted');
+      inner.shadowRoot.lastChild.onclick = () => { document.title = 'Slot'; };
+    </script>`) });
+  await manager.click({ target: 'text=Deep' });
+  assert.equal((await manager.eval({ expression: 'document.title' })).value, 'Deep');
+  const ref = (await manager.snapshot()).text.match(/button "Slotted" \[ref=(e\d+)\]/)[1];
+  await manager.click({ target: ref });
+  assert.equal((await manager.eval({ expression: 'document.title' })).value, 'Slot');
+  await manager.eval({ expression: `document.body.insertAdjacentHTML('beforeend', '<div style="position:fixed;inset:0"></div>')` });
+  await assert.rejects(manager.click({ target: 'text=Deep' }), /obscures/);
+});
+
 test('a warm browser is adopted by a matching open and closed otherwise', posix, async (t) => {
   for (const driver of ['direct', 'playwright']) {
     const browser = await countedBrowser(t);

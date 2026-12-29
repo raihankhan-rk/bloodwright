@@ -448,8 +448,17 @@ class DirectElement {
       const point = await this.#point(id);
       await this.page.send('Input.dispatchMouseEvent', { ...point, type: 'mouseMoved' });
       const receivesClick = await this.#call(id, function (x, y) {
-        const hit = this.ownerDocument.elementFromPoint(x, y);
-        return hit === this || this.contains(hit);
+        const roots = [];
+        for (let root = this.getRootNode(); root.host; root = root.host.getRootNode()) roots.unshift(root);
+        let hit = this.ownerDocument.elementFromPoint(x, y);
+        for (const root of roots) {
+          if (hit !== root.host) break;
+          hit = root.elementFromPoint(x, y);
+        }
+        for (let node = hit; node; node = node.assignedSlot ?? node.parentNode ?? node.host) {
+          if (node === this) return true;
+        }
+        return false;
       }, point.x, point.y);
       if (!receivesClick) throw new Error('Cannot click target: another element obscures it');
       await Promise.all(['mousePressed', 'mouseReleased'].map(type =>

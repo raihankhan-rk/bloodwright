@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -1215,4 +1216,117 @@ setInterval(() => {}, 1000);
       catch (error) { if (error.code !== 'ESRCH') throw error; }
     }
   }
+});
+
+test('runner recycled contexts clear storage, cookies, and history between tests and fail closed on hover layout shift', live, async (t) => {
+  const server = createServer((req, res) => {
+    res.setHeader('content-type', 'text/html');
+    res.end(`<!doctype html><style>
+      #wrap { position: relative; width: 220px; height: 160px; }
+      #btn { position: absolute; left: 20px; top: 20px; width: 120px; height: 40px; }
+      #wrap:hover #btn { transform: translateY(60px); }
+    </style><div id="wrap"><button id="btn">Shift on hover</button></div>
+    <script>
+      window.clicks = 0;
+      document.querySelector('#btn').addEventListener('click', () => { window.clicks++; });
+    </script>`);
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => server.close());
+  const origin = `http://127.0.0.1:${server.address().port}`;
+  const { path } = await spec(t, `
+    import assert from 'node:assert/strict';
+    import { test } from '@playwright/test';
+    test('writes origin state and re-targets hover-shifted button', async ({ page }) => {
+      await page.goto(${JSON.stringify(origin)});
+      await page.evaluate(() => {
+        localStorage.setItem('leak', '1');
+        sessionStorage.setItem('sleak', '1');
+        document.cookie = 'cleak=1; path=/';
+        history.pushState({}, '', '/pushed');
+      });
+      await page.locator('#btn').click({ timeout: 2000 });
+      assert.equal(await page.evaluate('window.clicks'), 1);
+    });
+    test('sees clean state after recycle', async ({ page }) => {
+      await page.goto(${JSON.stringify(origin)});
+      const state = await page.evaluate(() => ({
+        ls: localStorage.getItem('leak'),
+        ss: sessionStorage.getItem('sleak'),
+        cookie: document.cookie,
+        path: location.pathname,
+      }));
+      assert.deepEqual(state, { ls: null, ss: null, cookie: '', path: '/' });
+    });
+  `);
+  const { stdout } = await run(path, '--workers', '1', '--executable-path', executablePath);
+  assert.match(stdout, /2 passed, 0 failed, 0 skipped/);
+});
+
+test('runner fails closed on file: origins, preserves native timer semantics, and waits for hover CSS transitions', live, async (t) => {
+  const { path, root } = await spec(t, `
+    import assert from 'node:assert/strict';
+    import { test } from '@playwright/test';
+
+    const fileUrl = new URL('./fixture.html', import.meta.url).href;
+
+    test('writes localStorage on file: origin and checks native timer metadata + BigInt/valueOf validation', async ({ page }) => {
+      await page.goto(fileUrl);
+      const check = await page.evaluate(() => {
+        localStorage.setItem('fileLeak', 'first test');
+        let bigintThrew = false;
+        try { setTimeout(() => {}, 1n); } catch (err) { bigintThrew = err instanceof TypeError; }
+        let valueOfCalls = 0;
+        const id = setTimeout(() => {}, { valueOf() { valueOfCalls++; return 5000; } });
+        clearTimeout(id);
+        return {
+          bigintThrew,
+          valueOfCalls,
+          stLen: setTimeout.length,
+          stName: setTimeout.name,
+          siLen: setInterval.length,
+          siName: setInterval.name,
+          rafLen: requestAnimationFrame.length,
+          rafName: requestAnimationFrame.name,
+        };
+      });
+      assert.deepEqual(check, {
+        bigintThrew: true,
+        valueOfCalls: 1,
+        stLen: 1,
+        stName: 'setTimeout',
+        siLen: 1,
+        siName: 'setInterval',
+        rafLen: 1,
+        rafName: 'requestAnimationFrame',
+      });
+    });
+
+    test('does not leak file: localStorage into the next test on the same worker', async ({ page }) => {
+      await page.goto(fileUrl);
+      assert.equal(await page.evaluate(() => localStorage.getItem('fileLeak')), null);
+    });
+
+    test('waits for CSS :hover transition stability before clicking on a quiet page', async ({ page }) => {
+      await page.goto(fileUrl);
+      await page.locator('#shift-btn').click({ timeout: 3000 });
+      assert.equal(await page.evaluate(() => window.shiftClicks), 1);
+    });
+  `);
+  await writeFile(join(root, 'fixture.html'), `<!doctype html>
+    <style>
+      #box { position: relative; width: 260px; height: 200px; }
+      #shift-btn {
+        position: absolute; left: 20px; top: 20px; width: 120px; height: 36px;
+        transition: transform 80ms linear;
+      }
+      #box:hover #shift-btn { transform: translateY(70px); }
+    </style>
+    <div id="box"><button id="shift-btn">Hover transition</button></div>
+    <script>
+      window.shiftClicks = 0;
+      document.querySelector('#shift-btn').addEventListener('click', () => { window.shiftClicks++; });
+    </script>`);
+  const { stdout } = await run(path, '--workers', '1', '--executable-path', executablePath);
+  assert.match(stdout, /3 passed, 0 failed, 0 skipped/);
 });

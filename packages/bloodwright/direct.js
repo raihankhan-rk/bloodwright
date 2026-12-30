@@ -1,5 +1,5 @@
 import { EventEmitter } from 'node:events';
-import { pipeTransport, webSocketTransport } from './cdp-transport.js';
+import { openRawWebSocketTransport, pipeTransport, webSocketTransport } from './cdp-transport.js';
 import { launchBrowser, launchBrowserPipe, operationTimeout } from './launcher.js';
 
 const maxDiscoveryBytes = 65_536;
@@ -190,6 +190,58 @@ export class CDPClient extends EventEmitter {
     });
   }
 
+  sendBatch(commands, { settled = false } = {}) {
+    const combine = list => (settled ? Promise.allSettled(list) : Promise.all(list));
+    if (!commands.length) return Promise.resolve([]);
+    if (commands.length === 1 || Object.hasOwn(this, 'send') || typeof this.#transport.sendBatch !== 'function') {
+      return combine(commands.map(([method, params = {}, sessionId]) => this.send(method, params, sessionId)));
+    }
+    if (this.#finished || !this.#transport.isOpen()) {
+      const err = new Error('CDP client is closed');
+      return settled ? Promise.resolve(commands.map(() => ({ status: 'rejected', reason: err }))) : Promise.reject(err);
+    }
+    const count = commands.length;
+    const payloads = new Array(count);
+    const ids = new Array(count);
+    const baseId = this.#id;
+    try {
+      for (let i = 0; i < count; i++) {
+        const [method, params = {}, sessionId] = commands[i];
+        const id = baseId + i + 1;
+        ids[i] = id;
+        payloads[i] = JSON.stringify({ id, method, params, sessionId });
+      }
+    } catch (error) {
+      return settled ? Promise.resolve(commands.map(() => ({ status: 'rejected', reason: error }))) : Promise.reject(error);
+    }
+    this.#id = baseId + count;
+    const promises = new Array(count);
+    const entries = new Array(count);
+    for (let i = 0; i < count; i++) {
+      const [method] = commands[i];
+      const id = ids[i];
+      promises[i] = new Promise((resolve, reject) => {
+        const timer = this.#timeout ? setTimeout(() => {
+          this.#pending.delete(id);
+          reject(new Error('CDP command timed out: ' + method));
+        }, this.#timeout) : undefined;
+        const entry = { resolve, reject, timer };
+        entries[i] = entry;
+        this.#pending.set(id, entry);
+      });
+    }
+    try {
+      this.#transport.sendBatch(payloads);
+    } catch (error) {
+      for (let i = 0; i < count; i++) {
+        this.#pending.delete(ids[i]);
+        clearTimeout(entries[i].timer);
+        entries[i].reject(error);
+      }
+    }
+    return combine(promises);
+  }
+
   async close() {
     if (this.#closing) return this.#closing;
     if (this.#local?.persistentProfile && !this.#finished) {
@@ -212,8 +264,10 @@ export class CDPClient extends EventEmitter {
 
 async function connect(endpoint, timeout, local, signal) {
   const url = await discoverWebSocket(endpoint, timeout, signal);
-  const socket = await openWebSocket(url, timeout, signal);
-  return new CDPClient(socket, timeout, local);
+  const transport = url.protocol === 'ws:'
+    ? await openRawWebSocketTransport(url, timeout, signal)
+    : await openWebSocket(url, timeout, signal);
+  return new CDPClient(transport, timeout, local);
 }
 
 async function launchPipe(options, timeout, signal) {

@@ -136,10 +136,14 @@ export async function launchDirectSession(options) {
 
 export class DirectPage extends EventEmitter {
   #session;
+  #sessionIdValue;
   #childSessions = new Map();
   #frame = {};
   #frameId;
   #url = 'about:blank';
+  #visitedOrigins = new Set();
+  #sawSubframe = false;
+  #sawNonHttpOrigin = false;
   #lifetime = new AbortController();
 
   constructor(client, targetId) {
@@ -166,15 +170,14 @@ export class DirectPage extends EventEmitter {
     }
   }
 
-  async #attach(commands) {
-    const { sessionId } = await this.client.send('Target.attachToTarget', { targetId: this.targetId, flatten: true });
-    if (this.isClosed()) throw new Error('Tab is closed');
+  #bindEvents(sessionId) {
     const onEvent = message => {
       const parentSessionId = message.sessionId;
       if (parentSessionId !== sessionId && !this.#childSessions.has(parentSessionId)) return;
       const { method, params } = message;
       if (method === 'Target.attachedToTarget' && params.targetInfo.type === 'iframe') {
         const { sessionId: childId, targetInfo: { targetId, url } } = params;
+        this.#sawSubframe = true;
         const ready = this.#autoAttach(childId).catch(() => {});
         this.#childSessions.set(childId, {
           sessionId: childId, targetId, frameId: targetId, url, parentSessionId, ready,
@@ -185,10 +188,20 @@ export class DirectPage extends EventEmitter {
       if (method === 'Page.javascriptDialogOpening' && params.hasBrowserHandler !== false) {
         void this.client.send('Page.handleJavaScriptDialog', { accept: false }, sessionId).catch(() => {});
       }
-      if (method === 'Page.frameNavigated' && !params.frame.parentId) {
-        this.#frameId = params.frame.id;
-        this.#url = params.frame.url + (params.frame.urlFragment ?? '');
-        this.emit('framenavigated', this.#frame);
+      if (method === 'Page.frameNavigated') {
+        const frameUrl = params.frame?.url;
+        if (typeof frameUrl === 'string' && frameUrl !== '' && frameUrl !== 'about:blank') {
+          const m = /^(https?:\/\/[^/?#]+)/i.exec(frameUrl);
+          if (m) this.#visitedOrigins.add(m[1].toLowerCase());
+          else this.#sawNonHttpOrigin = true;
+        }
+        if (params.frame.parentId) {
+          this.#sawSubframe = true;
+        } else {
+          this.#frameId = params.frame.id;
+          this.#url = params.frame.url + (params.frame.urlFragment ?? '');
+          this.emit('framenavigated', this.#frame);
+        }
       }
       if (method === 'Page.navigatedWithinDocument' && params.frameId === this.#frameId) {
         this.#url = params.url;
@@ -198,16 +211,58 @@ export class DirectPage extends EventEmitter {
     };
     this.client.on('event', onEvent);
     this.#lifetime.signal.addEventListener('abort', () => this.client.off('event', onEvent), { once: true });
-    const [, , { frameTree: { frame } }] = await Promise.all([
-      this.client.send('Page.enable', {}, sessionId),
-      this.client.send('Page.setLifecycleEventsEnabled', { enabled: true }, sessionId),
-      this.client.send('Page.getFrameTree', {}, sessionId),
-      this.#autoAttach(sessionId),
-      ...commands.map(([method, params]) => this.client.send(method, params, sessionId)),
-    ]);
+  }
+
+  #clientSendBatch(commands, options) {
+    if (typeof this.client.sendBatch === 'function') return this.client.sendBatch(commands, options);
+    const promises = commands.map(([method, params, sessionId]) => this.client.send(method, params, sessionId));
+    return options?.settled ? Promise.allSettled(promises) : Promise.all(promises);
+  }
+
+  async #attach(commands) {
+    const { sessionId } = await this.client.send('Target.attachToTarget', { targetId: this.targetId, flatten: true });
+    if (this.isClosed()) throw new Error('Tab is closed');
+    this.#sessionIdValue = sessionId;
+    this.#bindEvents(sessionId);
+    const batch = [
+      ['Page.enable', {}, sessionId],
+      ['Page.setLifecycleEventsEnabled', { enabled: true }, sessionId],
+      ['Page.getFrameTree', {}, sessionId],
+      ['Target.setAutoAttach', {
+        autoAttach: true, waitForDebuggerOnStart: false, flatten: true, filter: [{ type: 'iframe' }],
+      }, sessionId],
+      ...commands.map(([method, params]) => [method, params, sessionId]),
+    ];
+    const results = await this.#clientSendBatch(batch, { settled: true });
+    for (let i = 0; i < results.length; i++) {
+      const outcome = results[i];
+      if (outcome.status === 'rejected') {
+        if (i === 3 && outcome.reason?.code === -32601) continue;
+        throw outcome.reason;
+      }
+    }
+    const { frameTree: { frame } } = results[2].value;
     this.#frameId = frame.id;
     this.#url = frame.url + (frame.urlFragment ?? '');
     return sessionId;
+  }
+
+  attachExisting(sessionId, frameId, url = 'about:blank') {
+    this.#sessionIdValue = sessionId;
+    this.#frameId = frameId;
+    this.#url = url;
+    this.#bindEvents(sessionId);
+    this.#session = Promise.resolve(sessionId);
+  }
+
+  sessionInfo() {
+    return {
+      sessionId: this.#sessionIdValue,
+      frameId: this.#frameId,
+      origins: [...this.#visitedOrigins],
+      sawSubframe: this.#sawSubframe,
+      sawNonHttpOrigin: this.#sawNonHttpOrigin,
+    };
   }
 
   async attach(commands = []) {
@@ -217,6 +272,11 @@ export class DirectPage extends EventEmitter {
 
   async send(method, params, onDispatch) {
     return this.client.send(method, params, await this.attach(), onDispatch);
+  }
+
+  async sendBatch(commands) {
+    const sessionId = await this.attach();
+    return this.#clientSendBatch(commands.map(([method, params = {}]) => [method, params, sessionId]));
   }
 
   async oopifSessions() {

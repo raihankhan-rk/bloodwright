@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import { readFile, stat } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -8,6 +9,245 @@ import { matchesAriaSnapshot, parseAriaSnapshot } from './runner-aria.js';
 import { PageRoutes } from './runner-route.js';
 import { assertions } from './runner-config.js';
 import { Clock } from './runner-clock.js';
+
+function buildMotionTrackerSource(ev) {
+  const q = JSON.stringify(ev + '_q');
+  const p = JSON.stringify(ev + '_p');
+  const h = JSON.stringify(ev + '_h');
+  const ei = JSON.stringify(ev + '_i');
+  const eo = JSON.stringify(ev + '_o');
+  return `(() => {
+  'use strict';
+  if (typeof window === 'undefined' || typeof document === 'undefined') return;
+  if (typeof location !== 'undefined' && location.href === 'about:blank') return;
+  const _rApply = Reflect.apply;
+  const _defProps = Object.defineProperties;
+  const _perf = window.performance;
+  const _pNow = (_perf && typeof Performance !== 'undefined' && Performance.prototype.now) ? Performance.prototype.now : () => Date.now();
+  const _now = () => (_perf ? _rApply(_pNow, _perf, []) : Date.now());
+  const _raf = window.requestAnimationFrame;
+  const _caf = window.cancelAnimationFrame;
+  const _st  = window.setTimeout;
+  const _ct  = window.clearTimeout;
+  const _si  = window.setInterval;
+  const _ci  = window.clearInterval;
+  const _pd  = Event.prototype.preventDefault;
+  const _sAdd = Set.prototype.add;
+  const _sDel = Set.prototype.delete;
+  const _sHas = Set.prototype.has;
+  const _sSize = Object.getOwnPropertyDescriptor(Set.prototype, 'size').get;
+  const _toLow = String.prototype.toLowerCase;
+  const _slice = Array.prototype.slice;
+  const _toNum = Number;
+  const _isFin = Number.isFinite;
+  const _preserveMeta = (wrapped, orig) => {
+    try {
+      _defProps(wrapped, {
+        name: { value: orig.name, configurable: true },
+        length: { value: orig.length, configurable: true },
+      });
+    } catch {}
+    return wrapped;
+  };
+  const _classifyDelay = (hasDelay, raw) => {
+    if (!hasDelay || raw === undefined || raw === null) return { isShort: true, ms: 0 };
+    if (typeof raw === 'number') {
+      const isShort = !_isFin(raw) || raw <= 250 || raw > 2147483647;
+      return { isShort, ms: raw };
+    }
+    if (typeof raw === 'string') {
+      const ms = _toNum(raw);
+      const isShort = !_isFin(ms) || ms <= 250 || ms > 2147483647;
+      return { isShort, ms };
+    }
+    if (typeof raw === 'boolean') return { isShort: true, ms: raw ? 1 : 0 };
+    // Never coerce BigInt, Symbol, or objects (which may have side-effecting valueOf/toString)
+    // ahead of native WebIDL validation; fail closed by treating them as short timers if native accepts them.
+    return { isShort: true, ms: 0 };
+  };
+  const _addEL = typeof EventTarget !== 'undefined' ? EventTarget.prototype.addEventListener : null;
+  const _hoverNames = new Set([
+    'mousemove','mouseenter','mouseover','mouseleave','mouseout',
+    'pointermove','pointerenter','pointerover','pointerleave','pointerout',
+  ]);
+  const activeRafs = new Set();
+  const activeShort = new Set();
+  const activeIntv = new Set();
+  let lastRafAt = -1e9, lastTimerAt = -1e9, lastScrollAt = -1e9, internalDepth = 0;
+  let hasHoverListener = false, hasShadow = false;
+  if (typeof _addEL === 'function') {
+    const wrappedAddEL = {
+      addEventListener(type, listener) {
+        if (internalDepth === 0) {
+          if (typeof type !== 'string') hasHoverListener = true;
+          else if (_rApply(_sHas, _hoverNames, [_rApply(_toLow, type, [])])) hasHoverListener = true;
+        }
+        return _rApply(_addEL, this, arguments);
+      }
+    }.addEventListener;
+    EventTarget.prototype.addEventListener = _preserveMeta(wrappedAddEL, _addEL);
+  }
+  const _hoverProps = [
+    'onmousemove','onmouseenter','onmouseover','onmouseleave','onmouseout',
+    'onpointermove','onpointerenter','onpointerover','onpointerleave','onpointerout',
+  ];
+  const _wrapDom0Host = host => {
+    if (!host) return;
+    for (let i = 0; i < _hoverProps.length; i++) {
+      const prop = _hoverProps[i];
+      const desc = Object.getOwnPropertyDescriptor(host, prop);
+      if (desc && desc.configurable && typeof desc.set === 'function') {
+        const origGet = desc.get;
+        const origSet = desc.set;
+        Object.defineProperty(host, prop, {
+          configurable: true,
+          enumerable: desc.enumerable,
+          get: origGet,
+          set(v) {
+            if (v != null) hasHoverListener = true;
+            return _rApply(origSet, this, [v]);
+          },
+        });
+      }
+    }
+  };
+  _wrapDom0Host(typeof HTMLElement !== 'undefined' && HTMLElement.prototype);
+  _wrapDom0Host(typeof SVGElement !== 'undefined' && SVGElement.prototype);
+  _wrapDom0Host(typeof Element !== 'undefined' && Element.prototype);
+  _wrapDom0Host(typeof Document !== 'undefined' && Document.prototype);
+  _wrapDom0Host(typeof Window !== 'undefined' && Window.prototype);
+  _wrapDom0Host(window);
+  if (typeof Element !== 'undefined') {
+    const _origAttach = Element.prototype.attachShadow;
+    if (typeof _origAttach === 'function') {
+      Element.prototype.attachShadow = _preserveMeta({
+        attachShadow(init) {
+          hasShadow = true;
+          return _rApply(_origAttach, this, arguments);
+        }
+      }.attachShadow, _origAttach);
+    }
+    const _origSetHtml = Element.prototype.setHTMLUnsafe;
+    if (typeof _origSetHtml === 'function') {
+      Element.prototype.setHTMLUnsafe = _preserveMeta({
+        setHTMLUnsafe(html) {
+          hasShadow = true;
+          return _rApply(_origSetHtml, this, arguments);
+        }
+      }.setHTMLUnsafe, _origSetHtml);
+    }
+  }
+  if (typeof _raf === 'function') {
+    window.requestAnimationFrame = _preserveMeta(function requestAnimationFrame(cb) {
+      const recv = this == null ? window : this;
+      if (internalDepth > 0 || typeof cb !== 'function') return _rApply(_raf, recv, arguments);
+      let id = 0;
+      id = _rApply(_raf, recv, [function(ts) {
+        _rApply(_sDel, activeRafs, [id]);
+        lastRafAt = _now();
+        try { return cb(ts); } finally { lastRafAt = _now(); }
+      }]);
+      if (id) _rApply(_sAdd, activeRafs, [id | 0]);
+      return id;
+    }, _raf);
+  }
+  if (typeof _caf === 'function') {
+    window.cancelAnimationFrame = _preserveMeta(function cancelAnimationFrame(id) {
+      _rApply(_sDel, activeRafs, [id | 0]);
+      return _rApply(_caf, this == null ? window : this, arguments);
+    }, _caf);
+  }
+  if (typeof _st === 'function') {
+    window.setTimeout = _preserveMeta(function setTimeout(cb) {
+      const recv = this == null ? window : this;
+      if (internalDepth > 0) return _rApply(_st, recv, arguments);
+      const hasDelay = arguments.length >= 2;
+      const rawDelay = hasDelay ? arguments[1] : undefined;
+      const { isShort, ms } = _classifyDelay(hasDelay, rawDelay);
+      if (typeof cb !== 'function') {
+        const id = _rApply(_st, recv, arguments);
+        if (isShort) {
+          const clamped = (!_isFin(ms) || ms < 0 || ms > 2147483647) ? 0 : ms;
+          const exp = _now() + clamped;
+          if (exp > lastTimerAt) lastTimerAt = exp;
+        }
+        return id;
+      }
+      const args = arguments.length > 2 ? _rApply(_slice, arguments, [2]) : null;
+      let id = 0;
+      const wrapped = function() {
+        if (isShort) _rApply(_sDel, activeShort, [id]);
+        lastTimerAt = _now();
+        try { return args ? _rApply(cb, window, args) : _rApply(cb, window, []); } finally { lastTimerAt = _now(); }
+      };
+      id = _rApply(_st, recv, hasDelay ? [wrapped, rawDelay] : [wrapped]);
+      if (isShort && id) _rApply(_sAdd, activeShort, [id | 0]);
+      return id;
+    }, _st);
+  }
+  if (typeof _ct === 'function') {
+    window.clearTimeout = _preserveMeta(function clearTimeout(id) {
+      const n = id | 0;
+      _rApply(_sDel, activeShort, [n]);
+      _rApply(_sDel, activeIntv, [n]);
+      return _rApply(_ct, this == null ? window : this, arguments);
+    }, _ct);
+  }
+  if (typeof _si === 'function') {
+    window.setInterval = _preserveMeta(function setInterval(cb) {
+      const recv = this == null ? window : this;
+      if (internalDepth > 0) return _rApply(_si, recv, arguments);
+      const hasDelay = arguments.length >= 2;
+      const rawDelay = hasDelay ? arguments[1] : undefined;
+      const { isShort } = _classifyDelay(hasDelay, rawDelay);
+      let id = 0;
+      if (typeof cb === 'function') {
+        const args = arguments.length > 2 ? _rApply(_slice, arguments, [2]) : null;
+        const wrapped = function() {
+          lastTimerAt = _now();
+          try { return args ? _rApply(cb, window, args) : _rApply(cb, window, []); } finally { lastTimerAt = _now(); }
+        };
+        id = _rApply(_si, recv, hasDelay ? [wrapped, rawDelay] : [wrapped]);
+      } else {
+        id = _rApply(_si, recv, arguments);
+      }
+      if (isShort && id) _rApply(_sAdd, activeIntv, [id | 0]);
+      return id;
+    }, _si);
+  }
+  if (typeof _ci === 'function') {
+    window.clearInterval = _preserveMeta(function clearInterval(id) {
+      const n = id | 0;
+      _rApply(_sDel, activeIntv, [n]);
+      _rApply(_sDel, activeShort, [n]);
+      return _rApply(_ci, this == null ? window : this, arguments);
+    }, _ci);
+  }
+  internalDepth++;
+  try {
+    window.addEventListener('scroll', ev => {
+      const t = ev && ev.target;
+      if (t && t.nodeType === 1 && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA')) return;
+      lastScrollAt = _now();
+    }, { capture: true, passive: true });
+    document.addEventListener(${ei}, () => { internalDepth++; });
+    document.addEventListener(${eo}, () => { if (internalDepth > 0) internalDepth--; });
+    document.addEventListener(${p}, ev => { _rApply(_pd, ev, []); });
+    document.addEventListener(${h}, ev => { if (!hasHoverListener && !hasShadow) _rApply(_pd, ev, []); });
+    document.addEventListener(${q}, ev => {
+      const now = _now();
+      if (document.readyState !== 'complete') return;
+      if (document.fonts && document.fonts.status === 'loading') return;
+      if (_rApply(_sSize, activeRafs, []) > 0 || _rApply(_sSize, activeIntv, []) > 0 || _rApply(_sSize, activeShort, []) > 0) return;
+      if (now < lastRafAt || now < lastTimerAt || now < lastScrollAt) return;
+      if ((now - lastRafAt) < 60 || (now - lastTimerAt) < 60 || (now - lastScrollAt) < 60) return;
+      _rApply(_pd, ev, []);
+    });
+  } finally {
+    internalDepth--;
+  }
+})()`;
+}
 
 const assertionTimeout = () => assertions.getStore() ?? 5_000;
 const normalize = value => String(value ?? '').replace(/\s+/g, ' ').trim();
@@ -50,7 +290,7 @@ async function poll(probe, timeout, message, signal, strict = false, intervals) 
   throw new Error(typeof message === 'function' ? message() : message);
 }
 
-async function inspect({ selectors, operation, value, remaining, previous }) {
+async function inspect({ selectors, operation, value, remaining, previous, motionEv, readKey }) {
   const normalize = text => String(text ?? '').replace(/\s+/g, ' ').trim();
   const match = (text, query) => {
     text = normalize(text);
@@ -170,6 +410,18 @@ async function inspect({ selectors, operation, value, remaining, previous }) {
     return { count: 1, css: style.getPropertyValue(value) || String(style[value] ?? '') };
   }
   if (operation === 'read') {
+    if (readKey === 'text') return { count: 1, text: textOf(el) };
+    if (readKey === 'checked') return { count: 1, checked: checked(el) };
+    if (readKey === 'enabled') return { count: 1, enabled: enabled(el) };
+    if (readKey === 'focused') return { count: 1, focused: el.getRootNode().activeElement === el };
+    if (readKey === 'empty') return { count: 1, empty: el.matches('input,textarea') ? el.value === '' : !el.textContent?.trim() };
+    if (readKey === 'value') return { count: 1, value: el.matches('input,textarea,select') ? el.value : undefined };
+    if (readKey === 'attribute') return { count: 1, attribute: value === undefined ? undefined : el.getAttribute(value) };
+    if (readKey === 'innerText') return { count: 1, innerText: el.innerText ?? textOf(el) };
+    if (readKey === 'box') {
+      const { x, y, width, height } = el.getBoundingClientRect();
+      return { count: 1, box: el.getClientRects().length && getComputedStyle(el).visibility === 'visible' ? { x, y, width, height } : null };
+    }
     const { x, y, width, height } = el.getBoundingClientRect();
     return { count: 1, visible: visible(el), enabled: enabled(el), checked: checked(el),
       focused: el.getRootNode().activeElement === el,
@@ -241,40 +493,309 @@ async function inspect({ selectors, operation, value, remaining, previous }) {
     return blocked('element covered by ' + target + ' at (' + x + ', ' + y + ')');
   }
   const sameBox = (a, b) => a.every((value, index) => value === b[index]);
+  const timing = globalThis[Symbol.for('bloodwright.clock')]?.native ?? globalThis;
+  const enterInt = () => { if (motionEv) document.dispatchEvent(new Event(motionEv + '_i')); };
+  const exitInt = () => { if (motionEv) document.dispatchEvent(new Event(motionEv + '_o')); };
+  const internalRaf = cb => { enterInt(); try { return timing.requestAnimationFrame(cb); } finally { exitInt(); } };
+  const internalSt = (cb, ms) => { enterInt(); try { return timing.setTimeout(cb, ms); } finally { exitInt(); } };
+  const rootHasAnim = root => {
+    if (!root || typeof root.getAnimations !== 'function') return false;
+    const anims = root.getAnimations();
+    for (let i = 0; i < anims.length; i++) {
+      if (anims[i].playState === 'running' || anims[i].pending) return true;
+    }
+    return false;
+  };
+  const hasAnim = node => {
+    const seenDocs = new Set();
+    let cur = node;
+    while (cur && cur.nodeType === 1) {
+      const rn = cur.getRootNode ? cur.getRootNode() : cur.ownerDocument;
+      if (rn && !seenDocs.has(rn)) { seenDocs.add(rn); if (rootHasAnim(rn)) return true; }
+      if (cur.ownerDocument && !seenDocs.has(cur.ownerDocument)) { seenDocs.add(cur.ownerDocument); if (rootHasAnim(cur.ownerDocument)) return true; }
+      const next = cur.assignedSlot || cur.parentElement || (cur.getRootNode && cur.getRootNode().host) || null;
+      if (next) { cur = next; continue; }
+      const cw = cur.ownerDocument && cur.ownerDocument.defaultView;
+      cur = (cw && cw !== window.top && cw.frameElement) ? cw.frameElement : null;
+    }
+    return false;
+  };
   if (previous) {
-    return sameBox(previous.box, box()) ? hitTest(previous.point) : blocked('element position not stable');
+    if (!sameBox(previous.box, box())) return blocked('element position not stable');
+    if (previous.recheckHover || hasAnim(el)) {
+      const settled = await new Promise(resolve => {
+        const timer = remaining === undefined ? undefined : internalSt(() => {
+          timing.cancelAnimationFrame(frame);
+          resolve(false);
+        }, Math.max(0, remaining));
+        let frame = internalRaf(() => {
+          const first = box();
+          if (!sameBox(previous.box, first)) {
+            timing.clearTimeout(timer);
+            resolve(false);
+            return;
+          }
+          frame = internalRaf(() => {
+            timing.clearTimeout(timer);
+            resolve(sameBox(first, box()));
+          });
+        });
+      });
+      if (!el.isConnected) return { count: 0 };
+      if (!settled) return blocked('element position not stable');
+    }
+    return hitTest(previous.point);
   }
+  let scrolled = false;
   let initial = hitTest(clickPoint(box()));
   if (initial.reason) {
     el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
+    scrolled = true;
     initial = hitTest(clickPoint(box()));
   }
   if (initial.reason) return initial;
-  const timing = globalThis[Symbol.for('bloodwright.clock')]?.native ?? globalThis;
+  const probeDocMotion = doc => {
+    if (!motionEv || !doc) return 0;
+    const present = new Event(motionEv + '_p', { cancelable: true });
+    doc.dispatchEvent(present);
+    if (!present.defaultPrevented) return 0;
+    if (doc.readyState !== 'complete') return -1;
+    if (doc.fonts && doc.fonts.status === 'loading') return -1;
+    const ev = new Event(motionEv + '_q', { cancelable: true });
+    doc.dispatchEvent(ev);
+    return ev.defaultPrevented ? 1 : -1;
+  };
+  const probeTreeMotion = node => {
+    let w = node.ownerDocument && node.ownerDocument.defaultView;
+    let sawTracked = false;
+    while (w) {
+      const st = probeDocMotion(w.document);
+      if (st < 0) return -1;
+      if (st === 1) sawTracked = true;
+      if (w === window.top) break;
+      if (!w.frameElement) return -1;
+      try { w = w.parent; } catch { return -1; }
+    }
+    return sawTracked ? 1 : 0;
+  };
+  const noHoverEffect = (node, hitPoint) => {
+    if (!motionEv) return false;
+    const hoverProps = ['onmousemove', 'onmouseenter', 'onmouseover', 'onmouseleave', 'onmouseout',
+      'onpointermove', 'onpointerenter', 'onpointerover', 'onpointerleave', 'onpointerout'];
+    const hoverAttrSel = '[onmousemove],[onmouseenter],[onmouseover],[onmouseleave],[onmouseout],'
+      + '[onpointermove],[onpointerenter],[onpointerover],[onpointerleave],[onpointerout]';
+    const safeHoverProps = new Set([
+      'color', 'background-color',
+      'border-color', 'border-top-color', 'border-right-color', 'border-bottom-color', 'border-left-color',
+      'outline-color',
+      'text-decoration', 'text-decoration-line', 'text-decoration-color', 'text-decoration-style', 'text-decoration-thickness',
+      'caret-color', 'cursor', 'accent-color',
+    ]);
+    const isPaintOnlyStyle = style => {
+      if (!style) return false;
+      for (let i = 0; i < style.length; i++) {
+        const prop = style[i];
+        if (!prop || prop.startsWith('--') || !safeHoverProps.has(prop)) return false;
+      }
+      return true;
+    };
+    const splitTopComma = sel => {
+      const parts = [];
+      let cur = '', q = '', esc = false, pd = 0, bd = 0;
+      for (let i = 0; i < sel.length; i++) {
+        const ch = sel[i];
+        if (esc) { cur += ch; esc = false; continue; }
+        if (ch === '\\') { cur += ch; esc = true; continue; }
+        if (q) { cur += ch; if (ch === q) q = ''; continue; }
+        if (ch === '"' || ch === "'") { cur += ch; q = ch; continue; }
+        if (ch === '(') pd++; else if (ch === ')') pd--;
+        else if (ch === '[') bd++; else if (ch === ']') bd--;
+        if (pd === 0 && bd === 0 && ch === ',') { parts.push(cur.trim()); cur = ''; continue; }
+        cur += ch;
+      }
+      if (cur.trim()) parts.push(cur.trim());
+      return parts;
+    };
+    const extractHoverHost = sel => {
+      let q = '', esc = false, pd = 0, bd = 0, hitIdx = -1;
+      for (let i = 0; i < sel.length; i++) {
+        const ch = sel[i];
+        if (esc) { esc = false; continue; }
+        if (ch === '\\') { esc = true; continue; }
+        if (q) { if (ch === q) q = ''; continue; }
+        if (ch === '"' || ch === "'") { q = ch; continue; }
+        if (ch === '(') pd++; else if (ch === ')') pd--;
+        else if (ch === '[') bd++; else if (ch === ']') bd--;
+        if (ch === ':' && /^:hover(?![a-z0-9_-])/i.test(sel.slice(i))) {
+          if (pd !== 0 || bd !== 0 || hitIdx !== -1) return null;
+          hitIdx = i;
+        }
+      }
+      if (hitIdx === -1) return '';
+      const prefix = sel.slice(0, hitIdx).trim();
+      if (!prefix || /[\s>+~]$/.test(prefix)) return '*';
+      return prefix;
+    };
+    const startNode = (hitPoint && document.elementFromPoint(hitPoint.x, hitPoint.y)) || node;
+    const affectedSet = new Set();
+    const addChain = el => {
+      for (let cur = el; cur && cur.nodeType === 1; ) {
+        if (cur.shadowRoot) return false;
+        for (let i = 0; i < hoverProps.length; i++) {
+          if (cur[hoverProps[i]] != null) return false;
+        }
+        affectedSet.add(cur);
+        cur = cur.assignedSlot || cur.parentElement || (cur.getRootNode && cur.getRootNode().host) || null;
+      }
+      return true;
+    };
+    if (!addChain(startNode)) return false;
+    const targetDoc = node.ownerDocument;
+    if (targetDoc) {
+      const prevHovered = targetDoc.querySelectorAll(':hover');
+      for (let i = 0; i < prevHovered.length; i++) {
+        if (!addChain(prevHovered[i])) return false;
+      }
+    }
+    const affectedNodes = [...affectedSet];
+    let w = node.ownerDocument && node.ownerDocument.defaultView;
+    let rulesLeft = 400;
+    const matchesAnyAffected = hostSel => {
+      if (hostSel === '*') return true;
+      for (let i = 0; i < affectedNodes.length; i++) {
+        try { if (affectedNodes[i].matches(hostSel)) return true; }
+        catch { return true; }
+      }
+      return false;
+    };
+    const scanSheet = (sheet, isTopDoc, inHoverScope) => {
+      if (!sheet) return false;
+      let rules;
+      try { rules = sheet.cssRules; } catch { return false; }
+      return scanRules(rules, isTopDoc, inHoverScope);
+    };
+    const scanRules = (rules, isTopDoc, inHoverScope) => {
+      if (!rules) return true;
+      for (let i = 0; i < rules.length; i++) {
+        if (--rulesLeft < 0) return false;
+        const r = rules[i];
+        if (r.type === 3 || ('href' in r && 'styleSheet' in r)) {
+          if (!scanSheet(r.styleSheet, isTopDoc, inHoverScope)) return false;
+          continue;
+        }
+        if (('start' in r || 'end' in r) && (/:hover\b/i.test(r.start || '') || /:hover\b/i.test(r.end || ''))) {
+          return false;
+        }
+        if (inHoverScope && r.style && !isPaintOnlyStyle(r.style)) return false;
+        const hasNested = Boolean(r.cssRules && r.cssRules.length > 0);
+        let childHoverScope = inHoverScope;
+        if (r.selectorText && /:hover\b/i.test(r.selectorText)) {
+          const selfSafe = isPaintOnlyStyle(r.style);
+          if (!selfSafe || hasNested) {
+            if (!isTopDoc) return false;
+            let matchedHost = false;
+            const parts = splitTopComma(r.selectorText);
+            for (let p = 0; p < parts.length; p++) {
+              if (!/:hover\b/i.test(parts[p])) continue;
+              const hostSel = extractHoverHost(parts[p]);
+              if (hostSel === null || matchesAnyAffected(hostSel)) { matchedHost = true; break; }
+            }
+            if (matchedHost) {
+              if (!selfSafe) return false;
+              childHoverScope = true;
+            }
+          }
+        }
+        if (hasNested && !scanRules(r.cssRules, isTopDoc, childHoverScope)) return false;
+      }
+      return true;
+    };
+    while (w) {
+      const doc = w.document;
+      if (!doc) return false;
+      const isTargetDoc = (doc === node.ownerDocument);
+      const hEv = new Event(motionEv + '_h', { cancelable: true });
+      doc.dispatchEvent(hEv);
+      if (!hEv.defaultPrevented) return false;
+      for (let i = 0; i < hoverProps.length; i++) {
+        const k = hoverProps[i];
+        if (w[k] != null || doc[k] != null) return false;
+      }
+      if (doc.querySelector(hoverAttrSel)) return false;
+      if (doc.querySelector('template[shadowrootmode]')) return false;
+      const sheets = doc.styleSheets;
+      if (sheets) {
+        for (let i = 0; i < sheets.length; i++) {
+          if (!scanSheet(sheets[i], isTargetDoc, false)) return false;
+        }
+      }
+      const adopted = doc.adoptedStyleSheets;
+      if (adopted) {
+        for (let i = 0; i < adopted.length; i++) {
+          if (!scanSheet(adopted[i], isTargetDoc, false)) return false;
+        }
+      }
+      if (w === window.top) break;
+      if (!w.frameElement) return false;
+      try { w = w.parent; } catch { return false; }
+    }
+    return true;
+  };
+  const finishStability = (stable, fast = false, recheckHover = false) => {
+    if (!el.isConnected) return { count: 0 };
+    if (!stable) return blocked('element position not stable');
+    if (!visible(el)) return blocked('element not visible');
+    if (operation !== 'hover' && !enabled(el)) return blocked('element disabled');
+    const res = { ...hitTest(clickPoint(stable)), box: stable };
+    if (fast && res.point && (operation === 'click' || operation === 'check')) {
+      res.fastPipeline = true;
+    } else if (recheckHover && res.point && operation !== 'hover') {
+      res.recheckHover = true;
+    }
+    return res;
+  };
+  const animBefore = hasAnim(el);
+  const treeMotion = probeTreeMotion(el);
+  const canFastClick = (operation === 'click' || operation === 'check')
+    && !scrolled && !animBefore && treeMotion === 1;
+  const hoverSafe = canFastClick ? noHoverEffect(el, initial.point) : false;
+  if (canFastClick && hoverSafe) {
+    return finishStability(box(), true, false);
+  }
+  const hoverGuardRejected = canFastClick && !hoverSafe;
   const stable = await new Promise(resolve => {
-    const initialBox = operation === 'click' ? box() : undefined;
-    const timer = remaining === undefined ? undefined : timing.setTimeout(() => {
+    const initialBox = (!scrolled && !animBefore && treeMotion === 0 && !hoverGuardRejected && operation === 'click') ? box() : undefined;
+    const timer = remaining === undefined ? undefined : internalSt(() => {
       timing.cancelAnimationFrame(frame);
       resolve();
     }, Math.max(0, remaining));
     const compare = first => {
-      timing.clearTimeout(timer);
       const second = box();
-      resolve(sameBox(first, second) ? second : undefined);
+      if (!sameBox(first, second)) {
+        timing.clearTimeout(timer);
+        resolve(undefined);
+        return;
+      }
+      if (initialBox && hasAnim(el)) {
+        frame = internalRaf(() => {
+          timing.clearTimeout(timer);
+          const third = box();
+          resolve(sameBox(second, third) ? third : undefined);
+        });
+        return;
+      }
+      timing.clearTimeout(timer);
+      resolve(second);
     };
-    let frame = timing.requestAnimationFrame(() => {
+    let frame = internalRaf(() => {
       if (initialBox) compare(initialBox);
       else {
         const first = box();
-        frame = timing.requestAnimationFrame(() => compare(first));
+        frame = internalRaf(() => compare(first));
       }
     });
   });
-  if (!el.isConnected) return { count: 0 };
-  if (!stable) return blocked('element position not stable');
-  if (!visible(el)) return blocked('element not visible');
-  if (operation !== 'hover' && !enabled(el)) return blocked('element disabled');
-  return { ...hitTest(clickPoint(stable)), box: stable };
+  return finishStability(stable, false, hoverGuardRejected);
 }
 
 function textQuery(value, exact = false) {
@@ -316,7 +837,26 @@ class Mouse {
     return this.#dispatch('mouseReleased', { button, clickCount });
   }
 
-  async click(x, y, { button, clickCount = 1, delay: hold = 0 } = {}) {
+  async click(x, y, { button, clickCount = 1, delay: hold = 0, fastPipeline = false } = {}) {
+    const btn = button === undefined ? 'left' : button;
+    if (!hold && (clickCount === 1 || (fastPipeline && clickCount === 2)) && Object.hasOwn(buttonBits, btn)) {
+      const moveBtn = Object.keys(buttonBits).find(name => this.#buttons & buttonBits[name]) ?? 'none';
+      let buttons = this.#buttons;
+      const cmds = [
+        ['Input.dispatchMouseEvent', { x, y, type: 'mouseMoved', buttons, button: moveBtn }],
+      ];
+      for (let count = 1; count <= clickCount; count++) {
+        buttons |= buttonBits[btn];
+        cmds.push(['Input.dispatchMouseEvent', { x, y, type: 'mousePressed', buttons, button: btn, clickCount: count }]);
+        buttons &= ~buttonBits[btn];
+        cmds.push(['Input.dispatchMouseEvent', { x, y, type: 'mouseReleased', buttons, button: btn, clickCount: count }]);
+      }
+      await this.page.sendBatch(cmds);
+      this.#x = x;
+      this.#y = y;
+      this.#buttons = buttons;
+      return;
+    }
     await this.move(x, y);
     for (let count = 1; count <= clickCount; count++) {
       await this.down({ button, clickCount: count });
@@ -325,8 +865,21 @@ class Mouse {
     }
   }
 
+  async downUp({ button = 'left', clickCount = 1 } = {}) {
+    let buttons = this.#buttons | buttonBits[button];
+    const downParams = { x: this.#x, y: this.#y, type: 'mousePressed', buttons, button, clickCount };
+    buttons &= ~buttonBits[button];
+    const upParams = { x: this.#x, y: this.#y, type: 'mouseReleased', buttons, button, clickCount };
+    await this.page.sendBatch([
+      ['Input.dispatchMouseEvent', downParams],
+      ['Input.dispatchMouseEvent', upParams],
+    ]);
+    this.#buttons = buttons;
+  }
+
   dblclick(x, y, options) { return this.click(x, y, { ...options, clickCount: 2 }); }
   wheel(deltaX, deltaY) { return this.#dispatch('mouseWheel', { deltaX, deltaY }); }
+  hasPressedButtons() { return this.#buttons !== 0; }
 }
 
 const scriptSource = (fn, arg) => typeof fn === 'function'
@@ -343,6 +896,7 @@ function thrown(exceptionDetails) {
 }
 
 const inspectSource = '(' + inspect + ')';
+const isoInspectorSource = "if(typeof location!=='undefined'&&location.href==='about:blank'){}else{globalThis.__bwInspect=" + inspectSource + ';}';
 const callInspector = 'function (args) { return (0, this)(args); }';
 
 function mediaParams({ media, colorScheme, reducedMotion }) {
@@ -359,6 +913,13 @@ export class Page extends DirectPage {
   #clock;
   #inspector;
   #viewport;
+  #motionEv = '_m' + randomBytes(5).toString('hex');
+  #motionPromise;
+  #tainted = false;
+  #isoWorld = '__bw_iso_' + randomBytes(5).toString('hex');
+  #isoInstalled = false;
+  #isoContextId;
+  #isoCreating;
 
   constructor(client, targetId, options, getScope, contextRoutes) {
     super(client, targetId);
@@ -369,8 +930,24 @@ export class Page extends DirectPage {
     this.#clock = new Clock(this, (fn, arg) => this.#addInitScript(scriptSource(fn, arg)));
     this.media = {};
     this.on('protocol', (method, params) => {
-      if (method === 'Runtime.executionContextsCleared'
-          || method === 'Page.frameNavigated' && !params.frame.parentId) {
+      if (method === 'Runtime.executionContextCreated') {
+        const ctx = params?.context;
+        if (ctx?.name === this.#isoWorld && ctx.auxData?.isDefault === false
+            && ctx.auxData?.frameId === this.sessionInfo().frameId) {
+          this.#isoContextId = ctx.id;
+        }
+      } else if (method === 'Runtime.executionContextDestroyed') {
+        if (params?.executionContextId === this.#isoContextId) {
+          this.#isoContextId = undefined;
+          this.#isoCreating = undefined;
+        }
+      } else if (method === 'Runtime.executionContextsCleared') {
+        const inspector = this.#inspector;
+        this.#inspector = undefined;
+        this.#isoContextId = undefined;
+        this.#isoCreating = undefined;
+        if (inspector) void inspector.then(id => this.release(id), () => {});
+      } else if (method === 'Page.frameNavigated' && !params.frame.parentId) {
         const inspector = this.#inspector;
         this.#inspector = undefined;
         if (inspector) void inspector.then(id => this.release(id), () => {});
@@ -426,14 +1003,173 @@ export class Page extends DirectPage {
     }
   }
 
+  static fromSession(client, targetId, sessionId, frameId, options, getScope, contextRoutes, motionEv, motionPromise, isoWorld, isoInstalled) {
+    const page = new Page(client, targetId, options, getScope, contextRoutes);
+    const viewport = options.viewport === undefined ? { width: 1280, height: 720 } : options.viewport;
+    page.#viewport = viewport && { width: viewport.width, height: viewport.height };
+    if (options.colorScheme !== undefined) page.media.colorScheme = options.colorScheme;
+    if (options.reducedMotion !== undefined) page.media.reducedMotion = options.reducedMotion;
+    if (motionEv) page.#motionEv = motionEv;
+    if (motionPromise) page.#motionPromise = motionPromise;
+    if (isoWorld) {
+      page.#isoWorld = isoWorld;
+      page.#isoInstalled = Boolean(isoInstalled);
+    }
+    page.attachExisting(sessionId, frameId, 'about:blank');
+    return page;
+  }
+
+  static async resetForRecycle(client, browserContextId, targetId, sessionId, frameId, origins = []) {
+    let currentFrameId = frameId;
+    const { promise: loaded, resolve: onLoaded, reject: onLoadErr } = Promise.withResolvers();
+    void loaded.catch(() => {});
+    let loaderId;
+    let sawLoad = false;
+    const seenLoaders = new Set();
+    let timedOut = false;
+    const { promise: deadlinePromise, reject: onDeadline } = Promise.withResolvers();
+    void deadlinePromise.catch(() => {});
+    const timer = setTimeout(() => {
+      timedOut = true;
+      const err = new Error('Recycle timed out');
+      onLoadErr(err);
+      onDeadline(err);
+    }, 2000);
+    const onEvent = msg => {
+      if (msg.sessionId !== sessionId) return;
+      if (msg.method === 'Page.javascriptDialogOpening') {
+        const accept = msg.params?.type === 'beforeunload';
+        void client.send('Page.handleJavaScriptDialog', { accept }, sessionId).catch(() => {});
+      } else if (msg.method === 'Page.frameNavigated' && !msg.params.frame?.parentId) {
+        currentFrameId = msg.params.frame.id;
+      } else if (msg.method === 'Page.lifecycleEvent' && msg.params.frameId === currentFrameId && msg.params.name === 'load') {
+        if (loaderId) {
+          if (msg.params.loaderId === loaderId) { sawLoad = true; onLoaded(); }
+        } else {
+          seenLoaders.add(msg.params.loaderId);
+        }
+      }
+    };
+    const onDisc = () => {
+      const err = new Error('CDP disconnected during recycle');
+      onLoadErr(err);
+      onDeadline(err);
+    };
+    client.on('event', onEvent);
+    client.once('disconnect', onDisc);
+    try {
+      const runReset = async () => {
+        const runBatch = (cmds, opts) => (typeof client.sendBatch === 'function'
+          ? client.sendBatch(cmds, opts)
+          : (opts?.settled ? Promise.allSettled : Promise.all).call(Promise, cmds.map(([m, p, s]) => client.send(m, p, s))));
+        const [, navOutcome] = await runBatch([
+          ['Runtime.evaluate', { expression: 'try{sessionStorage.clear();}catch{}' }, sessionId],
+          ['Page.navigate', { url: 'about:blank' }, sessionId],
+        ], { settled: true });
+        if (navOutcome.status === 'rejected') throw navOutcome.reason;
+        const nav = navOutcome.value;
+        if (nav?.errorText) throw new Error(nav.errorText);
+        loaderId = nav?.loaderId;
+        if (loaderId && !sawLoad && !seenLoaders.has(loaderId)) await loaded;
+        if (timedOut) throw new Error('Recycle timed out');
+        const clearBatch = [
+          ['Runtime.evaluate', { expression: "window.name = ''" }, sessionId],
+          ...origins.map(origin => ['Storage.clearDataForOrigin', { origin, storageTypes: 'all' }, sessionId]),
+          ['Storage.clearCookies', { browserContextId }],
+          ['Network.clearBrowserCache', {}, sessionId],
+          ['Browser.resetPermissions', { browserContextId }],
+          ['Page.resetNavigationHistory', {}, sessionId],
+          ['Target.getTargets', {}],
+        ];
+        const results = await runBatch(clearBatch);
+        const targets = results.at(-1)?.targetInfos ?? [];
+        const ctxTargets = targets.filter(t => t.browserContextId === browserContextId);
+        if (ctxTargets.length !== 1 || ctxTargets[0].targetId !== targetId || ctxTargets[0].type !== 'page') {
+          throw new Error('BrowserContext had unexpected targets during recycle');
+        }
+        return { frameId: currentFrameId };
+      };
+      return await Promise.race([runReset(), deadlinePromise]);
+    } finally {
+      clearTimeout(timer);
+      client.off('event', onEvent);
+      client.off('disconnect', onDisc);
+    }
+  }
+
+  #isChromium() {
+    return this.options.engine !== 'blood'
+      && !/(?:^|[\\/])blood-browser(?:\.exe)?$/i.test(this.options.executablePath ?? '');
+  }
+
+  isRecyclable() {
+    if (this.#tainted || this.isClosed() || !this.#isChromium()) return false;
+    if (this.options.storageState !== undefined || this.options.extraHTTPHeaders !== undefined) return false;
+    if (this.mouse.hasPressedButtons()) return false;
+    if (Object.hasOwn(this.client, 'send')) return false;
+    const { sessionId, frameId, sawSubframe, sawNonHttpOrigin } = this.sessionInfo();
+    if (sawSubframe || sawNonHttpOrigin) return false;
+    return Boolean(sessionId && frameId);
+  }
+
+  recycleDescriptor() {
+    const { sessionId, frameId, origins } = this.sessionInfo();
+    return {
+      targetId: this.targetId,
+      sessionId,
+      frameId,
+      origins,
+      motionEv: this.#motionEv,
+      motionPromise: this.#motionPromise ?? null,
+      isoWorld: this.#isoWorld,
+      isoInstalled: this.#isoInstalled,
+    };
+  }
+
+  #ensureMotionTracker() {
+    if (!this.#isChromium()) return Promise.resolve();
+    if (!this.#motionPromise) {
+      const p = this.sendBatch([
+        ['Page.addScriptToEvaluateOnNewDocument', { source: buildMotionTrackerSource(this.#motionEv) }],
+        ['Page.addScriptToEvaluateOnNewDocument', { source: isoInspectorSource, worldName: this.#isoWorld }],
+      ]).then(() => {
+        this.#isoInstalled = true;
+      }, err => {
+        if (this.#motionPromise === p) this.#motionPromise = undefined;
+        throw err;
+      });
+      this.#motionPromise = p;
+    }
+    return this.#motionPromise;
+  }
+
+  async close() {
+    this.#tainted = true;
+    return super.close();
+  }
+
   send(method, params) {
     this.signal?.throwIfAborted();
     return super.send(method, params);
   }
 
-  route(...args) { return this.routing.routes.route(...args); }
-  unroute(...args) { return this.routing.routes.unroute(...args); }
-  unrouteAll() { return this.routing.routes.unrouteAll(); }
+  route(...args) {
+    this.#tainted = true;
+    return this.routing.routes.route(...args);
+  }
+  unroute(...args) {
+    this.#tainted = true;
+    return this.routing.routes.unroute(...args);
+  }
+  unrouteAll() {
+    this.#tainted = true;
+    return this.routing.routes.unrouteAll();
+  }
+
+  sendBatch(commands) {
+    this.signal?.throwIfAborted();
+    return super.sendBatch(commands);
+  }
 
   dispose() {
     this.routing.dispose();
@@ -455,14 +1191,73 @@ export class Page extends DirectPage {
     return result.objectId;
   }
 
+  async #ensureIsoContext() {
+    if (this.#isoContextId !== undefined) return this.#isoContextId;
+    if (!this.#isoCreating) {
+      const creating = (async () => {
+        const frameId = this.sessionInfo().frameId;
+        const { executionContextId } = await this.send('Page.createIsolatedWorld', {
+          frameId, worldName: this.#isoWorld,
+        });
+        await this.send('Runtime.evaluate', {
+          contextId: executionContextId,
+          expression: 'if (!globalThis.__bwInspect) { ' + isoInspectorSource + ' }',
+          returnByValue: true,
+        });
+        if (this.#isoCreating === creating) this.#isoContextId = executionContextId;
+        return executionContextId;
+      })().finally(() => {
+        if (this.#isoCreating === creating) this.#isoCreating = undefined;
+      });
+      this.#isoCreating = creating;
+    }
+    return this.#isoCreating;
+  }
+
   async inspect(args, { returnByValue = true, userGesture = true } = {}) {
+    const payload = this.#motionPromise ? { ...args, motionEv: this.#motionEv } : args;
+    if (returnByValue && this.#isoInstalled && this.#isChromium() && this.url() !== 'about:blank') {
+      const expr = 'globalThis.__bwInspect ? globalThis.__bwInspect(' + JSON.stringify(payload) + ') : { __needIso: true }';
+      for (let attempt = 0; attempt < 2; attempt++) {
+        let contextId = this.#isoContextId;
+        if (contextId === undefined) {
+          try { contextId = await this.#ensureIsoContext(); }
+          catch { break; }
+        }
+        let response;
+        try {
+          response = await this.send('Runtime.evaluate', {
+            contextId, expression: expr, awaitPromise: true, returnByValue: true, userGesture,
+          });
+        } catch (error) {
+          if (this.#isoContextId === contextId) this.#isoContextId = undefined;
+          if (!attempt && /Could not find object with given id|Cannot find context with|Execution context was destroyed/.test(error.message)) {
+            continue;
+          }
+          throw error;
+        }
+        if (response.exceptionDetails) throw thrown(response.exceptionDetails);
+        const val = decode(response.result);
+        if (val && typeof val === 'object' && val.__needIso) {
+          if (this.#isoContextId === contextId) this.#isoContextId = undefined;
+          try {
+            await this.send('Runtime.evaluate', { contextId, expression: isoInspectorSource, returnByValue: true });
+            if (this.#isoContextId === undefined) this.#isoContextId = contextId;
+          } catch {
+            if (this.#isoContextId === contextId) this.#isoContextId = undefined;
+          }
+          continue;
+        }
+        return val;
+      }
+    }
     for (let attempt = 0; ; attempt++) {
       const inspector = this.#inspector ??= this.#installInspector();
       let response;
       try {
         response = await this.send('Runtime.callFunctionOn', {
           objectId: await inspector, functionDeclaration: callInspector,
-          arguments: [{ value: args }], awaitPromise: true, returnByValue, userGesture,
+          arguments: [{ value: payload }], awaitPromise: true, returnByValue, userGesture,
         });
       } catch (error) {
         if (this.#inspector === inspector) this.#inspector = undefined;
@@ -477,6 +1272,7 @@ export class Page extends DirectPage {
   }
 
   async emulateMedia(options = {}) {
+    this.#tainted = true;
     Object.assign(this.media, Object.fromEntries(Object.entries(options).filter(([, value]) => value !== undefined)));
     await this.send('Emulation.setEmulatedMedia', mediaParams(this.media));
   }
@@ -487,16 +1283,19 @@ export class Page extends DirectPage {
   }
 
   async setViewportSize({ width, height }) {
+    this.#tainted = true;
     this.#viewport = { width, height };
     await this.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
   }
 
   async addInitScript(script, arg) {
+    this.#tainted = true;
     if (typeof script === 'object') script = script.content ?? await readFile(script.path, 'utf8');
     await this.#addInitScript(scriptSource(script, arg));
   }
 
   async #addInitScript(source) {
+    this.#tainted = true;
     const { identifier } = await this.send('Page.addScriptToEvaluateOnNewDocument', { source });
     return identifier;
   }
@@ -525,8 +1324,10 @@ export class Page extends DirectPage {
   }
 
   goto(url, { timeout = this.options.timeout } = {}) {
-    return this.trackStep('page.goto()', () =>
-      super.goto(this.options.baseURL ? new URL(url, this.options.baseURL).href : url, { timeout }));
+    return this.trackStep('page.goto()', async () => {
+      await this.#ensureMotionTracker().catch(() => {});
+      return super.goto(this.options.baseURL ? new URL(url, this.options.baseURL).href : url, { timeout });
+    });
   }
 
   reload(options) { return this.trackStep('page.reload()', () => super.reload(options)); }
@@ -590,24 +1391,34 @@ export class Locator {
     }, timeout, () => 'Timed out waiting for ' + step.label + ': ' + step.reason, this.page.signal);
   }
 
-  #find(operation, value, { timeout = this.page.options.timeout } = {}, step) {
-    return this.#retry(() => this.inspect(operation, value), timeout, step);
+  #find(operation, value, { timeout = this.page.options.timeout, readKey } = {}, step) {
+    return this.#retry(() => this.inspect(operation, value, readKey ? { readKey } : undefined), timeout, step);
   }
 
   async #click(operation, value, { timeout = this.page.options.timeout, delay: hold = 0, clickCount = 1, button = 'left' } = {}, step) {
     const deadline = hold && timeout ? performance.now() + timeout : Infinity;
-    const { point } = await this.#retry(async remaining => {
+    const hit = await this.#retry(async remaining => {
       const state = await this.inspect(operation, value, { remaining: Number.isFinite(remaining) ? remaining : undefined });
       if (!state.point) return state;
+      if (state.fastPipeline && operation !== 'hover' && hold === 0 && (clickCount === 1 || clickCount === 2)) {
+        return state;
+      }
       await this.page.mouse.move(state.point.x, state.point.y);
-      const moved = await this.inspect(operation, value, { previous: state });
-      // Hovering is complete once the pointer arrives, even if that removed the target.
+      const moved = await this.inspect(operation, value, {
+        previous: state,
+        remaining: Number.isFinite(remaining) ? remaining : undefined,
+      });
       return operation === 'hover' && moved.count === 0 ? state : moved;
     }, timeout, step);
+    const { point, fastPipeline } = hit;
     if (!point || operation === 'hover') return;
     const { mouse } = this.page;
+    if (fastPipeline && hold === 0 && (clickCount === 1 || clickCount === 2)) {
+      await mouse.click(point.x, point.y, { button, clickCount, fastPipeline: true });
+      return;
+    }
     if (operation === 'click' && hold === 0 && clickCount === 1) {
-      await Promise.all([mouse.down({ button }), mouse.up({ button })]);
+      await mouse.downUp({ button });
     } else {
       const timedOut = () => new Error('Timed out waiting for ' + step.label);
       for (let count = 1; count <= clickCount; count++) {
@@ -801,7 +1612,7 @@ export class Locator {
   #check(checked, options) {
     return this.#step(checked ? 'check' : 'uncheck', async step => {
       await this.#click('check', checked, options, step);
-      if ((await this.#find('read', undefined, options, step)).checked !== checked) {
+      if ((await this.#find('read', undefined, { ...options, readKey: 'checked' }, step)).checked !== checked) {
         throw new Error('Click did not change the checked state');
       }
     });
@@ -809,7 +1620,7 @@ export class Locator {
   check(options) { return this.#check(true, options); }
   uncheck(options) { return this.#check(false, options); }
   #read(method, key, attribute, options) {
-    return this.#step(method, async step => (await this.#find('read', attribute, options, step))[key]);
+    return this.#step(method, async step => (await this.#find('read', attribute, { ...options, readKey: key }, step))[key]);
   }
   textContent(options) { return this.#read('textContent', 'text', undefined, options); }
   innerText(options) { return this.#read('innerText', 'innerText', undefined, options); }

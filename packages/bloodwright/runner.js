@@ -400,11 +400,18 @@ function browserOptions({ timeout, shareBrowser: _, expectTimeout: _expect, retr
   return { ...options, timeout: timeout && Math.max(timeout, 30_000) };
 }
 
+function sameEmulationOptions(a = {}, b = {}) {
+  const va = a.viewport, vb = b.viewport;
+  const sameVp = (va === vb) || (Boolean(va && vb) && va.width === vb.width && va.height === vb.height);
+  return sameVp && a.colorScheme === b.colorScheme && a.reducedMotion === b.reducedMotion;
+}
+
 async function execute(units, options, workerIndex, shutdown, shared = false) {
   const results = [];
   const { timeout, retries = 0 } = options;
   const browsers = new Map();
   const browserFixtures = new Map();
+  let recycled = null;
   function getBrowser(headless) {
     if (!browsers.has(headless)) {
       const launch = { ...browserOptions(options), headless };
@@ -414,6 +421,12 @@ async function execute(units, options, workerIndex, shutdown, shared = false) {
     }
     return browsers.get(headless);
   }
+  const disposeRecycled = async slot => {
+    if (!slot) return;
+    await slot.ready.catch(() => {});
+    const client = await browsers.get(slot.headless)?.catch(() => {});
+    await client?.send('Target.disposeBrowserContext', { browserContextId: slot.browserContextId }).catch(() => {});
+  };
   function browserFor(headless) {
     if (!browserFixtures.has(headless)) browserFixtures.set(headless, {
       newContext: pageOptions => newContext(browserFixtures.get(headless), headless, pageOptions),
@@ -425,8 +438,9 @@ async function execute(units, options, workerIndex, shutdown, shared = false) {
     const { browserContextId } = await client.send('Target.createBrowserContext', { disposeOnDetach: true });
     const pages = new Set();
     const routes = new Routes(pageOptions.baseURL, () => Promise.all([...pages].map(page => page.routing.update())));
-    const createPage = contextRoutes => Page.create(client, browserContextId, { timeout, ...pageOptions },
-      () => runtime.getStore(), contextRoutes);
+    const createPage = contextRoutes => Page.create(client, browserContextId, {
+      timeout, engine: options.engine, executablePath: options.executablePath, ...pageOptions,
+    }, () => runtime.getStore(), contextRoutes);
     let closing;
     const context = {
       browser: () => browserValue,
@@ -461,6 +475,9 @@ async function execute(units, options, workerIndex, shutdown, shared = false) {
   }
   let closeError;
   const closeBrowser = async () => {
+    const slot = recycled;
+    recycled = null;
+    await disposeRecycled(slot);
     const closed = await Promise.allSettled([...browsers.values()].map(async browser => {
       const client = await browser.catch(error => {
         if (shutdown.signal.aborted && error !== shutdown.signal.reason) throw error;
@@ -486,12 +503,132 @@ async function execute(units, options, workerIndex, shutdown, shared = false) {
     const cache = new Map();
     const instances = [];
     let context, opening, page;
+    let managedContext = null;
 
     const pageOptions = Object.assign({ timeout }, options.use, ...entry.groups.map(group => group.options));
     const headless = options.cliHeadless ?? pageOptions.headless ?? options.headless ?? true;
+    const defaultBrowser = browserFor(headless);
     function getContext(browserFixture) {
       return opening ??= runtime.getStore().withoutDeadline(() => runtime.exit(async () => {
         shutdown.signal.throwIfAborted();
+        const recyclableOpts = pageOptions.storageState === undefined && pageOptions.extraHTTPHeaders === undefined;
+        if (browserFixture === defaultBrowser && recyclableOpts) {
+          const client = await getBrowser(headless);
+          const slot = recycled;
+          if (slot && slot.headless === headless && sameEmulationOptions(slot.pageOptions, pageOptions)) {
+            recycled = null;
+            try {
+              const { frameId } = await slot.ready;
+              let primaryUsed = false;
+              let extraPages = false;
+              let primaryPage = null;
+              let explicitClose = false;
+              let routesTouched = false;
+              const pages = new Set();
+              const routes = new Routes(pageOptions.baseURL, () => Promise.all([...pages].map(p => p.routing.update())));
+              let closing;
+              const ctx = {
+                browser: () => defaultBrowser,
+                async newPage() {
+                  if (closing) throw new Error('Browser context is closed');
+                  if (!primaryUsed) {
+                    primaryUsed = true;
+                    const p = Page.fromSession(
+                      client, slot.targetId, slot.sessionId, frameId,
+                      { timeout, engine: options.engine, executablePath: options.executablePath, ...pageOptions },
+                      () => runtime.getStore(),
+                      routes,
+                      slot.motionEv, slot.motionPromise, slot.isoWorld, slot.isoInstalled,
+                    );
+                    primaryPage = p;
+                    pages.add(p);
+                    p.context = () => ctx;
+                    await p.routing.update();
+                    return p;
+                  }
+                  extraPages = true;
+                  const p = await Page.create(client, slot.browserContextId, {
+                    timeout, engine: options.engine, executablePath: options.executablePath, ...pageOptions,
+                  }, () => runtime.getStore(), routes);
+                  pages.add(p);
+                  p.context = () => ctx;
+                  await p.routing.update();
+                  return p;
+                },
+                route: (...args) => { routesTouched = true; return routes.route(...args); },
+                unroute: (...args) => { routesTouched = true; return routes.unroute(...args); },
+                unrouteAll: () => { routesTouched = true; return routes.unrouteAll(); },
+                storageState: opts => saveStorageState(client, slot.browserContextId, pages, opts),
+                close() {
+                  explicitClose = true;
+                  return closing ??= (async () => {
+                    for (const p of pages) p.dispose();
+                    await client.send('Target.disposeBrowserContext', { browserContextId: slot.browserContextId });
+                    checkErrors([...pages].flatMap(p => p.routing.errors));
+                  })();
+                },
+              };
+              managedContext = {
+                browserContextId: slot.browserContextId,
+                client,
+                headless,
+                getPrimary: () => primaryPage,
+                canRecycle: () => !explicitClose && !extraPages && !routesTouched
+                  && Boolean(primaryPage?.isRecyclable()) && primaryPage.routing.errors.length === 0,
+              };
+              return context = ctx;
+            } catch {
+              await client.send('Target.disposeBrowserContext', { browserContextId: slot.browserContextId }).catch(() => {});
+            }
+          } else if (slot) {
+            recycled = null;
+            void disposeRecycled(slot);
+          }
+          const { browserContextId } = await client.send('Target.createBrowserContext', { disposeOnDetach: true });
+          let primaryPage = null;
+          let extraPages = false;
+          let explicitClose = false;
+          let routesTouched = false;
+          const pages = new Set();
+          const routes = new Routes(pageOptions.baseURL, () => Promise.all([...pages].map(p => p.routing.update())));
+          let closing;
+          const ctx = {
+            browser: () => defaultBrowser,
+            async newPage() {
+              if (closing) throw new Error('Browser context is closed');
+              const p = await Page.create(client, browserContextId, {
+                timeout, engine: options.engine, executablePath: options.executablePath, ...pageOptions,
+              }, () => runtime.getStore(), routes);
+              if (!primaryPage) primaryPage = p;
+              else extraPages = true;
+              pages.add(p);
+              p.context = () => ctx;
+              await p.routing.update();
+              return p;
+            },
+            route: (...args) => { routesTouched = true; return routes.route(...args); },
+            unroute: (...args) => { routesTouched = true; return routes.unroute(...args); },
+            unrouteAll: () => { routesTouched = true; return routes.unrouteAll(); },
+            storageState: opts => saveStorageState(client, browserContextId, pages, opts),
+            close() {
+              explicitClose = true;
+              return closing ??= (async () => {
+                for (const p of pages) p.dispose();
+                await client.send('Target.disposeBrowserContext', { browserContextId });
+                checkErrors([...pages].flatMap(p => p.routing.errors));
+              })();
+            },
+          };
+          managedContext = {
+            browserContextId,
+            client,
+            headless,
+            getPrimary: () => primaryPage,
+            canRecycle: () => !explicitClose && !extraPages && !routesTouched
+              && Boolean(primaryPage?.isRecyclable()) && primaryPage.routing.errors.length === 0,
+          };
+          return context = ctx;
+        }
         return context = await browserFixture.newContext(pageOptions);
       }));
     }
@@ -565,6 +702,24 @@ async function execute(units, options, workerIndex, shutdown, shared = false) {
       async close(errors) {
         await tearDown(instances, errors, entry.name);
         await opening?.catch(() => {});
+        if (errors.length === 0 && !shutdown.signal.aborted && managedContext?.canRecycle() && !recycled) {
+          const primary = managedContext.getPrimary();
+          const desc = primary.recycleDescriptor();
+          primary.dispose();
+          const ready = Page.resetForRecycle(
+            managedContext.client, managedContext.browserContextId,
+            desc.targetId, desc.sessionId, desc.frameId, desc.origins,
+          );
+          void ready.catch(() => {});
+          recycled = {
+            browserContextId: managedContext.browserContextId,
+            headless: managedContext.headless,
+            pageOptions,
+            ...desc,
+            ready,
+          };
+          return;
+        }
         try { await context?.close(); }
         catch (error) { errors.push(error); }
       },

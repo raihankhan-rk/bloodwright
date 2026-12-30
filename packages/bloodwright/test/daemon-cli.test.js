@@ -14,7 +14,7 @@ import { promisify } from 'node:util';
 import { connectDirect } from 'bloodwright-core';
 import { ensureDaemon, getDaemonStatus, sendDaemonRequest, startDaemonServer, stopDaemon } from 'bloodwright-core/daemon';
 import { batchRequestTimeout } from '../cli-timeout.js';
-import { launchBrowser, trackedProfileEnv } from '../launcher.js';
+import { launchBrowser, linuxGroupHasLiveProcesses, trackedProfileEnv } from '../launcher.js';
 
 const exec = promisify(execFile);
 const cliPath = fileURLToPath(new URL('../cli.js', import.meta.url));
@@ -279,6 +279,44 @@ test('reaps a tracked browser group that survives its daemon and ignores SIGTERM
     assert.deepEqual(await readdir(profiles), []);
   } finally {
     holder?.kill('SIGKILL');
+    await exited;
+    await daemon?.stop();
+    await rm(daemonDir, { recursive: true, force: true });
+  }
+});
+
+test('reaps a tracked browser helper after the browser exits on SIGTERM', {
+  skip: process.platform !== 'linux' && 'Requires Linux /proc',
+  timeout: 10_000,
+}, async () => {
+  const daemonDir = await mkdtemp(join(tmpdir(), 'bw-owned-helper-'));
+  const profiles = join(daemonDir, 'profiles');
+  const profile = join(profiles, 'chromium-0-ABC123', 'profile');
+  let daemon;
+  let holder;
+  let exited;
+  try {
+    await mkdir(profile, { recursive: true, mode: 0o700 });
+    holder = spawn(process.execPath, ['-e', `
+      const helper = require('node:child_process').spawn(process.execPath, ['-e',
+        'process.on("SIGTERM", () => {}); console.log("ready"); setInterval(() => {}, 60_000)',
+      ]);
+      helper.stdout.once('data', () => console.log('ready'));
+      process.on('SIGTERM', () => process.exit(0));
+    `, '--', '--user-data-dir=' + profile], {
+      detached: true, env: { ...process.env, [trackedProfileEnv]: profile }, stdio: ['ignore', 'pipe', 'inherit'],
+    });
+    exited = once(holder, 'exit');
+    await once(holder.stdout, 'data');
+    daemon = await startDaemonServer({ daemonDir });
+    assert.deepEqual(await exited, [0, null]);
+    assert.equal(await linuxGroupHasLiveProcesses(holder.pid), false, 'browser helper is still running');
+    assert.deepEqual(await readdir(profiles), []);
+  } finally {
+    if (holder?.pid) {
+      try { process.kill(-holder.pid, 'SIGKILL'); }
+      catch (error) { if (error.code !== 'ESRCH') throw error; }
+    }
     await exited;
     await daemon?.stop();
     await rm(daemonDir, { recursive: true, force: true });

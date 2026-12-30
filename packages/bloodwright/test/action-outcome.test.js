@@ -101,6 +101,7 @@ test('direct CDP distinguishes preflight rejection from a lost result', live, as
     assert.match(error.message, /Navigation started a download|net::ERR_ABORTED/);
     return true;
   });
+  await manager.open({ url });
   const batch = await manager.batch(undefined, { steps: [
     { action: 'click', target: 'button' },
     { action: 'open', url: url + '/submit', timeout: 500 },

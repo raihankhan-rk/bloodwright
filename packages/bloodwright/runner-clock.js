@@ -19,6 +19,7 @@ function parseTicks(value) {
 }
 
 function installClock(state) {
+  if (window !== window.top) return;
   const key = Symbol.for('bloodwright.clock');
   if (globalThis[key]) return globalThis[key].restore(state);
 

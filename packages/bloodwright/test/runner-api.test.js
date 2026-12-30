@@ -291,6 +291,17 @@ test('runner clock controls real browser time, timers, and animation frames acro
       assert.ok(current >= start && current <= Date.now());
     });
 
+    test('subframes retain native time when the top document is paused', async ({ page }) => {
+      const start = Date.now();
+      await page.clock.pauseAt(epoch);
+      const html = '<iframe srcdoc="<script>window.started = Date.now(); setTimeout(() => parent.frameTimerFired = true, 10);</script>"></iframe>';
+      await page.goto('data:text/html,' + encodeURIComponent(html));
+      await page.waitForFunction('window.frameTimerFired', undefined, { timeout: 2_000 });
+      const frameTime = await page.evaluate('document.querySelector("iframe").contentWindow.started');
+      assert.ok(frameTime >= start && frameTime <= Date.now());
+      assert.equal(await page.evaluate('Date.now()'), epoch);
+    });
+
     test('goto and reload give inline page code the current clock state', async ({ page }) => {
       const url = 'data:text/html,' + encodeURIComponent('<script>window.start = [Date.now(), performance.now()];'
         + 'window.fired = 0; setTimeout(() => ++fired, 25);</script>');
@@ -314,7 +325,7 @@ test('runner clock controls real browser time, timers, and animation frames acro
     });
   `);
   const { stdout } = await run(path, '--executable-path', executablePath);
-  assert.match(stdout, /7 passed, 0 failed, 0 skipped/);
+  assert.match(stdout, /8 passed, 0 failed, 0 skipped/);
 });
 
 test('runner page, keyboard, mouse, locator, and matcher APIs drive a real browser', live, async (t) => {

@@ -1,7 +1,9 @@
 ![Bloodwright](docs/assets/banner.png)
 
 <p align="center">
-  <strong>Run browser tests and automate over direct CDP.</strong><br>
+  <strong>Run your Playwright tests and AI agents faster, on about half the memory. Keep your specs, swap the runner.</strong><br>
+  <code>bloodwright test</code> is a drop-in runner replacement for specs that use the <a href="packages/bloodwright/README.md#lightweight-runner">supported Playwright APIs</a>.<br>
+  The half-memory figure is from the <a href="#test-runner-bloodwright-test-020">80-spec Chrome benchmark</a>, not from an AI agent benchmark.<br>
   Use Chrome, Chromium, Edge, Brave, Blood Browser, or a remote CDP endpoint.
 </p>
 
@@ -29,18 +31,39 @@
 
 ## Quickstart
 
-Install a CDP-compatible browser. With Chrome or Chromium on your PATH, `engine: 'chromium'` (Python: `engine="chromium"`) selects a Chromium-family browser even if Blood Browser is installed.
+### AI agents: observe, act, verify
 
-**Run tests** (Node.js 22.4+). Install the package in your project first so `npx` resolves the local binary, not the unrelated npm package named `bloodwright`:
+Give your agent this task: open the demo page below, find and click **Mark done**, then verify that the button says **Done**. The CLI keeps the browser open across commands, so the agent can read an accessibility snapshot, act on an element ref, and inspect only what changed. This example needs Node.js 22.4+ and Chrome on your PATH as `google-chrome`, but not Playwright or a web server.
 
 ```sh
-npm install -D bloodwright-core
-npx bloodwright test ./tests
+npm install bloodwright-core@0.5.1
+export BLOODWRIGHT_BROWSER_PATH=google-chrome
+npx bloodwright open 'data:text/html,<button onclick="this.textContent=&quot;Done&quot;">Mark done</button>' --engine chromium
+npx bloodwright snapshot --interactive
+npx bloodwright click e2
+npx bloodwright snapshot --interactive --diff
+npx bloodwright close
 ```
 
-The [lightweight runner](packages/bloodwright/README.md#lightweight-runner) runs a subset of Playwright specs without loading Playwright.
+The first snapshot identifies **Mark done** as `e2`; the diff shows the label changing to **Done**. Read refs from the latest snapshot rather than assuming `e2` for other pages. Keep `bloodwright-core` installed locally: the unscoped `bloodwright` npm package is unrelated.
 
-**Use direct CDP in JavaScript or TypeScript.** Install with `npm install bloodwright-core` if you need it as a runtime dependency.
+**MCP setup.** Add this configuration to your MCP client to expose Bloodwright's `browser_open`, `browser_snapshot`, and `browser_click` tools. `--warm` starts a standby browser ahead of the first request. Use an HTTP or HTTPS page with MCP; it does not accept the CLI demo's `data:` URL by default. See the [agent guide](docs/AGENTS.md) for the agent skill and more MCP options.
+
+```json
+{
+  "mcpServers": {
+    "bloodwright": {
+      "command": "npx",
+      "args": ["-y", "--package=bloodwright-core@0.5.1", "bloodwright", "mcp", "--warm"],
+      "env": { "BLOODWRIGHT_BROWSER_PATH": "google-chrome" }
+    }
+  }
+}
+```
+
+### Direct CDP (JS/TS)
+
+Install with `npm install bloodwright-core` if you need it as a runtime dependency. With Chrome or Chromium on your PATH, `engine: 'chromium'` (Python: `engine="chromium"`) selects a Chromium-family browser even if Blood Browser is installed.
 
 ```ts
 import { launchDirect } from 'bloodwright-core';
@@ -73,6 +96,17 @@ with launch_direct(engine="chromium") as cdp:
 ```
 
 To keep using Playwright in Python, install `bloodwright[playwright]` and see the [Python package guide](python/README.md).
+
+### Test runner (`bloodwright test`)
+
+With Node.js 22.4+ and a CDP-compatible browser installed, run:
+
+```sh
+npm install -D bloodwright-core
+npx bloodwright test ./tests
+```
+
+The [lightweight runner](packages/bloodwright/README.md#lightweight-runner) runs a subset of Playwright specs without loading Playwright. If your suite needs Playwright configs or projects, keep running `playwright test` with the [`bloodwright-core/test` adapter](packages/bloodwright/README.md#playwright-compatibility).
 
 ## What's new in `0.5.1`
 
@@ -121,7 +155,7 @@ To keep using Playwright in Python, install `bloodwright[playwright]` and see th
 
 ### Also in alpha.4
 
-- **Playwright is optional in JS/TS:** Direct CDP, the CLI, and MCP run without Playwright. Install `playwright` for the drop-in adapter or `@playwright/test` for the runner adapter.
+- **Playwright is optional in JS/TS:** Direct CDP, the CLI, and MCP run without Playwright. Install `playwright` for the compatibility adapter or `@playwright/test` for the runner adapter.
 - **Shorter ARIA snapshots:** CLI and MCP snapshots omit text that repeats its parent's accessible name.
 - **Local Chromium uses Playwright's pipe:** The JS and Python Playwright adapters launch local Chromium-family browsers through Playwright's pipe for most managed launches, while Blood Browser and remote CDP connections still use WebSockets. See the [migration guide](docs/MIGRATION.md).
 
@@ -154,19 +188,19 @@ The [migration guide](docs/MIGRATION.md) also covers Python async, stock Java an
 
 ## Benchmarks
 
-**With `0.2.0`, the `bloodwright test` runner ran an 80-spec suite with 4 workers in 4.93 s and 723 MiB PSS on Chrome 156: 3.45x faster and 43% less memory than `Thimorrow/bloodwright`, and 3.19x faster and 52% less memory than stock Playwright `1.66.1`.** On the same stock Chrome or Chromium binary, the JS/TS direct CDP path was also faster and used less memory than stock Playwright in all three Linux library workloads. The default Playwright-compatible adapter used **8–17% less memory** across those rows (16–17% on Chrome, 8–12% on Chromium), but it was faster in some workloads and slower in others.
+**`bloodwright test` was 3.19× faster and used 52% less memory than stock Playwright `1.66.1` on an 80-spec suite with 4 workers.** The `0.2.0` runner finished in 4.93 s and used 723 MiB PSS on Chrome 156. On the same stock Chrome or Chromium binary, the JS/TS direct CDP path was also faster and used less memory than stock Playwright in all three Linux library workloads. The default Playwright-compatible adapter used **8–17% less memory** across those rows (16–17% on Chrome, 8–12% on Chromium), but it was faster in some workloads and slower in others.
 
 ### Test runner: `bloodwright test` (`0.2.0`)
 
-![bloodwright test 0.2.0: 80 specs with 4 workers in 4.93 s and 723 MiB PSS, vs. 8.56 s / 1,409 MiB for the Bloodwright adapter, 15.74 s / 1,519 MiB for Playwright 1.66.1, and 17.00 s / 1,279 MiB for Thimorrow/bloodwright](docs/assets/benchmarks.png)
+![bloodwright test 0.2.0: 80 specs with 4 workers in 4.93 s and 723 MiB PSS, vs. 8.56 s / 1,409 MiB for the Bloodwright adapter and 15.74 s / 1,519 MiB for Playwright 1.66.1](docs/assets/benchmarks.png)
 
-Each runner ran the same Playwright specs against the same Chrome for Testing `156.0.8078.47` binary, headless with the sandbox on, with Node `25.9.0` on a 4-CPU Linux x64 VM. Bloodwright ran from the `main` checkout that shipped as `0.2.0` ([#40](https://github.com/raihankhan-rk/bloodwright/pull/40)), against `Thimorrow/bloodwright` at `30c57ba` and Playwright `1.66.1`. Each cell shows the median of five alternating runs: wall time / total process-tree PSS (browser plus Node). All 60 trials passed. The Bloodwright adapter row runs the specs through `@playwright/test` with `bloodwright-core/test`.
+Each runner ran the same Playwright specs against the same Chrome for Testing `156.0.8078.47` binary, headless with the sandbox on, with Node `25.9.0` on a 4-CPU Linux x64 VM. Bloodwright ran from the `main` checkout that shipped as `0.2.0` ([#40](https://github.com/raihankhan-rk/bloodwright/pull/40)). Each cell shows the median of five alternating runs: wall time / total process-tree PSS (browser plus Node). All trials passed. The Bloodwright adapter runs the specs through `@playwright/test` with `bloodwright-core/test`. Comparisons with other Bloodwright implementations are in the [benchmark docs](benchmarks/README.md#bloodwright-020-test-runner-comparison).
 
-| Workload | `bloodwright test` | Bloodwright adapter | Stock Playwright `1.66.1` | `Thimorrow/bloodwright` |
-| --- | ---: | ---: | ---: | ---: |
-| 6 specs, 1 worker | **756 ms / 248 MiB** | 2,019 ms / 460 MiB | 2,296 ms / 518 MiB | 1,980 ms / 439 MiB |
-| 6 specs, 2 workers | **776 ms / 432 MiB** | 1,642 ms / 659 MiB | 2,106 ms / 767 MiB | 1,874 ms / 732 MiB |
-| 80 specs, 4 workers | **4.93 s / 723 MiB** | 8.56 s / 1,409 MiB | 15.74 s / 1,519 MiB | 17.00 s / 1,279 MiB |
+| Workload | `bloodwright test` | Bloodwright adapter | Stock Playwright `1.66.1` |
+| --- | ---: | ---: | ---: |
+| 6 specs, 1 worker | **756 ms / 248 MiB** | 2,019 ms / 460 MiB | 2,296 ms / 518 MiB |
+| 6 specs, 2 workers | **776 ms / 432 MiB** | 1,642 ms / 659 MiB | 2,106 ms / 767 MiB |
+| 80 specs, 4 workers | **4.93 s / 723 MiB** | 8.56 s / 1,409 MiB | 15.74 s / 1,519 MiB |
 
 `bloodwright test` supports a subset of Playwright Test (see the [lightweight runner](packages/bloodwright/README.md#lightweight-runner)); suites that need configs or projects still run through the adapter.
 

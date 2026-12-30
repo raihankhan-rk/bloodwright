@@ -184,3 +184,24 @@ aborts the run. The report records the browser version and SHA-256, commit, vers
 Recorded results are in [rival-comparison-results.json](rival-comparison-results.json): stock Chrome, with
 commit `07fca3a` (default driver, Playwright) as the `baseline` arm.
 
+### Bloodwright `0.2.0` test runner comparison
+
+This separate benchmark used the `main` checkout that shipped as Bloodwright `0.2.0`
+([PR #40](https://github.com/raihankhan-rk/bloodwright/pull/40)), stock Playwright `1.66.1`,
+and `Thimorrow/bloodwright` at `30c57ba`. Each configuration ran the same Playwright
+specs on the same Chrome for Testing `156.0.8078.47` binary, headless with the sandbox
+on, with Node `25.9.0` on a 4-CPU Linux x64 VM. The Bloodwright adapter ran the specs
+through `@playwright/test` with `bloodwright-core/test`.
+
+Each cell shows the median of five alternating runs: wall time / total process-tree
+PSS (browser plus Node). All 60 trials passed.
+
+| Workload | `bloodwright test` | Bloodwright adapter | Stock Playwright `1.66.1` | `Thimorrow/bloodwright` |
+| --- | ---: | ---: | ---: | ---: |
+| 6 specs, 1 worker | **756 ms / 248 MiB** | 2,019 ms / 460 MiB | 2,296 ms / 518 MiB | 1,980 ms / 439 MiB |
+| 6 specs, 2 workers | **776 ms / 432 MiB** | 1,642 ms / 659 MiB | 2,106 ms / 767 MiB | 1,874 ms / 732 MiB |
+| 80 specs, 4 workers | **4.93 s / 723 MiB** | 8.56 s / 1,409 MiB | 15.74 s / 1,519 MiB | 17.00 s / 1,279 MiB |
+
+On the 80-spec suite, `bloodwright test` was 3.45× faster and used 43% less memory
+than `Thimorrow/bloodwright`, and was 3.19× faster and used 52% less memory than
+stock Playwright `1.66.1`.

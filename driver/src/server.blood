@@ -3,10 +3,12 @@ namespace bloodwright
 // MCP tools for `mcp --native`. Page scripts match direct-session.js and session.js.
 
 // The last snapshot, which a diff is taken against when it used the same options.
-priv struct Baseline { lines: Vec<str>, interactive: bool }
+priv struct Baseline { lines: Vec<str>, interactive: bool, page: str }
 
 priv struct Server {
     browser: Option<Browser>,
+    // The `engine` the browser was launched for.
+    engine: str,
     refs: Vec<Ref>,
     baseline: Option<Baseline>,
     unsafe_urls: bool,
@@ -130,7 +132,7 @@ priv fn take_snapshot(mut server: Server, mut browser: Browser, interactive: boo
     let changed = true
     let is_diff = false
     if diff {
-        if baseline is .Some(previous) && previous.interactive == interactive {
+        if baseline is .Some(previous) && previous.interactive == interactive && previous.page == browser.profile {
             let delta = diff_lines(previous.lines, tree.lines)
             text = delta.text.clone()
             changed = delta.changed
@@ -140,7 +142,7 @@ priv fn take_snapshot(mut server: Server, mut browser: Browser, interactive: boo
     let count = tree.refs.len()
     let total = tree.total
     server.refs = tree.refs.clone()
-    server.baseline = .Some(Baseline { lines: tree.lines.clone(), interactive: interactive })
+    server.baseline = .Some(Baseline { lines: tree.lines.clone(), interactive: interactive, page: browser.profile.clone() })
     let info = page_info(mut browser)?
     let head = info[0u64..(info.len - ",\"tabIndex\":0".len)].clone()
     let encoded = q(text)
@@ -362,11 +364,19 @@ priv fn eval_value(mut browser: Browser, expression: str) -> Result<str, str> ne
 
 // One page action. `None` is an action with nothing to report.
 priv fn act(mut server: Server, mut browser: Browser, action: str, args: str) -> Result<Option<str>, str>
-    needs { std.sys.Clock }
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock }
 {
     if action == "open" {
         let url = get_str(args, ["url"]) ?? ""
         allowed_url(server, url)?
+        // As in session.js, naming a different engine replaces the browser.
+        if get_str(args, ["engine"]) is .Some(engine) && engine != server.engine {
+            let fresh = launch(engine)?
+            close_browser(std.mem.replace(mut browser, move fresh))
+            server.engine = engine.clone()
+            server.refs = Vec.new()
+            server.baseline = .None
+        }
         navigate(mut server, mut browser, url, get_u64(args, ["timeout"]) ?? 30000u64)?
         let info = page_info(mut browser)?
         return .Ok(.Some("{$info}"))
@@ -482,7 +492,7 @@ priv fn observe(mut server: Server, mut browser: Browser, args: str, baseline: O
 
 priv struct Answer { text: str, failed: bool }
 
-priv fn run_batch(mut server: Server, mut browser: Browser, args: str) -> Result<Answer, str> needs { std.sys.Clock } {
+priv fn run_batch(mut server: Server, mut browser: Browser, args: str) -> Result<Answer, str> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock } {
     let baseline = server.baseline.clone()
     let stop = at(args, ["stopOnError"]) != .Some("false")
     let results: Vec<str> = Vec.new()
@@ -525,7 +535,7 @@ priv fn run_batch(mut server: Server, mut browser: Browser, args: str) -> Result
 }
 
 priv fn run_tool(mut server: Server, mut browser: Browser, tool: str, args: str) -> Result<Answer, str>
-    needs { std.sys.Clock }
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock }
 {
     if tool == "browser_snapshot" {
         let baseline = server.baseline.clone()
@@ -590,7 +600,8 @@ priv fn tool_call(mut server: Server, params: str) -> Result<Answer, str>
                 ""
             }
             if opening == "" { return .Err("No open session: default") }
-            launch(get_str(opening, ["engine"]) ?? "auto")?
+            server.engine = get_str(opening, ["engine"]) ?? "auto"
+            launch(server.engine)?
         }
     }
     let answer = run_tool(mut server, mut browser, tool, args)
@@ -693,6 +704,7 @@ priv fn serve() -> u8
 {
     let server = Server {
         browser: .None,
+        engine: "auto",
         refs: Vec.new(),
         baseline: .None,
         unsafe_urls: (std.sys.Env.var("BLOODWRIGHT_MCP_ALLOW_UNSAFE_URLS") ?? "") == "1",

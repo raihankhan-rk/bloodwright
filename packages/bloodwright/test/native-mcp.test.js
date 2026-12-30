@@ -119,6 +119,19 @@ test('native MCP server answers like mcp.js', { skip }, async t => {
   await same('browser_click', { target: ref('Next'), snapshot: 'full' });
   await same('browser_open', { url: `${url}next` });
   await same('browser_click', { target: 'button', snapshot: 'full' });
+  for (const engine of ['auto', 'chromium']) {
+    await same('browser_eval', { expression: 'localStorage.setItem("kept", "yes")' });
+    await same('browser_open', { url, engine });
+    await same('browser_eval', { expression: 'localStorage.getItem("kept")' });
+    await same('browser_eval', { expression: 'localStorage.setItem("kept", "yes")' });
+    await same('browser_open', { url, engine });
+    await same('browser_eval', { expression: 'localStorage.getItem("kept")' });
+  }
+  await same('browser_eval', { expression: 'localStorage.setItem("kept", "yes")' });
+  await same('browser_batch', {
+    steps: [{ action: 'open', url, engine: 'auto' }, { action: 'click', target: '#name' }], snapshot: 'diff',
+  });
+  await same('browser_eval', { expression: 'localStorage.getItem("kept")' });
   await same('browser_open', { url: 'file:///etc/passwd' });
   await same('browser_open', {});
   await same('browser_open', { url, extra: true });

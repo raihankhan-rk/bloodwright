@@ -620,7 +620,8 @@ priv fn convert_dom_snapshot(data: DomSnapshotData, focused: Option<u64>, page_f
             }
             if reading_flow != "normal" && reading_flow != "" { return .None }
             if ((try std.text.find(overflow_y, "auto")) is .Ok(_) || (try std.text.find(overflow_y, "scroll")) is .Ok(_))
-                && tag != "HTML" && tag != "BODY" && tag != "DIV" && tag != "SECTION" && tag != "TEXTAREA"
+                && ((tag != "HTML" && tag != "BODY" && tag != "DIV" && tag != "SECTION" && tag != "TEXTAREA")
+                    || attrs.lookup("role") is .Some(_))
             {
                 return .None
             }

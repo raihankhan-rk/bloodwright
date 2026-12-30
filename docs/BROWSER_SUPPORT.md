@@ -56,6 +56,7 @@ The standalone CLI runner launches its own browser and does not expose a remote 
 | Capability | Chrome | Playwright Chromium | Edge | Brave | Blood Browser | Evidence |
 | --- | --- | --- | --- | --- | --- | --- |
 | Navigate and interact through locators, keyboard, and mouse | supported | supported | supported | supported | supported | [runner.test.js](../packages/bloodwright/test/runner.test.js) (workflow locators); [runner-api.test.js](../packages/bloodwright/test/runner-api.test.js) (live page and input APIs) |
+| Read the configured viewport with `page.viewportSize()` | untested | supported | untested | untested | untested | [runner-api.test.js](../packages/bloodwright/test/runner-api.test.js) covers default, custom and null viewports and resizing. This separate check ran only on Playwright Chromium 159.0.8154.6 on macOS arm64. |
 | Use hooks, fresh contexts, and multiple workers | supported | supported | supported | supported | supported | [runner.test.js](../packages/bloodwright/test/runner.test.js): hook order, fresh contexts, and worker results |
 | Clean up browser processes, worker processes, and profiles on signals | supported | supported | supported | supported | supported | [runner.test.js](../packages/bloodwright/test/runner.test.js): signal cleanup. |
 | Run Playwright-style specs | partial | partial | partial | partial | partial | [runner-api.test.js](../packages/bloodwright/test/runner-api.test.js) exercises the standalone runner's [API subset](../packages/bloodwright/README.md#lightweight-runner), not full Playwright compatibility. |

@@ -74,6 +74,7 @@ export class Page implements Finders {
   emulateMedia(options?: {
     media?: 'screen' | 'print' | null; colorScheme?: ColorScheme; reducedMotion?: ReducedMotion;
   }): Promise<void>;
+  viewportSize(): { width: number; height: number } | null;
   setViewportSize(size: { width: number; height: number }): Promise<void>;
   addInitScript<Arg>(script: string | { path?: string; content?: string } | ((arg: Arg) => unknown), arg?: Arg): Promise<void>;
   /** Resolves with the first truthy value itself, not a JSHandle. */

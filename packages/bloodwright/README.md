@@ -108,11 +108,13 @@ With multiple workers and a config file, tests in each spec stay together unless
 
 The supported subset includes:
 
-- Page: `emulateMedia` (`colorScheme`, `reducedMotion`, `media`), `setViewportSize`, `addInitScript`, `waitForFunction`, `mouse`, and `keyboard.press`, `down`, `up`, `type`, and `insertText`.
+- Page: `emulateMedia` (`colorScheme`, `reducedMotion`, `media`), `viewportSize`, `setViewportSize`, `addInitScript`, `waitForFunction`, `mouse`, and `keyboard.press`, `down`, `up`, `type`, and `insertText`.
 - Routing: `page.route()` and `context.route()` accept globs, regexes, or URL predicates. Handlers can `fulfill()`, `continue()`, `abort()`, or `fallback()`. Remove them with `unroute()` or `unrouteAll()`.
 - Storage state: `context.storageState({ path })` captures cookies and local storage from open pages. Restore state from an object or file with `browser.newContext({ storageState })`, `test.use({ storageState })`, or config `use.storageState`. IndexedDB and session storage are not included.
 - Locator: `hover`, `focus`, `evaluate`, and `boundingBox`, alongside the actions and queries declared in the package types.
 - Matchers: `toBeNull`, `toBeGreaterThan`, `toBeLessThan`, `toMatchObject`, `toBeFocused`, `toHaveCSS`, and `expect.poll`, among others.
+
+`page.viewportSize()` synchronously returns the configured `{ width, height }` (1280 × 720 by default). With `test.use({ viewport: null })` it returns `null` until you call `page.setViewportSize()`. It takes no arguments and does not measure the browser window.
 
 With `--workers` above 1, `--share-browser` runs every worker against one browser process instead of one each. Workers still give every test its own BrowserContext, and reach the browser through the runner's private CDP pipe, so no debugging port opens. A browser crash then fails the tests of every worker.
 

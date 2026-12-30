@@ -25,7 +25,7 @@
   <a href="#contribute">Contribute</a>
 </p>
 
-**Stable `0.5.0`.** Bloodwright ships as `bloodwright-core` on npm and `bloodwright` on PyPI. Blood Browser is optional; it uses unaudited TLS, and its workers are not a security sandbox. Use it only with trusted fixtures and no credentials. See the [security policy](SECURITY.md).
+**Stable `0.5.1`.** Bloodwright ships as `bloodwright-core` on npm and `bloodwright` on PyPI. Blood Browser is optional; it uses unaudited TLS, and its workers are not a security sandbox. Use it only with trusted fixtures and no credentials. See the [security policy](SECURITY.md).
 
 ## Quickstart
 
@@ -74,7 +74,13 @@ with launch_direct(engine="chromium") as cdp:
 
 To keep using Playwright in Python, install `bloodwright[playwright]` and see the [Python package guide](python/README.md).
 
-## What's new in `0.5.0`
+## What's new in `0.5.1`
+
+- **Native MCP startup and snapshots:** `--warm` starts a standby browser and opens its first tab ahead of time. Snapshots use `DOMSnapshot` on supported pages and fall back to the accessibility tree otherwise.
+- **Persistent profiles and click diagnostics:** Reuse browser profiles across sessions. Blocked clicks identify the obstructing element, and force-click can skip obstruction and disabled checks.
+- **Native MCP frames and diagnostics:** Snapshots include nested cross-site iframes and support actions on their refs. Console and network capture each retain the newest 1,000 entries.
+
+## Also in `0.5.0`
 
 - **Direct CDP for the CLI and MCP:** Both now drive the browser over direct CDP by default. Other Playwright selectors (`>>`, `role=`, `:has-text()`, XPath) and Playwright's actionability waits need the optional `playwright` package and `BLOODWRIGHT_DRIVER=playwright`.
 - **Warm and shared browsers:** `bloodwright mcp --warm` keeps a standby browser, and `bloodwright test --share-browser` runs all workers against one browser.

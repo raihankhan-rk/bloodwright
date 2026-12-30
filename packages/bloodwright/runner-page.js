@@ -4,8 +4,10 @@ import { isDeepStrictEqual } from 'node:util';
 import { DirectPage } from './direct-session.js';
 import { operationTimeout } from './launcher.js';
 import { matchesAriaSnapshot, parseAriaSnapshot } from './runner-aria.js';
+import { PageRoutes } from './runner-route.js';
+import { assertions } from './runner-config.js';
 
-const assertionTimeout = 5_000;
+const assertionTimeout = () => assertions.getStore() ?? 5_000;
 const normalize = value => String(value ?? '').replace(/\s+/g, ' ').trim();
 
 function matches(actual, expected, contains = false) {
@@ -339,10 +341,11 @@ function mediaParams({ media, colorScheme, reducedMotion }) {
 export class Page extends DirectPage {
   #inspector;
 
-  constructor(client, targetId, options, getScope) {
+  constructor(client, targetId, options, getScope, contextRoutes) {
     super(client, targetId);
     this.options = options;
     this.getScope = getScope;
+    this.routing = new PageRoutes(this, contextRoutes, (method, params) => super.send(method, params));
     this.mouse = new Mouse(this);
     this.media = {};
     this.on('protocol', (method, params) => {
@@ -374,9 +377,9 @@ export class Page extends DirectPage {
     finally { pending?.delete(step); }
   }
 
-  static async create(client, contextId, options, getScope) {
+  static async create(client, contextId, options, getScope, contextRoutes) {
     const { targetId } = await client.send('Target.createTarget', { url: 'about:blank', browserContextId: contextId });
-    const page = new Page(client, targetId, options, getScope);
+    const page = new Page(client, targetId, options, getScope, contextRoutes);
     try {
       const viewport = options.viewport === undefined ? { width: 1280, height: 720 } : options.viewport;
       const commands = [['Runtime.enable', {}]];
@@ -389,7 +392,10 @@ export class Page extends DirectPage {
         if (reducedMotion !== undefined) page.media.reducedMotion = reducedMotion;
         commands.push(['Emulation.setEmulatedMedia', mediaParams(page.media)]);
       }
+      if (options.extraHTTPHeaders) commands.push(['Network.enable', {}]);
       await page.attach(commands);
+      if (options.extraHTTPHeaders) await page.send('Network.setExtraHTTPHeaders', { headers: options.extraHTTPHeaders });
+      await page.routing.update();
       return page;
     } catch (error) {
       page.dispose();
@@ -400,6 +406,15 @@ export class Page extends DirectPage {
   send(method, params) {
     this.signal?.throwIfAborted();
     return super.send(method, params);
+  }
+
+  route(...args) { return this.routing.routes.route(...args); }
+  unroute(...args) { return this.routing.routes.unroute(...args); }
+  unrouteAll() { return this.routing.routes.unrouteAll(); }
+
+  dispose() {
+    this.routing.dispose();
+    super.dispose();
   }
 
   async evaluate(expression, arg) {
@@ -778,7 +793,7 @@ export function expect(actual, negated = false) {
     return page.trackStep('expect(' + (locator ? 'locator' : 'page') + ').' + name + '()', () => poll(async () => {
       const pass = await probe();
       return pass !== undefined && Boolean(pass) !== negated || undefined;
-    }, timeout ?? assertionTimeout, message(name, expected), page.signal));
+    }, timeout ?? assertionTimeout(), message(name, expected), page.signal));
   }
   const web = (name, probe) => (expected, { timeout } = {}) => retry(name, expected, timeout, () => probe(expected));
   const state = (name, probe) => ({ timeout } = {}) => retry(name, undefined, timeout, probe);
@@ -836,7 +851,7 @@ export function expect(actual, negated = false) {
 }
 
 function pollValue(probe, options, negated) {
-  const { timeout = assertionTimeout, message } = options;
+  const { timeout = assertionTimeout(), message } = options;
   return {
     get not() { return pollValue(probe, options, !negated); },
     ...Object.fromEntries(Object.entries(sync).map(([name, matcher]) => [name, async (expected) => {

@@ -2,6 +2,7 @@ import { readFile } from 'node:fs/promises';
 import { extname } from 'node:path';
 
 const runner = new URL('./runner.js', import.meta.url).href;
+const configLoader = new URL('./runner-config.js', import.meta.url).href;
 const extensions = ['.ts', '.mts', '.js', '.mjs', '/index.ts', '/index.js'];
 let active = false;
 
@@ -43,5 +44,11 @@ export async function load(url, context, nextLoad) {
     const path = new URL(url);
     return { format: 'module-typescript', source: await readFile(path, 'utf8'), shortCircuit: true };
   }
-  return nextLoad(url, context);
+  const result = await nextLoad(url, context);
+  if (url === active?.config && result.format === 'commonjs') {
+    return { format: 'module', shortCircuit: true, source:
+      'import { loadCommonJSConfig } from ' + JSON.stringify(configLoader) + ';'
+      + 'import { fileURLToPath } from "node:url"; export default loadCommonJSConfig(fileURLToPath(import.meta.url));' };
+  }
+  return result;
 }

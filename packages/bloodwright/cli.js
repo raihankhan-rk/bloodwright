@@ -28,7 +28,7 @@ const help = `Usage: bloodwright [global options] <command>
   status | sessions | close
   daemon start | stop | status
   mcp [--engine auto|blood|chromium] [--headed] [--cdp-url <url>] [--warm]
-  test [paths...] [--workers N] [--grep|-g PATTERN] [--durations] [--executable-path PATH] [--headless] [--no-sandbox] [--share-browser] [--timeout MS]
+  test [paths...] [--config|-c PATH] [--project NAME] [--workers N|PERCENT] [--grep|-g PATTERN] [--durations] [--executable-path PATH] [--headless|--headed] [--no-sandbox] [--share-browser] [--timeout MS]
 
 Targets can be snapshot refs (@e1 or e1), CSS selectors, or text=... selectors.
 Mutations also accept --snap or --snap-diff to include a snapshot.
@@ -96,7 +96,7 @@ const commandOptions = {
   snapshot: ['diff', ...snapshotOptions],
   screenshot: ['full-page'],
   'run-trace start': ['include-input-values', 'no-redact'],
-  test: ['workers', 'grep', 'durations', 'executable-path', 'headless', 'no-sandbox', 'share-browser'],
+  test: ['config', 'project', 'workers', 'grep', 'durations', 'executable-path', 'headless', 'headed', 'no-sandbox', 'share-browser'],
 };
 
 const timedCommands = new Set([
@@ -262,6 +262,8 @@ async function main() {
       'full-page': { type: 'boolean' },
       'include-input-values': { type: 'boolean' },
       'no-redact': { type: 'boolean' },
+      config: { type: 'string', short: 'c' },
+      project: { type: 'string', multiple: true },
       workers: { type: 'string' },
       grep: { type: 'string', short: 'g' },
       durations: { type: 'boolean' },
@@ -311,10 +313,12 @@ async function main() {
     case 'test': {
       const { runTests } = await import('./runner.js');
       const workers = values.workers;
-      if (workers !== undefined && !/^\d+$/.test(workers)) throw new Error('Workers must be a positive integer');
+      if (workers !== undefined && !/^\d+%?$/.test(workers)) throw new Error('Workers must be a positive integer or percentage');
+      if (values.headless && values.headed) throw new Error('Use either --headless or --headed, not both');
       const { failed } = await runTests(args, {
-        workers: workers === undefined ? undefined : Number(workers), grep: values.grep, durations: values.durations,
-        executablePath: values['executable-path'], headless: values.headless,
+        config: values.config, project: values.project, grep: values.grep, durations: values.durations,
+        workers: workers === undefined || workers.endsWith('%') ? workers : Number(workers),
+        executablePath: values['executable-path'], headless: values.headed ? false : values.headless,
         chromiumSandbox: !values['no-sandbox'], timeout, shareBrowser: values['share-browser'],
       });
       process.exitCode = failed ? 1 : 0;

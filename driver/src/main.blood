@@ -146,7 +146,7 @@ priv fn help_text() -> str {
         "  status | sessions | close",
         "  daemon start | stop | status",
         "  mcp [--engine auto|blood|chromium] [--headed] [--cdp-url <url>] [--warm]",
-        "  test [paths...] [--workers N] [--grep|-g PATTERN] [--durations] [--executable-path PATH] [--headless] [--no-sandbox] [--share-browser] [--timeout MS]",
+        "  test [paths...] [--config|-c PATH] [--project NAME] [--workers N|PERCENT] [--grep|-g PATTERN] [--durations] [--executable-path PATH] [--headless|--headed] [--no-sandbox] [--share-browser] [--timeout MS]",
         "",
         "Targets can be snapshot refs (@e1 or e1), CSS selectors, or text=... selectors.",
         "Mutations also accept --snap or --snap-diff to include a snapshot.",

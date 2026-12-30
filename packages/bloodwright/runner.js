@@ -3,15 +3,19 @@ import { fork } from 'node:child_process';
 import { on, once } from 'node:events';
 import { readdir, realpath, stat } from 'node:fs/promises';
 import { register } from 'node:module';
-import { join, relative, resolve } from 'node:path';
+import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { MessageChannel } from 'node:worker_threads';
 import { launchDirect } from './direct.js';
 import { shareBrowser, sharedBrowserClient } from './shared-browser.js';
 import { operationTimeout } from './launcher.js';
 import { Page } from './runner-page.js';
+import { Routes } from './runner-route.js';
+import { applyStorageState, saveStorageState } from './runner-storage.js';
+import { assertions, loadConfig, projectOptions, startWebServers, workerCount } from './runner-config.js';
 
 export { expect, Locator, Page } from './runner-page.js';
+export { defineConfig } from './runner-config.js';
 
 const hookNames = ['beforeEach', 'afterEach', 'beforeAll', 'afterAll'];
 const runtime = new AsyncLocalStorage();
@@ -92,7 +96,7 @@ function createTest(fixtures = new Map()) {
   test.use = options => {
     const { viewport, baseURL, colorScheme, reducedMotion } = options;
     for (const key of Object.keys(options)) {
-      if (!['viewport', 'baseURL', 'colorScheme', 'reducedMotion'].includes(key)) {
+      if (!['viewport', 'baseURL', 'colorScheme', 'reducedMotion', 'storageState', 'extraHTTPHeaders', 'headless'].includes(key)) {
         throw new Error('Unsupported lightweight runner fixture option: ' + key);
       }
     }
@@ -141,7 +145,7 @@ export const test = createTest();
 export default test;
 
 const specPattern = /(?:^|[.-])(?:spec|test)\.(?:[cm]?js|m?ts)$/;
-async function specFiles(paths) {
+async function specFiles(paths, matchesFile) {
   const files = new Set();
   const seen = new Set();
   async function visit(path, explicit = false) {
@@ -153,9 +157,10 @@ async function specFiles(paths) {
       const entries = await readdir(path, { withFileTypes: true });
       for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name))) {
         if (entry.name.startsWith('.') || entry.name === 'node_modules') continue;
-        if (entry.isDirectory() || entry.isFile() && specPattern.test(entry.name)) await visit(join(path, entry.name));
+        const child = join(path, entry.name);
+        if (entry.isDirectory() || entry.isFile() && (matchesFile ?? (file => specPattern.test(file)))(child)) await visit(child);
       }
-    } else if (info.isFile() && (explicit || specPattern.test(path))) {
+    } else if (info.isFile() && (matchesFile ? matchesFile(path) : explicit || specPattern.test(path))) {
       files.add(await realpath(path));
     }
   }
@@ -220,6 +225,7 @@ async function importSpecs(files) {
     const root = specRoots.get(file);
     function walk(group, parents, skipped, focused) {
       root.wholeFile ||= group.mode === 'serial' || group.hooks.beforeAll.length > 0 || group.hooks.afterAll.length > 0;
+      root.serial ||= group.mode === 'serial';
       const groups = [...parents, group];
       skipped ||= group.mode === 'skip';
       focused ||= group.mode === 'only';
@@ -389,47 +395,78 @@ async function withSignalCleanup(run, worker = false) {
 
 const closeErrorText = error => error?.message ?? String(error);
 
-function browserOptions({ timeout, shareBrowser: _, ...options }) {
+function browserOptions({ timeout, shareBrowser: _, expectTimeout: _expect, retries: _retries, use: _use, cliHeadless: _headless, ...options }) {
   return { ...options, timeout: timeout && Math.max(timeout, 30_000) };
 }
 
 async function execute(units, options, workerIndex, shutdown, shared = false) {
   const results = [];
-  const { timeout } = options;
-  let browser;
-  const getBrowser = () => browser ??= shared
-    ? Promise.resolve(sharedBrowserClient(browserOptions(options).timeout))
-    : launchDirect(browserOptions(options), shutdown.signal);
-  const browserValue = {
-    async newContext(pageOptions = {}) {
-      const client = await getBrowser();
-      const { browserContextId } = await client.send('Target.createBrowserContext', { disposeOnDetach: true });
-      const pages = new Set();
-      let closing;
-      const context = {
-        browser: () => browserValue,
-        async newPage() {
-          const page = await Page.create(client, browserContextId, { timeout, ...pageOptions }, () => runtime.getStore());
-          pages.add(page);
-          page.context = () => context;
-          return page;
-        },
-        close() {
-          return closing ??= (async () => {
-            for (const page of pages) page.dispose();
-            await client.send('Target.disposeBrowserContext', { browserContextId });
-          })();
-        },
-      };
-      return context;
-    },
-  };
+  const { timeout, retries = 0 } = options;
+  const browsers = new Map();
+  const browserFixtures = new Map();
+  function getBrowser(headless) {
+    if (!browsers.has(headless)) {
+      const launch = { ...browserOptions(options), headless };
+      browsers.set(headless, shared && headless === (options.headless ?? true)
+        ? Promise.resolve(sharedBrowserClient(launch.timeout))
+        : launchDirect(launch, shutdown.signal));
+    }
+    return browsers.get(headless);
+  }
+  function browserFor(headless) {
+    if (!browserFixtures.has(headless)) browserFixtures.set(headless, {
+      newContext: pageOptions => newContext(browserFixtures.get(headless), headless, pageOptions),
+    });
+    return browserFixtures.get(headless);
+  }
+  async function newContext(browserValue, headless, pageOptions = {}) {
+    const client = await getBrowser(headless);
+    const { browserContextId } = await client.send('Target.createBrowserContext', { disposeOnDetach: true });
+    const pages = new Set();
+    const routes = new Routes(pageOptions.baseURL, () => Promise.all([...pages].map(page => page.routing.update())));
+    const createPage = contextRoutes => Page.create(client, browserContextId, { timeout, ...pageOptions },
+      () => runtime.getStore(), contextRoutes);
+    let closing;
+    const context = {
+      browser: () => browserValue,
+      async newPage() {
+        if (closing) throw new Error('Browser context is closed');
+        const page = await createPage(routes);
+        pages.add(page);
+        page.context = () => context;
+        await page.routing.update();
+        return page;
+      },
+      route: (...args) => routes.route(...args),
+      unroute: (...args) => routes.unroute(...args),
+      unrouteAll: () => routes.unrouteAll(),
+      storageState: options => saveStorageState(client, browserContextId, pages, options),
+      close() {
+        return closing ??= (async () => {
+          for (const page of pages) page.dispose();
+          await client.send('Target.disposeBrowserContext', { browserContextId });
+          checkErrors([...pages].flatMap(page => page.routing.errors));
+        })();
+      },
+    };
+    if (pageOptions.storageState !== undefined) {
+      try { await applyStorageState(client, browserContextId, () => createPage(), pageOptions.storageState); }
+      catch (error) {
+        await context.close().catch(() => {});
+        throw error;
+      }
+    }
+    return context;
+  }
   let closeError;
   const closeBrowser = async () => {
-    const client = await browser?.catch(error => {
-      if (shutdown.signal.aborted && error !== shutdown.signal.reason) throw error;
-    });
-    await client?.close();
+    const closed = await Promise.allSettled([...browsers.values()].map(async browser => {
+      const client = await browser.catch(error => {
+        if (shutdown.signal.aborted && error !== shutdown.signal.reason) throw error;
+      });
+      await client?.close();
+    }));
+    checkErrors(closed.filter(result => result.status === 'rejected').map(result => result.reason));
   };
   shutdown.cleanups.push(closeBrowser);
   const workerCache = new Map();
@@ -449,7 +486,8 @@ async function execute(units, options, workerIndex, shutdown, shared = false) {
     const instances = [];
     let context, opening, page;
 
-    const pageOptions = Object.assign({ timeout }, ...entry.groups.map(group => group.options));
+    const pageOptions = Object.assign({ timeout }, options.use, ...entry.groups.map(group => group.options));
+    const headless = options.cliHeadless ?? pageOptions.headless ?? options.headless ?? true;
     function getContext(browserFixture) {
       return opening ??= runtime.getStore().withoutDeadline(() => runtime.exit(async () => {
         shutdown.signal.throwIfAborted();
@@ -463,7 +501,8 @@ async function execute(units, options, workerIndex, shutdown, shared = false) {
       runtime.getStore().signal.throwIfAborted();
       if (!definition) {
         if (name === 'browser') {
-          await runtime.getStore().withoutDeadline(() => runtime.exit(getBrowser));
+          await runtime.getStore().withoutDeadline(() => runtime.exit(() => getBrowser(headless)));
+          const browserValue = browserFor(headless);
           return { instance: browserValue, value: browserValue };
         }
         if (name === 'context' || name === 'page') {
@@ -614,21 +653,30 @@ async function execute(units, options, workerIndex, shutdown, shared = false) {
         };
         let result;
         const began = performance.now();
-        try { await run(entry, info); result = { name: entry.name, status: 'passed' }; }
-        catch (error) { result = failure(entry.name, error); }
-        const duration = Math.round(performance.now() - began);
-        for (const group of [...entry.groups].reverse()) {
-          const count = remaining.get(group) - 1;
-          remaining.set(group, count);
-          if (count === 0 && started.has(group)) {
+        const endingGroups = [...entry.groups].reverse().filter(group => remaining.get(group) === 1);
+        for (let retry = 0; retry <= retries; retry++) {
+          shutdown.signal.throwIfAborted();
+          info.retry = retry;
+          try { await run(entry, info); result = { name: entry.name, status: 'passed' }; }
+          catch (error) { result = failure(entry.name, error); }
+          for (const group of endingGroups) {
+            if (result.status === 'failed' && retry < retries && !started.get(group)?.error) continue;
+            if (!started.has(group)) continue;
             try { await allHooks(entry, info, group, 'afterAll'); }
             catch (error) {
               if (result.status === 'failed') result.error += '\n' + errorText(error);
               else result = failure(entry.name, error);
+            } finally { started.delete(group); }
+          }
+          if (result.status !== 'failed') break;
+          if (retry < retries) {
+            for (const group of entry.groups) {
+              if (started.get(group)?.error) started.delete(group);
             }
           }
         }
-        results.push({ ...result, duration });
+        for (const group of entry.groups) remaining.set(group, remaining.get(group) - 1);
+        results.push({ ...result, duration: Math.round(performance.now() - began) });
       }
     }
     const errors = [];
@@ -660,7 +708,7 @@ async function workerExitedWithin(child, timeout) {
   }
 }
 
-function worker(nextUnit, knownFiles, options, workerIndex, shutdown, sharing) {
+function worker(nextUnit, knownFiles, options, workerIndex, shutdown, sharing, project) {
   return new Promise((resolve, reject) => {
     const child = fork(fileURLToPath(import.meta.url), [workerFlag], { execArgv: [] });
     sharing?.serve(child);
@@ -690,7 +738,7 @@ function worker(nextUnit, knownFiles, options, workerIndex, shutdown, sharing) {
       else if (code !== 0 || !reply?.results) reject(new Error('Test worker exited with ' + (signal ?? code)));
       else resolve(reply);
     });
-    send({ unit: nextUnit(), knownFiles, options, workerIndex, shared: Boolean(sharing) });
+    send({ unit: nextUnit(), knownFiles, options, workerIndex, shared: Boolean(sharing), project });
   });
 }
 
@@ -701,7 +749,7 @@ async function nextMessage(signal) {
   }
 }
 
-async function* workerUnits(unit, knownFiles, { signal }) {
+async function* workerUnits(unit, knownFiles, { signal }, project) {
   const roots = createSpecRoots(knownFiles);
   const loaded = new Map();
   while (unit) {
@@ -714,7 +762,7 @@ async function* workerUnits(unit, knownFiles, { signal }) {
     }
     const selected = ids.map(id => byId.get(id));
     if (selected.some(entry => !entry || entry.skipped)) throw new Error('Worker and parent discovered different tests');
-    yield selected;
+    yield selected.map(entry => inProject(entry, project));
     signal.throwIfAborted();
     [unit] = await Promise.all([
       nextMessage(signal),
@@ -724,11 +772,12 @@ async function* workerUnits(unit, knownFiles, { signal }) {
 }
 
 function workerMain() {
-  process.once('message', async ({ unit, knownFiles, options, workerIndex, shared }) => {
+  process.once('message', async ({ unit, knownFiles, options, workerIndex, shared, project }) => {
     await withSignalCleanup(async shutdown => {
       let reply;
       try {
-        reply = await execute(workerUnits(unit, knownFiles, shutdown), options, workerIndex, shutdown, shared);
+        reply = await assertions.run(options.expectTimeout,
+          () => execute(workerUnits(unit, knownFiles, shutdown, project), options, workerIndex, shutdown, shared));
       } catch (error) { reply = { error: errorText(error) }; }
       if (shutdown.signal.aborted || !process.connected) return;
       await new Promise(resolve => process.send(reply, () => {
@@ -739,56 +788,105 @@ function workerMain() {
   });
 }
 
-function workUnits(active) {
+function workUnits(active, parallel, fullyParallel) {
   const byFile = new Map();
   for (const entry of active) {
     let entries = byFile.get(entry.file);
     if (!entries) byFile.set(entry.file, entries = []);
     entries.push(entry);
   }
-  return [...byFile.values()].flatMap(entries => entries[0].groups[0].wholeFile
+  return [...byFile.values()].flatMap(entries => !parallel || (fullyParallel ? entries[0].groups[0].serial : entries[0].groups[0].wholeFile)
     ? [{ file: entries[0].file, ids: entries.map(entry => entry.id) }]
     : entries.map(({ file, id }) => ({ file, ids: [id] })))
     .sort((a, b) => b.ids.length - a.ids.length);
 }
 
-function titleFilter(grep) {
+function titleFilter(grep, project) {
   if (grep === undefined) return () => true;
-  const literal = typeof grep === 'string' && /^\/(.*)\/([a-z]*)$/.exec(grep);
-  const pattern = literal ? new RegExp(literal[1], literal[2])
-    : typeof grep === 'string' ? new RegExp(grep, 'i') : new RegExp(grep);
-  return entry => {
+  const patterns = [grep].flat().map(value => {
+    const literal = typeof value === 'string' && /^\/(.*)\/([a-z]*)$/.exec(value);
+    return literal ? new RegExp(literal[1], literal[2])
+      : typeof value === 'string' ? new RegExp(value, 'i') : new RegExp(value);
+  });
+  return entry => patterns.some(pattern => {
     pattern.lastIndex = 0;
-    return pattern.test(entry.titlePath.join(' '));
-  };
+    return pattern.test([project, ...entry.titlePath].filter(Boolean).join(' '));
+  });
 }
 
-export async function runTests(paths = [], { workers = 1, timeout, grep, durations = false, ...options } = {}) {
-  return withSignalCleanup(shutdown => run(paths, workers, timeout, titleFilter(grep), durations, options, shutdown));
+export async function runTests(paths = [], options = {}) {
+  return withSignalCleanup(shutdown => run(paths, options, shutdown));
 }
 
-async function run(paths, workers, timeout, matchesTitle, durations, options, shutdown) {
-  if (!Number.isSafeInteger(workers) || workers < 1) throw new Error('Workers must be a positive integer');
-  const files = await specFiles(paths);
-  const cases = (await collect(files)).filter(matchesTitle);
-  if (!cases.length) throw new Error('No tests found');
-  const focused = cases.some(entry => entry.focused && !entry.skipped);
-  const active = cases.filter(entry => !entry.skipped && (!focused || entry.focused));
-  const execution = { ...options, timeout: operationTimeout(timeout) };
-  let reports = [];
-  if (active.length && workers === 1) reports = [await execute([active], execution, 0, shutdown)];
-  else if (active.length) {
-    const units = workUnits(active);
-    let next = 0;
-    const sharing = options.shareBrowser ? shareBrowser(browserOptions(execution), shutdown.signal) : undefined;
-    if (sharing) shutdown.cleanups.push(sharing.close);
-    const batches = await Promise.allSettled(Array.from({ length: Math.min(workers, units.length) },
-      (_, index) => worker(() => units[next++], files, execution, index, shutdown, sharing)));
-    await sharing?.close();
-    const error = batches.find(batch => batch.status === 'rejected');
-    if (error) throw error.reason;
-    reports = batches.map(batch => batch.value);
+function inProject(entry, project) {
+  return project ? { ...entry, name: '[' + project + '] ' + entry.name } : entry;
+}
+
+async function run(paths, { config: configPath, project: selected, workers: cliWorkers, timeout: cliTimeout,
+  grep: cliGrep, durations = false, headless: cliHeadless, ...options }, shutdown) {
+  const { config, root, configured } = await loadConfig(configPath, setLoaderActive);
+  const workers = workerCount(cliWorkers ?? config.workers);
+  const projects = projectOptions(config, root, selected === undefined ? undefined : [selected].flat(), specPattern);
+  for (const project of projects) {
+    const found = await specFiles(paths.length ? paths : [project.testDir], configured ? project.matchesFile : undefined);
+    if (configured && paths.length) {
+      const testDir = await realpath(project.testDir);
+      project.files = new Set(found.filter(file => {
+        const within = relative(testDir, file);
+        return !isAbsolute(within) && within !== '..' && !within.startsWith('..' + sep);
+      }));
+    } else project.files = new Set(found);
   }
+  const files = [...new Set(projects.flatMap(project => [...project.files]))];
+  const discovered = await collect(files);
+  if (config.forbidOnly && discovered.some(entry => entry.focused)) throw new Error('test.only and test.describe.only are forbidden');
+  for (const project of projects) {
+    const grep = titleFilter(cliGrep ?? project.grep, project.name);
+    const invert = titleFilter(project.grepInvert, project.name);
+    project.cases = discovered.filter(entry => project.files.has(entry.file) && grep(entry)
+      && (project.grepInvert === undefined || !invert(entry)));
+    if (!Number.isSafeInteger(project.retries ?? 0) || (project.retries ?? 0) < 0) {
+      throw new Error('Retries must be a non-negative integer');
+    }
+  }
+  const total = projects.reduce((sum, project) => sum + project.cases.length, 0);
+  if (!total) throw new Error('No tests found');
+  const focused = projects.some(project => project.cases.some(entry => entry.focused && !entry.skipped));
+  const reports = [];
+  const closeWebServers = await startWebServers(config.webServer, root, shutdown);
+  try {
+    for (const project of projects) {
+      const { use, retries, expect, fullyParallel } = project;
+      const active = project.cases.filter(entry => !entry.skipped && (!focused || entry.focused))
+        .map(entry => inProject(entry, project.name));
+      if (!active.length) continue;
+      const execution = { ...options, use, retries, cliHeadless, headless: cliHeadless ?? use.headless,
+        timeout: operationTimeout(cliTimeout ?? project.timeout),
+        expectTimeout: expect?.timeout === undefined ? undefined : operationTimeout(expect.timeout) };
+      reports.push(...await runProject(active, files, workers, execution, fullyParallel ?? !configured,
+        fullyParallel === true, shutdown, project.name));
+    }
+  } finally { await closeWebServers(); }
+  return reportResults(reports, total, durations, shutdown);
+}
+
+async function runProject(active, files, workers, execution, parallel, fullyParallel, shutdown, project) {
+  if (workers === 1) {
+    return [await assertions.run(execution.expectTimeout, () => execute([active], execution, 0, shutdown))];
+  }
+  const units = workUnits(active, parallel, fullyParallel);
+  let next = 0;
+  const sharing = execution.shareBrowser ? shareBrowser(browserOptions(execution), shutdown.signal) : undefined;
+  if (sharing) shutdown.cleanups.push(sharing.close);
+  const batches = await Promise.allSettled(Array.from({ length: Math.min(workers, units.length) },
+    (_, index) => worker(() => units[next++], files, execution, index, shutdown, sharing, project)));
+  await sharing?.close();
+  const error = batches.find(batch => batch.status === 'rejected');
+  if (error) throw error.reason;
+  return batches.map(batch => batch.value);
+}
+
+function reportResults(reports, total, durations, shutdown) {
   shutdown.signal.throwIfAborted();
   const results = reports.flatMap(report => report.results);
   for (const { name, status, duration, error } of results) {
@@ -799,7 +897,7 @@ async function run(paths, workers, timeout, matchesTitle, durations, options, sh
   }
   const passed = results.filter(result => result.status === 'passed').length;
   const failed = results.filter(result => result.status === 'failed').length;
-  const skipped = cases.length - passed - failed;
+  const skipped = total - passed - failed;
   console.log(passed + ' passed, ' + failed + ' failed, ' + skipped + ' skipped');
   const closeErrors = reports.filter(report => report.closeError !== undefined)
     .map(report => report.closeError.replace(/\s*\n\s*/g, ' '));

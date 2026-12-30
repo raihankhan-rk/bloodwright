@@ -26,6 +26,39 @@ interface Mouse {
 type ColorScheme = 'light' | 'dark' | 'no-preference' | null;
 type ReducedMotion = 'reduce' | 'no-preference' | null;
 
+export type RouteURL = string | RegExp | ((url: URL) => boolean);
+export interface Request {
+  url(): string;
+  method(): string;
+  headers(): Record<string, string>;
+  postData(): string | null;
+  postDataJSON(): unknown;
+  resourceType(): string;
+  isNavigationRequest(): boolean;
+}
+export interface RouteOverrides {
+  url?: string;
+  method?: string;
+  headers?: Record<string, string | undefined>;
+  postData?: string | Uint8Array;
+}
+export interface Route {
+  request(): Request;
+  continue(overrides?: RouteOverrides): Promise<void>;
+  fallback(overrides?: RouteOverrides): Promise<void>;
+  abort(errorCode?: string): Promise<void>;
+  fulfill(options?: {
+    status?: number; headers?: Record<string, string>; contentType?: string;
+    body?: string | Uint8Array; json?: unknown; path?: string;
+  }): Promise<void>;
+}
+export type RouteHandler = (route: Route, request: Request) => unknown;
+interface Routing {
+  route(url: RouteURL, handler: RouteHandler, options?: { times?: number }): Promise<void>;
+  unroute(url: RouteURL, handler?: RouteHandler): Promise<void>;
+  unrouteAll(): Promise<void>;
+}
+
 export class Page implements Finders {
   private constructor();
   keyboard: {
@@ -35,6 +68,9 @@ export class Page implements Finders {
   };
   mouse: Mouse;
   context(): BrowserContext;
+  route: Routing['route'];
+  unroute: Routing['unroute'];
+  unrouteAll: Routing['unrouteAll'];
   emulateMedia(options?: {
     media?: 'screen' | 'print' | null; colorScheme?: ColorScheme; reducedMotion?: ReducedMotion;
   }): Promise<void>;
@@ -155,12 +191,29 @@ export interface TestInfo {
 }
 
 type Body<Fixtures> = (fixtures: Fixtures, testInfo: TestInfo) => unknown;
-interface Browser {
-  newContext(): Promise<BrowserContext>;
+export interface StorageState {
+  cookies: {
+    name: string; value: string; domain: string; path: string; expires: number;
+    httpOnly: boolean; secure: boolean; sameSite: 'Strict' | 'Lax' | 'None'; partitionKey?: string;
+  }[];
+  origins: { origin: string; localStorage: { name: string; value: string }[] }[];
 }
-interface BrowserContext {
+export interface RunnerUseOptions {
+  viewport?: { width: number; height: number } | null;
+  baseURL?: string;
+  colorScheme?: ColorScheme;
+  reducedMotion?: ReducedMotion;
+  storageState?: string | Partial<StorageState>;
+  headless?: boolean;
+  extraHTTPHeaders?: Record<string, string>;
+}
+export interface Browser {
+  newContext(options?: Omit<RunnerUseOptions, 'headless'>): Promise<BrowserContext>;
+}
+export interface BrowserContext extends Routing {
   browser(): Browser;
   newPage(): Promise<Page>;
+  storageState(options?: { path?: string }): Promise<StorageState>;
   close(): Promise<void>;
 }
 type TestDefinition<Fixtures> = (title: string, body: Body<Fixtures>) => void;
@@ -182,10 +235,7 @@ type TestType<Test, Worker> = TestDefinition<Test & Worker> & {
   skip: TestDefinition<Test & Worker> & ((condition?: boolean, description?: string) => void);
   only: TestDefinition<Test & Worker>;
   step<Result>(title: string, body: () => Result): Promise<Awaited<Result>>;
-  use(options: {
-    viewport?: { width: number; height: number } | null; baseURL?: string;
-    colorScheme?: ColorScheme; reducedMotion?: ReducedMotion;
-  }): void;
+  use(options: RunnerUseOptions): void;
   beforeEach: Hook<Test & Worker>;
   afterEach: Hook<Test & Worker>;
   beforeAll: Hook<Test & Worker>;
@@ -196,8 +246,40 @@ type TestType<Test, Worker> = TestDefinition<Test & Worker> & {
 };
 export const test: TestType<{ page: Page; context: BrowserContext }, { browser: Browser }>;
 export default test;
+type Patterns = string | RegExp | (string | RegExp)[];
+export interface RunnerProject {
+  name?: string;
+  testDir?: string;
+  testMatch?: Patterns;
+  testIgnore?: Patterns;
+  timeout?: number;
+  retries?: number;
+  grep?: Patterns;
+  grepInvert?: Patterns;
+  fullyParallel?: boolean;
+  use?: RunnerUseOptions;
+}
+export type RunnerWebServer = {
+  command: string; cwd?: string; env?: Record<string, string>; timeout?: number; reuseExistingServer?: boolean;
+} & ({ url: string; port?: never } | { port: number; url?: never });
+export interface RunnerConfig extends RunnerProject {
+  expect?: Timed;
+  workers?: number | `${number}%`;
+  forbidOnly?: boolean;
+  webServer?: RunnerWebServer | RunnerWebServer[];
+  projects?: RunnerProject[];
+}
+export function defineConfig(...configs: RunnerConfig[]): RunnerConfig;
+export interface RunTestsOptions extends LaunchOptions {
+  config?: string;
+  project?: string | string[];
+  workers?: RunnerConfig['workers'];
+  grep?: Patterns;
+  durations?: boolean;
+  shareBrowser?: boolean;
+}
 /** Runs specs once per process. Start a new process for another run. */
-export function runTests(paths?: string[], options?: LaunchOptions & { workers?: number; grep?: string | RegExp; durations?: boolean; shareBrowser?: boolean }): Promise<{
+export function runTests(paths?: string[], options?: RunTestsOptions): Promise<{
   passed: number;
   failed: number;
   skipped: number;

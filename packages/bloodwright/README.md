@@ -102,19 +102,23 @@ Redaction is on by default. `includeInputValues: true` includes fill, type and e
 
 `npx bloodwright test ./tests --workers 2 --executable-path /path/to/chrome` runs a subset of Playwright specs without loading Playwright. It redirects ESM imports of `@playwright/test` and `bloodwright-core/test`, runs headlessly by default, and gives every test a fresh context. The default single worker runs in the CLI process. TypeScript specs need Node 22.7 or later.
 
-This runner supports the `page` fixture, custom test- and worker-scoped fixtures through `test.extend()`, `testInfo`, CSS and basic DOM role/text locators, hooks, and `test.use({ viewport, baseURL, colorScheme, reducedMotion })`. It does not load Playwright configs or support Playwright projects or the full Playwright API. Keep using `playwright test` with the adapter for those features.
+This runner supports the `page`, `context`, and `browser` fixtures, custom test- and worker-scoped fixtures through `test.extend()`, `testInfo`, CSS and basic DOM role/text locators, and hooks. Use `test.use()` for `viewport`, `baseURL`, `colorScheme`, `reducedMotion`, `headless`, `extraHTTPHeaders`, and `storageState`. Keep using `playwright test` with the adapter for Playwright APIs and config options outside this subset.
 
-With multiple workers, independent tests are assigned to the next available worker. A spec with `beforeAll`, `afterAll`, or `test.describe.serial()` stays on one worker in declaration order. The serial marker controls scheduling only; it does not skip later tests after a failure.
+With multiple workers and a config file, tests in each spec stay together unless `fullyParallel` is enabled. Without a config, independent tests are assigned to the next available worker and specs with `beforeAll` or `afterAll` stay together. A spec with `test.describe.serial()` always stays on one worker in declaration order. The serial marker controls scheduling only; it does not skip later tests after a failure.
 
 The supported subset includes:
 
 - Page: `emulateMedia` (`colorScheme`, `reducedMotion`, `media`), `setViewportSize`, `addInitScript`, `waitForFunction`, `mouse`, and `keyboard.press`, `down`, `up`, `type`, and `insertText`.
+- Routing: `page.route()` and `context.route()` accept globs, regexes, or URL predicates. Handlers can `fulfill()`, `continue()`, `abort()`, or `fallback()`. Remove them with `unroute()` or `unrouteAll()`.
+- Storage state: `context.storageState({ path })` captures cookies and local storage from open pages. Restore state from an object or file with `browser.newContext({ storageState })`, `test.use({ storageState })`, or config `use.storageState`. IndexedDB and session storage are not included.
 - Locator: `hover`, `focus`, `evaluate`, and `boundingBox`, alongside the actions and queries declared in the package types.
 - Matchers: `toBeNull`, `toBeGreaterThan`, `toBeLessThan`, `toMatchObject`, `toBeFocused`, `toHaveCSS`, and `expect.poll`, among others.
 
 With `--workers` above 1, `--share-browser` runs every worker against one browser process instead of one each. Workers still give every test its own BrowserContext, and reach the browser through the runner's private CDP pipe, so no debugging port opens. A browser crash then fails the tests of every worker.
 
 Pass `--grep <pattern>` (`-g`) to run only tests whose describe and test titles match. A plain pattern is a case-insensitive regular expression; `/pattern/flags` uses the given flags. Pass `--durations` to print every result with its duration.
+
+The runner looks for `playwright.config.{ts,mts,js,mjs,cjs}` in the current directory. Pass `--config <path>` (`-c`) to use a different file or directory. A config can use `defineConfig` from `@playwright/test` or `bloodwright-core/runner`. Supported options are `testDir`, `testMatch`, `testIgnore`, `timeout`, `expect.timeout`, `workers` (number or percentage), `retries`, `grep`, `grepInvert`, `forbidOnly`, `fullyParallel`, `use`, `webServer`, and `projects`. Use `--project <name>` to select a project (repeat it to select multiple projects). Project and test-level `use` settings override the top-level defaults; explicit CLI launch flags take precedence.
 
 The programmatic `runTests()` entry point supports one run per process. Start a new process for each run so imported setup modules execute again.
 

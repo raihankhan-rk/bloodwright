@@ -5,7 +5,7 @@ import { attachDevTools } from 'bloodwright-core/devtools';
 import { ensureDaemon, getDaemonStatus, sendDaemonRequest, startDaemonServer, stopDaemon } from 'bloodwright-core/daemon';
 import * as directAlias from 'bloodwright-core/direct';
 import { createMcpServer, startMcpServer, type McpOptions } from 'bloodwright-core/mcp';
-import { expect as fastExpect, runTests, test as fastTest, type Page, type TestInfo } from 'bloodwright-core/runner';
+import { defineConfig, expect as fastExpect, runTests, test as fastTest, type Page, type StorageState, type TestInfo } from 'bloodwright-core/runner';
 import { ActionError, SessionManager, type ActionStatus, type SessionSnapshot } from 'bloodwright-core/session';
 import { diffSnapshots, formatAriaTree, parseRef } from 'bloodwright-core/snapshot';
 
@@ -83,11 +83,20 @@ export async function checkDevTools(manager: SessionManager): Promise<number> {
 }
 
 export async function checkRunner(paths: string[]): Promise<number> {
-  return (await runTests(paths, { workers: 2, headless: true })).failed;
+  return (await runTests(paths, { workers: '50%', headless: true, config: 'playwright.config.ts', project: ['chrome'] })).failed;
 }
 
+export const runnerConfig = defineConfig({
+  testDir: 'tests', testMatch: ['**/*.spec.ts', /example/], testIgnore: '**/manual/**',
+  timeout: 30_000, expect: { timeout: 2_000 }, grep: /smoke/, grepInvert: [/slow/], retries: 1,
+  workers: '50%', fullyParallel: true, forbidOnly: true,
+  use: { baseURL: 'http://localhost:4000', headless: true, extraHTTPHeaders: { 'x-test': 'yes' } },
+  webServer: [{ command: 'npm start', port: 4000, env: { NODE_ENV: 'test' }, cwd: '.', reuseExistingServer: true }],
+  projects: [{ name: 'chrome', use: { storageState: 'fixtures/auth.json' } }],
+});
+
 fastTest.describe('lightweight runner types', () => {
-  fastTest.use({ viewport: null, colorScheme: 'dark', reducedMotion: 'reduce' });
+  fastTest.use({ viewport: null, colorScheme: 'dark', reducedMotion: 'reduce', storageState: { origins: [] } });
   fastTest.beforeEach(async ({ page }: { page: Page }) => {
     await page.setContent('<button>Run</button>');
   });
@@ -117,6 +126,22 @@ fastTest.describe('lightweight runner types', () => {
     fastExpect(ready).toBeGreaterThan(0);
     fastExpect(ready).toBeLessThan(2);
   });
+});
+
+fastTest('routing and storage types', async ({ browser, context, page }) => {
+  await page.route(url => url.pathname === '/api', async (route, request) => {
+    if (route.request().isNavigationRequest()) await route.fallback({ headers: request.headers() });
+    else if (request.method() === 'POST') await route.fulfill({ status: 200, json: request.postDataJSON() });
+    else await route.abort('failed');
+  }, { times: 1 });
+  await context.route(/api/, route => route.continue({ postData: new Uint8Array(0) }));
+  await context.unroute(/api/);
+  await context.unrouteAll();
+  await page.unroute('**/*');
+  await page.unrouteAll();
+  const state: StorageState = await context.storageState({ path: 'fixtures/auth.json' });
+  const restored = await browser.newContext({ storageState: state });
+  await restored.close();
 });
 
 test.use({ bloodwright: { engine: 'chromium', lowMemory: false }, channel: 'chrome' });

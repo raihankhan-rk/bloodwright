@@ -33,23 +33,36 @@
 
 ### AI agents: observe, act, verify
 
-Give your agent this task: open the demo page below, find and click **Mark done**, then verify that the button says **Done**. The CLI keeps the browser open across commands, so the agent can read an accessibility snapshot, act on an element ref, and inspect only what changed. This example needs Node.js 22.4+ and Chrome on your PATH as `google-chrome`, but not Playwright or a web server.
+Give your agent this task: approve the release checklist as **Ada Lovelace**, verify the confirmation, and save a trace. The CLI keeps the same browser session open across commands. This demo needs Node.js 22.4+ and stock Chrome on your PATH as `google-chrome`, but no Playwright or web server.
+
+From the root of a Bloodwright checkout, install the local package into a scratch directory. The published `0.5.1` does not have `run-trace` yet.
 
 ```sh
-npm install bloodwright-core@0.5.1
+demo_dir=$(mktemp -d)
+npm install --ignore-scripts --install-links --prefix "$demo_dir" "$PWD/packages/bloodwright"
+cd "$demo_dir"
 export BLOODWRIGHT_BROWSER_PATH=google-chrome
-npx bloodwright open 'data:text/html,<button onclick="this.textContent=&quot;Done&quot;">Mark done</button>' --engine chromium
-npx bloodwright snapshot --interactive
-npx bloodwright click e2
-npx bloodwright snapshot --interactive --diff
-npx bloodwright close
+export BLOODWRIGHT_DAEMON_DIR="$PWD/daemon"
 ```
 
-The first snapshot identifies **Mark done** as `e2`; the diff shows the label changing to **Done**. Read refs from the latest snapshot rather than assuming `e2` for other pages. Keep `bloodwright-core` installed locally: the unscoped `bloodwright` npm package is unrelated.
+Keep `bloodwright-core` installed locally: the unscoped `bloodwright` npm package is unrelated.
 
-To diagnose a failed agent run later, bracket it with `npx bloodwright run-trace start ./run.json` and `npx bloodwright run-trace stop`. The local trace captures requested observations, actions, outcomes, and changes with default secret redaction. See the [agent guide](docs/AGENTS.md#local-agent-run-traces) for CLI and MCP details.
+```sh
+npx bloodwright -s demo run-trace start ./agent-run.json
+npx bloodwright -s demo open 'data:text/html,<title>Release checklist</title><h1>Release checklist</h1><label>Reviewer <input id="reviewer"></label><button onclick="const name = document.getElementById(&quot;reviewer&quot;).value.trim(); if (name) { this.nextElementSibling.textContent = &quot;Approved by &quot; + name; this.textContent = &quot;Approved&quot;; this.disabled = true; }">Approve release</button><p role="status">Pending</p>' --engine chromium
+npx bloodwright -s demo snapshot --interactive
+npx bloodwright -s demo snapshot
+npx bloodwright -s demo fill e3 'Ada Lovelace'
+npx bloodwright -s demo click e4 --json
+npx bloodwright -s demo snapshot --diff
+npx bloodwright -s demo text '[role=status]'
+npx bloodwright -s demo run-trace stop
+npx bloodwright -s demo close
+```
 
-Use `--json` to read the action's `outcome`: `succeeded`, `failed` or `uncertain`, with browser evidence and a `retrySafe` flag. If the browser stops responding after a submit or payment, do not repeat it blindly. Check the resulting state first. See [action outcomes](docs/AGENTS.md#action-outcomes).
+The interactive snapshot finds the controls. The full snapshot includes **Pending** and sets the baseline for the diff; use its latest refs, `e3` for **Reviewer** and `e4` for **Approve release**. The click reports `outcome.status: "succeeded"` and `retrySafe: false`. The diff shows the disabled **Approved** button and the new status; the separate text check prints `Approved by Ada Lovelace`.
+
+`run-trace stop` finalizes `./agent-run.json` with the observations, changes, and action outcomes. In this demo the filled name is redacted in the saved trace, even in the recorded confirmation. See [local agent run traces](docs/AGENTS.md#local-agent-run-traces) and [action outcomes](docs/AGENTS.md#action-outcomes) for details.
 
 **MCP setup.** Add this configuration to your MCP client to expose Bloodwright's `browser_open`, `browser_snapshot`, and `browser_click` tools. `--warm` starts a standby browser ahead of the first request. Use an HTTP or HTTPS page with MCP; it does not accept the CLI demo's `data:` URL by default. See the [agent guide](docs/AGENTS.md) for the agent skill and more MCP options.
 

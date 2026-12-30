@@ -2,23 +2,24 @@ import { AsyncLocalStorage, createHook } from 'node:async_hooks';
 import { fork } from 'node:child_process';
 import { on, once } from 'node:events';
 import { readdir, realpath, stat } from 'node:fs/promises';
-import { register } from 'node:module';
+import nodeModule, { register } from 'node:module';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { MessageChannel } from 'node:worker_threads';
 import { launchDirect } from './direct.js';
 import { shareBrowser, sharedBrowserClient } from './shared-browser.js';
 import { operationTimeout } from './launcher.js';
-import { Page } from './runner-page.js';
+import { expect as pageExpect, Page } from './runner-page.js';
 import { Routes } from './runner-route.js';
 import { applyStorageState, saveStorageState } from './runner-storage.js';
 import { assertions, loadConfig, projectOptions, startWebServers, workerCount } from './runner-config.js';
 
-export { expect, Locator, Page } from './runner-page.js';
+export { Locator, Page } from './runner-page.js';
 export { defineConfig } from './runner-config.js';
 
 const hookNames = ['beforeEach', 'afterEach', 'beforeAll', 'afterAll'];
 const runtime = new AsyncLocalStorage();
+export const expect = Object.assign(actual => pageExpect(actual, false, runtime.getStore()?.signal), { poll: pageExpect.poll });
 const timerHook = createHook({
   init(id, type, _trigger, timer) {
     if (type !== 'Timeout') return;
@@ -697,6 +698,12 @@ async function execute(units, options, workerIndex, shutdown, shared = false) {
 
 const workerFlag = '--bloodwright-test-worker';
 
+export function legacyTypeScriptArgs() {
+  const [major, minor] = process.versions.node.split('.').map(Number);
+  return (major > 22 || major === 22 && minor >= 7) && !nodeModule.stripTypeScriptTypes
+    ? ['--experimental-transform-types'] : [];
+}
+
 async function workerExitedWithin(child, timeout) {
   if (!child.pid || child.exitCode !== null || child.signalCode !== null) return true;
   try {
@@ -710,7 +717,8 @@ async function workerExitedWithin(child, timeout) {
 
 function worker(nextUnit, knownFiles, options, workerIndex, shutdown, sharing, project) {
   return new Promise((resolve, reject) => {
-    const child = fork(fileURLToPath(import.meta.url), [workerFlag], { execArgv: [] });
+    const execArgv = legacyTypeScriptArgs().filter(flag => process.execArgv.includes(flag) || process.features.typescript === 'transform');
+    const child = fork(fileURLToPath(import.meta.url), [workerFlag], { execArgv });
     sharing?.serve(child);
     shutdown.cleanups.push(async signal => {
       if (child.connected) child.send({ type: 'shutdown', signal }, () => {});

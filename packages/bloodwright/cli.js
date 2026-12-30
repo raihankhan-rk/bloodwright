@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
 import { resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { batchRequestTimeout } from './cli-timeout.js';
@@ -311,10 +313,26 @@ async function main() {
   let result;
   switch (command) {
     case 'test': {
-      const { runTests } = await import('./runner.js');
+      const { legacyTypeScriptArgs, runTests } = await import('./runner.js');
       const workers = values.workers;
       if (workers !== undefined && !/^\d+%?$/.test(workers)) throw new Error('Workers must be a positive integer or percentage');
       if (values.headless && values.headed) throw new Error('Use either --headless or --headed, not both');
+      const typescriptArgs = legacyTypeScriptArgs().filter(flag => !process.execArgv.includes(flag));
+      if (typescriptArgs.length && process.features.typescript !== 'transform') {
+        const child = spawn(process.execPath, [...process.execArgv, ...typescriptArgs, ...process.argv.slice(1)], { stdio: 'inherit' });
+        const interrupt = () => child.kill('SIGINT');
+        const terminate = () => child.kill('SIGTERM');
+        process.on('SIGINT', interrupt);
+        process.on('SIGTERM', terminate);
+        try {
+          const [code, signal] = await once(child, 'exit');
+          process.exitCode = code ?? (signal === 'SIGINT' ? 130 : signal === 'SIGTERM' ? 143 : 1);
+        } finally {
+          process.off('SIGINT', interrupt);
+          process.off('SIGTERM', terminate);
+        }
+        return;
+      }
       const { failed } = await runTests(args, {
         config: values.config, project: values.project, grep: values.grep, durations: values.durations,
         workers: workers === undefined || workers.endsWith('%') ? workers : Number(workers),

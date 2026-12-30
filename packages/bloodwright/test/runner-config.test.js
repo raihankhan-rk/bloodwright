@@ -40,6 +40,7 @@ test('config discovery loads TypeScript, filters tests and applies project, fixt
       });
     `,
     'settings.ts': `
+      enum Project { Chromium = 'chromium' }
       export const base = {
         testDir: 'specs', testMatch: '**/*.trial.ts', testIgnore: /ignored/,
         workers: '50%' as const, timeout: 2100, fullyParallel: true,
@@ -53,7 +54,7 @@ test('config discovery loads TypeScript, filters tests and applies project, fixt
           command: 'node server.cjs', cwd: './web', env: { PORT: '${port}' },
           url: 'http://127.0.0.1:${port}/ready', timeout: 5000,
         },
-        projects: [{ name: 'chromium', use: { extraHTTPHeaders: { 'x-source': 'project' } } },
+        projects: [{ name: Project.Chromium, use: { extraHTTPHeaders: { 'x-source': 'project' } } },
           { name: 'other', testDir: './other' }],
       };
     `,

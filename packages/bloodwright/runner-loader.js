@@ -1,4 +1,5 @@
 import { readFile } from 'node:fs/promises';
+import nodeModule from 'node:module';
 import { extname } from 'node:path';
 
 const runner = new URL('./runner.js', import.meta.url).href;
@@ -41,8 +42,18 @@ export async function load(url, context, nextLoad) {
   if (active && url.startsWith('file:') && /\.(?:ts|mts)$/.test(new URL(url).pathname)) {
     const [major, minor] = process.versions.node.split('.').map(Number);
     if (major === 22 && minor < 7) throw new Error('TypeScript specs require Node.js 22.7 or later');
-    const path = new URL(url);
-    return { format: 'module-typescript', source: await readFile(path, 'utf8'), shortCircuit: true };
+    const source = await readFile(new URL(url), 'utf8');
+    if (nodeModule.stripTypeScriptTypes) {
+      let javascript;
+      try {
+        javascript = nodeModule.stripTypeScriptTypes(source);
+      } catch (error) {
+        if (error.code !== 'ERR_UNSUPPORTED_TYPESCRIPT_SYNTAX') throw error;
+        javascript = nodeModule.stripTypeScriptTypes(source, { mode: 'transform', sourceMap: true, sourceUrl: url });
+      }
+      return { format: 'module', source: javascript, shortCircuit: true };
+    }
+    return { format: 'module-typescript', source, shortCircuit: true };
   }
   const result = await nextLoad(url, context);
   if (url === active?.config && result.format === 'commonjs') {

@@ -1,4 +1,5 @@
-import { readFile } from 'node:fs/promises';
+import { readFile, stat } from 'node:fs/promises';
+import { resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { isDeepStrictEqual } from 'node:util';
 import { DirectPage } from './direct-session.js';
@@ -6,6 +7,7 @@ import { operationTimeout } from './launcher.js';
 import { matchesAriaSnapshot, parseAriaSnapshot } from './runner-aria.js';
 import { PageRoutes } from './runner-route.js';
 import { assertions } from './runner-config.js';
+import { Clock } from './runner-clock.js';
 
 const assertionTimeout = () => assertions.getStore() ?? 5_000;
 const normalize = value => String(value ?? '').replace(/\s+/g, ' ').trim();
@@ -30,10 +32,10 @@ async function within(promise, ms, signal) {
 }
 
 // `strict` fails a probe that has not passed by the deadline, for probes that run user code.
-async function poll(probe, timeout, message, signal, strict = false) {
+async function poll(probe, timeout, message, signal, strict = false, intervals) {
   const ms = operationTimeout(timeout);
   const deadline = ms ? performance.now() + ms : Infinity;
-  for (let interval = 8;; interval = Math.min(100, interval * 2)) {
+  for (let attemptIndex = 0, interval = 8;; attemptIndex++, interval = Math.min(100, interval * 2)) {
     signal?.throwIfAborted();
     const attempt = probe(deadline - performance.now());
     const result = await (strict && ms ? within(attempt, Math.max(0, deadline - performance.now()), signal) : attempt);
@@ -41,7 +43,8 @@ async function poll(probe, timeout, message, signal, strict = false) {
     if (result !== undefined && (!strict || performance.now() < deadline)) return result;
     const remaining = deadline - performance.now();
     if (remaining <= 0) break;
-    await delay(Math.min(interval, remaining), undefined, { signal });
+    const pause = intervals ? intervals[attemptIndex] ?? intervals.at(-1) ?? 1_000 : interval;
+    await delay(Math.min(pause, remaining), undefined, { signal });
     if (performance.now() >= deadline) break;
   }
   throw new Error(typeof message === 'function' ? message() : message);
@@ -147,6 +150,19 @@ async function inspect({ selectors, operation, value, remaining, previous }) {
   if (operation === 'classes') return nodes.map(el => el.getAttribute('class') ?? '');
   if (operation === 'state') return { count: nodes.length, visible: nodes.length === 1 && visible(nodes[0]) };
   if (operation === 'element') return nodes.length === 1 ? nodes[0] : nodes.length;
+  if (operation === 'file-input') {
+    if (nodes.length !== 1) return nodes.length;
+    const target = nodes[0].closest('label')?.control ?? nodes[0];
+    if (!target.matches('input[type=file]')) throw new Error('Locator does not point to a file input');
+    if (value.multiple && !target.multiple && !target.webkitdirectory) {
+      throw new Error('Non-multiple file input can only accept a single file');
+    }
+    if (value.directory && !target.webkitdirectory) throw new Error('File input does not support directories');
+    if (value.hasFiles && !value.directory && target.webkitdirectory) {
+      throw new Error('File input requires a path to a directory');
+    }
+    return target;
+  }
   if (nodes.length !== 1) return { count: nodes.length };
   const [el] = nodes;
   if (operation === 'css') {
@@ -234,22 +250,23 @@ async function inspect({ selectors, operation, value, remaining, previous }) {
     initial = hitTest(clickPoint(box()));
   }
   if (initial.reason) return initial;
+  const timing = globalThis[Symbol.for('bloodwright.clock')]?.native ?? globalThis;
   const stable = await new Promise(resolve => {
     const initialBox = operation === 'click' ? box() : undefined;
-    const timer = remaining === undefined ? undefined : setTimeout(() => {
-      cancelAnimationFrame(frame);
+    const timer = remaining === undefined ? undefined : timing.setTimeout(() => {
+      timing.cancelAnimationFrame(frame);
       resolve();
     }, Math.max(0, remaining));
     const compare = first => {
-      clearTimeout(timer);
+      timing.clearTimeout(timer);
       const second = box();
       resolve(sameBox(first, second) ? second : undefined);
     };
-    let frame = requestAnimationFrame(() => {
+    let frame = timing.requestAnimationFrame(() => {
       if (initialBox) compare(initialBox);
       else {
         const first = box();
-        frame = requestAnimationFrame(() => compare(first));
+        frame = timing.requestAnimationFrame(() => compare(first));
       }
     });
   });
@@ -339,6 +356,7 @@ function mediaParams({ media, colorScheme, reducedMotion }) {
 }
 
 export class Page extends DirectPage {
+  #clock;
   #inspector;
   #viewport;
 
@@ -348,6 +366,7 @@ export class Page extends DirectPage {
     this.getScope = getScope;
     this.routing = new PageRoutes(this, contextRoutes, (method, params) => super.send(method, params));
     this.mouse = new Mouse(this);
+    this.#clock = new Clock(this, (fn, arg) => this.#addInitScript(scriptSource(fn, arg)));
     this.media = {};
     this.on('protocol', (method, params) => {
       if (method === 'Runtime.executionContextsCleared'
@@ -359,15 +378,17 @@ export class Page extends DirectPage {
     });
     Object.assign(this.keyboard, {
       insertText: text => this.send('Input.insertText', { text }),
-      type: async (text, { delay: pause = 0 } = {}) => {
+      type: async (text, { delay: pause = 0, signal = this.signal } = {}) => {
         for (const char of text) {
+          signal?.throwIfAborted();
           await this.press(char === '\n' ? 'Enter' : char === '\t' ? 'Tab' : char);
-          if (pause) await delay(pause, undefined, { signal: this.signal });
+          if (pause) await delay(pause, undefined, { signal });
         }
       },
     });
   }
 
+  get clock() { return this.#clock; }
   get signal() { return this.getScope()?.signal; }
 
   async trackStep(label, action) {
@@ -472,7 +493,12 @@ export class Page extends DirectPage {
 
   async addInitScript(script, arg) {
     if (typeof script === 'object') script = script.content ?? await readFile(script.path, 'utf8');
-    await this.send('Page.addScriptToEvaluateOnNewDocument', { source: scriptSource(script, arg) });
+    await this.#addInitScript(scriptSource(script, arg));
+  }
+
+  async #addInitScript(source) {
+    const { identifier } = await this.send('Page.addScriptToEvaluateOnNewDocument', { source });
+    return identifier;
   }
 
   waitForFunction(fn, arg, { timeout = this.options.timeout } = {}) {
@@ -655,26 +681,72 @@ export class Locator {
   }
   boundingBox(options) { return this.#read('boundingBox', 'box', undefined, options); }
 
+  #element(operation, value, timeout, step) {
+    return poll(async () => {
+      const result = await this.page.inspect({ selectors: this.selectors, operation, value }, {
+        returnByValue: false, userGesture: false,
+      });
+      if (result.objectId) return result.objectId;
+      this.#unique({ count: result.value });
+      step.reason = 'element not found';
+    }, timeout, () => 'Timed out waiting for ' + step.label + ': ' + step.reason, this.page.signal);
+  }
+
+  async #callElement(objectId, fn, arg) {
+    const { result, exceptionDetails } = await this.page.send('Runtime.callFunctionOn', {
+      objectId,
+      functionDeclaration: 'function (arg) { return (' + fn.toString() + ')(this, arg); }',
+      arguments: [{ value: arg }], awaitPromise: true, returnByValue: true, userGesture: true,
+    });
+    if (exceptionDetails) throw thrown(exceptionDetails);
+    return decode(result);
+  }
+
   evaluate(fn, arg, { timeout = this.page.options.timeout } = {}) {
     return this.#step('evaluate', async step => {
-      const element = await poll(async () => {
-        const result = await this.page.inspect({ selectors: this.selectors, operation: 'element' }, {
-          returnByValue: false, userGesture: false,
-        });
-        if (result.objectId) return result;
-        this.#unique({ count: result.value });
-        step.reason = 'element not found';
-      }, timeout, () => 'Timed out waiting for ' + step.label + ': ' + step.reason, this.page.signal);
+      const objectId = await this.#element('element', undefined, timeout, step);
       try {
-        const { result, exceptionDetails } = await this.page.send('Runtime.callFunctionOn', {
-          objectId: element.objectId,
-          functionDeclaration: 'function (arg) { return (' + fn.toString() + ')(this, arg); }',
-          arguments: [{ value: arg }], awaitPromise: true, returnByValue: true, userGesture: true,
-        });
-        if (exceptionDetails) throw thrown(exceptionDetails);
-        return decode(result);
+        return await this.#callElement(objectId, fn, arg);
       } finally {
-        await this.page.release(element.objectId);
+        await this.page.release(objectId);
+      }
+    });
+  }
+
+  setInputFiles(files, { timeout = this.page.options.timeout } = {}) {
+    return this.#step('setInputFiles', async step => {
+      const items = Array.isArray(files) ? files : [files];
+      let paths, payloads, directory = false;
+      if (items.length > 0 && items.every(item => typeof item === 'string')) {
+        paths = items.map(item => resolve(item));
+        const entries = await Promise.all(paths.map(path => stat(path)));
+        directory = entries.some(entry => entry.isDirectory());
+        if (directory && paths.length > 1) throw new Error('Expected a single directory path');
+      } else {
+        payloads = items.map(item => {
+          if (typeof item?.name !== 'string' || typeof item.mimeType !== 'string' || !Buffer.isBuffer(item.buffer)) {
+            throw new TypeError('Expected file paths or file payloads with name, mimeType, and buffer');
+          }
+          return { name: item.name, mimeType: item.mimeType, base64: item.buffer.toString('base64') };
+        });
+      }
+      const objectId = await this.#element('file-input', {
+        hasFiles: items.length > 0, multiple: items.length > 1, directory,
+      }, timeout, step);
+      try {
+        if (paths) await this.page.send('DOM.setFileInputFiles', { files: paths, objectId });
+        else await this.#callElement(objectId, (input, payloads) => {
+          const transfer = new DataTransfer();
+          for (const { name, mimeType, base64 } of payloads) {
+            const bytes = Uint8Array.from(atob(base64), char => char.charCodeAt(0));
+            transfer.items.add(new File([bytes], name, { type: mimeType }));
+          }
+          input.files = transfer.files;
+          input.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
+          input.dispatchEvent(new Event('change', { bubbles: true }));
+        }, payloads);
+      } finally {
+        await this.page.release(objectId);
       }
     });
   }
@@ -689,7 +761,33 @@ export class Locator {
   type(text, options) {
     return this.#step('type', async step => {
       await this.#find('focus', undefined, options, step);
-      for (const char of text) await this.page.press(char === '\n' ? 'Enter' : char === '\t' ? 'Tab' : char);
+      await this.page.keyboard.type(text);
+    });
+  }
+
+  pressSequentially(text, { delay, timeout = this.page.options.timeout } = {}) {
+    return this.#step('pressSequentially', async step => {
+      const ms = operationTimeout(timeout);
+      const type = async signal => {
+        await this.#find('focus', undefined, { timeout: ms }, step);
+        signal?.throwIfAborted();
+        await this.page.keyboard.type(text, { delay, signal });
+        return true;
+      };
+      const scope = this.page.signal;
+      if (!ms) {
+        await type(scope);
+        return;
+      }
+      const controller = new AbortController();
+      const signal = scope ? AbortSignal.any([scope, controller.signal]) : controller.signal;
+      const deadline = performance.now() + ms;
+      try {
+        if (await within(type(signal), ms, scope) && performance.now() < deadline) return;
+        throw new Error('Timed out waiting for ' + step.label + (step.reason ? ': ' + step.reason : ''));
+      } finally {
+        controller.abort();
+      }
     });
   }
 
@@ -722,6 +820,7 @@ export class Locator {
   }
   getAttribute(name, options) { return this.#read('getAttribute', 'attribute', name, options); }
   count() { return this.inspect('count'); }
+  async all() { return Array.from({ length: await this.count() }, (_, index) => this.nth(index)); }
   allTextContents() { return this.inspect('texts'); }
   async isVisible() { return this.#unique(await this.inspect('state')).visible; }
   async waitFor({ state = 'visible', timeout = this.page.options.timeout } = {}) {
@@ -747,6 +846,7 @@ const sync = {
   toHaveLength: (actual, expected) => actual.length === expected,
   toBeNull: actual => actual === null,
   toBeGreaterThan: (actual, expected) => numeric(actual) > numeric(expected),
+  toBeGreaterThanOrEqual: (actual, expected) => numeric(actual) >= numeric(expected),
   toBeLessThan: (actual, expected) => numeric(actual) < numeric(expected),
   toMatchObject: (actual, expected) => {
     if (!actual || typeof actual !== 'object' || !expected || typeof expected !== 'object') {
@@ -792,7 +892,24 @@ function matchesObject(actual, expected) {
 }
 const format = (value) => JSON.stringify(value, (_, item) => typeof item === 'bigint' ? item + 'n' : item) ?? String(value);
 
-export function expect(actual, negated = false) {
+async function toPass(callback, negated, signal, { timeout = 0, intervals = [100, 250, 500, 1_000] } = {}) {
+  let failed = false, lastError;
+  await poll(async () => {
+    try {
+      await callback();
+      return !negated || undefined;
+    } catch (error) {
+      failed = true;
+      lastError = error;
+      return negated || undefined;
+    }
+  }, timeout, () => {
+    if (failed && !negated) throw lastError;
+    return 'Timed out waiting for callback ' + (negated ? 'not toPass' : 'toPass');
+  }, signal, true, intervals);
+}
+
+export function expect(actual, negated = false, signal) {
   const locator = actual instanceof Locator;
   const page = actual instanceof Page ? actual : locator ? actual.page : undefined;
   const message = (name, expected) => 'Expected ' + (locator ? 'locator' : page ? 'page' : format(actual))
@@ -811,11 +928,17 @@ export function expect(actual, negated = false) {
     return result.count ? probe(result) : undefined;
   }
   return {
-    get not() { return expect(actual, !negated); },
+    get not() { return expect(actual, !negated, signal); },
     ...Object.fromEntries(Object.entries(sync).map(([name, probe]) => [name, (expected) => {
       if (Boolean(probe(actual, expected)) === negated) throw new Error(message(name, expected));
     }])),
+    ...(typeof actual === 'function' ? { toPass: options => toPass(actual, negated, signal, options) } : {}),
     ...(locator ? {
+      toBeAttached: ({ attached = true, timeout } = {}) => retry('toBeAttached', attached, timeout, async () => {
+        const { count } = await actual.inspect('state');
+        if (count > 1) throw new Error('Strict locator matched ' + count + ' elements');
+        return (count === 1) === attached;
+      }),
       toBeVisible: state('toBeVisible', () => actual.isVisible()),
       toBeHidden: state('toBeHidden', async () => !(await actual.isVisible())),
       toBeEmpty: state('toBeEmpty', () => read(result => result.empty)),

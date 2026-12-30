@@ -87,6 +87,7 @@
     "runner.d.ts",
     "runner-loader.js",
     "runner-aria.js",
+    "runner-clock.js",
     "runner-page.js",
     "runner-route.js",
     "runner-storage.js",

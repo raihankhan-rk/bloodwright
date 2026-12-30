@@ -50,7 +50,7 @@ const tools = [
     url,
     engine: { ...string, enum: ['auto', 'blood', 'chromium'] },
     executablePath: path, cdpUrl: url, headless: boolean, lowMemory: boolean, timeout, blockMedia: boolean,
-    profile: { type: 'string', description: 'Persistent browser profile directory for cookies and SSO sessions.' },
+    profile: { ...path, description: 'Persistent browser profile directory for cookies and SSO sessions.' },
     maxTabs: positiveInteger,
   }, ['url']),
   tool('snapshot', 'snapshot', 'Read an ARIA snapshot. Use refs such as @e1 in later actions.', {

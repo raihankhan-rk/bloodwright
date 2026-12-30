@@ -24,6 +24,21 @@ Evidence identifies the `action`, the `target` when supplied, and whether the ac
 
 Batches include an outcome per attempted step and one for the batch. If any step dispatched a side effect, the batch is not safe to replay after a later step fails, even if that step alone is safe to retry.
 
+## Local agent run traces
+
+Start a trace before the run, using the same named session for every command:
+
+```sh
+bloodwright -s debug run-trace start ./artifacts/run.json
+bloodwright -s debug open https://example.com --snap
+bloodwright -s debug click @e999  # deliberately fails: inspect the trace afterward
+bloodwright -s debug run-trace stop
+```
+
+The local JSON file is updated after each completed operation, including errors. It contains input, action outcomes and failure reasons, snapshots or text the agent requested, and before/after page URLs and titles. Request `snapshot`, `--snap`, or `--snap-diff` to capture visible state; tracing does not take extra snapshots or embed screenshot pixels. A session close finalizes its trace; if the process exits unexpectedly, completed events remain on disk.
+
+The Node MCP server exposes `browser_run_trace_start` with `path` and optional `session`, `redact`, and `includeInputValues`, and `browser_run_trace_stop` with optional `session`. Start paths must be inside the MCP output directory. Recognized secrets are scrubbed by default, and fill/type/eval values are omitted. Treat traces as sensitive anyway: arbitrary page text or unrecognized secrets can still appear. Use `--include-input-values` or `--no-redact` only for controlled local runs. This is separate from CDP performance tracing (`trace start` / `trace stop`).
+
 ## MCP server
 
 The server runs over stdio and needs Node.js 22.4+ and a CDP-compatible browser, but not Playwright. Use snapshot refs, CSS selectors, or `text=` selectors. Use `bloodwright-core` `0.1.0` or later. Add it to your MCP client:
@@ -41,7 +56,7 @@ The server runs over stdio and needs Node.js 22.4+ and a CDP-compatible browser,
 
 Keep `--package=bloodwright-core`: the unscoped `bloodwright` package on npm is a different project. Set `BLOODWRIGHT_BROWSER_PATH` in the server's `env` to choose a browser.
 
-MCP navigation accepts only HTTP, HTTPS, and `about:blank` by default; CDP endpoints accept HTTP(S) and WS(S). Set `BLOODWRIGHT_MCP_ALLOW_UNSAFE_URLS=1` only for a trusted client that needs additional schemes. Screenshot output stays under the server's working directory unless you set `BLOODWRIGHT_MCP_OUTPUT_DIR` to a different directory. Use a directory that untrusted local users cannot modify. A request line can be at most 1 MiB, a batch can contain at most 32 requests, and the server rejects new requests when 16 are in flight.
+MCP navigation accepts only HTTP, HTTPS, and `about:blank` by default; CDP endpoints accept HTTP(S) and WS(S). Set `BLOODWRIGHT_MCP_ALLOW_UNSAFE_URLS=1` only for a trusted client that needs additional schemes. Screenshot and run trace output stays under the server's working directory unless you set `BLOODWRIGHT_MCP_OUTPUT_DIR` to a different directory. Use a directory that untrusted local users cannot modify. A request line can be at most 1 MiB, a batch can contain at most 32 requests, and the server rejects new requests when 16 are in flight.
 
 Run the server only for trusted clients. URL and output-path checks are not a browser or OS sandbox; executable paths and CDP endpoints remain privileged configuration.
 

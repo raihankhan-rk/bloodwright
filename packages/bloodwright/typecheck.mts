@@ -74,6 +74,10 @@ export async function checkDevTools(manager: SessionManager): Promise<number> {
   await manager.open({ url: 'about:blank', capture: true });
   const { messages } = await manager.console({ clear: true });
   await manager.traceStop({ path: 'trace.json' });
+  const { path: runTracePath } = await manager.runTraceStart({ path: 'run.json', includeInputValues: false });
+  const { events, summary } = await manager.runTraceStop();
+  const traced: number = summary.failed + events + runTracePath.length;
+  void traced;
   await browser.close();
   return requests.length + messages.length + (lcp?.time ?? 0);
 }

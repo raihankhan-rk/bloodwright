@@ -7,6 +7,7 @@ import { launchTrackedChromium, withBloodwright } from './launch.js';
 import { discoverBrowser, operationTimeout, profileParent } from './launcher.js';
 import { loadPeer } from './playwright-peer.js';
 import { plainHtmlNodes } from './dom-snapshot.js';
+import { RunTraceRecorder } from './run-trace.js';
 import { diffSnapshots, formatAriaTree, parseRef } from './snapshot.js';
 
 const selectionOptions = ['engine', 'executablePath', 'cdpUrl', 'headless'];
@@ -299,6 +300,7 @@ class BrowserSession {
 
 export class SessionManager {
   #sessions = new Map();
+  #runTraces = new Map();
   #operations = new Map();
   #cleanups = new Set();
   #profileDir;
@@ -395,6 +397,102 @@ export class SessionManager {
 
   #withPage(name, operation, signal) {
     return this.#run(name, () => this.#onPage(name, operation), signal);
+  }
+
+  async #traceState(session) {
+    const current = this.#sessions.get(session);
+    const page = current?.page();
+    if (!page) return { url: null, title: null };
+    const url = page.url();
+    const snapshot = current.snapshots.get(page)?.lastSnapshot;
+    const deadline = new AbortController();
+    try {
+      const title = await Promise.race([page.title(), delay(200, null, { signal: deadline.signal, ref: false })]);
+      return { url, title, snapshot, page };
+    } catch {
+      return { url, title: null, snapshot, page };
+    } finally {
+      deadline.abort();
+    }
+  }
+
+  #traceEvent(trace, action, input, startedAt, timestamp, before, after, result, error, steps) {
+    const snapshot = result?.snapshot ?? (action === 'snapshot' ? result : undefined);
+    const previous = before.snapshot;
+    const current = after.snapshot;
+    const snapshotChanged = snapshot && before.page === after.page && previous && current?.key === previous.key
+      ? previous.lines.length !== current.lines.length || previous.lines.some((line, i) => line !== current.lines[i]) : null;
+    return {
+      timestamp, durationMs: Math.round(performance.now() - startedAt), action, input,
+      outcome: error?.outcome ?? result?.outcome,
+      error: error === undefined ? result?.error ?? result?.outcome?.evidence?.reason
+        : error instanceof Error ? error.message : String(error),
+      snapshotError: result?.snapshotError,
+      saw: trace.observation(action, input, result),
+      changes: {
+        urlBefore: before.url, urlAfter: after.url, navigated: before.url !== null && after.url !== null && before.url !== after.url,
+        titleBefore: before.title, titleAfter: after.title, snapshotChanged, ...(steps && { steps }),
+      },
+    };
+  }
+
+  async #record(trace, session, action, input, operation, save, steps) {
+    const startedAt = performance.now();
+    const timestamp = new Date().toISOString();
+    const safeInput = trace.input(action, input);
+    const before = await this.#traceState(session);
+    let result;
+    let error;
+    try {
+      result = await operation();
+    } catch (cause) {
+      error = cause;
+      throw cause;
+    } finally {
+      try {
+        const after = await this.#traceState(session);
+        save(this.#traceEvent(trace, action, safeInput, startedAt, timestamp, before, after, result, error, steps));
+      } catch (traceError) {
+        if (error === undefined) throw traceError;
+      }
+    }
+    return result;
+  }
+
+  #runTraced(session, action, input, operation, signal, cooperative = false, toError = error => error, steps) {
+    let pendingTrace;
+    let entered = false;
+    let recorded = false;
+    const record = event => {
+      if (recorded) return;
+      recorded = true;
+      pendingTrace.record(event);
+    };
+    const run = this.#run(session, queue => {
+      entered = true;
+      const perform = async () => {
+        try {
+          signal?.throwIfAborted();
+          if (queue.closed) throw new Error('Session closed: ' + session);
+          return await operation(queue);
+        } catch (error) {
+          throw toError(error);
+        }
+      };
+      pendingTrace = this.#runTraces.get(session);
+      return pendingTrace ? this.#record(pendingTrace, session, action, input, perform, record, steps) : perform();
+    }, signal, cooperative);
+    return run.catch(error => {
+      const failure = toError(error);
+      if (recorded || (entered && (!signal?.aborted || !pendingTrace))) throw failure;
+      pendingTrace ??= this.#runTraces.get(session);
+      if (!pendingTrace) throw failure;
+      return this.#record(pendingTrace, session, action, input, () => { throw failure; }, record, steps);
+    });
+  }
+
+  #withTracedPage(session, action, input, operation, signal) {
+    return this.#runTraced(session, action, input, () => this.#onPage(session, operation), signal);
   }
 
   async #launchBrowser({ profile, ...options }) {
@@ -552,7 +650,8 @@ export class SessionManager {
   }
 
   snapshot({ session = 'default', diff = false, signal, ...options } = {}) {
-    return this.#withPage(session, (current, page) => this.#snapshot(session, current, page, snapshotOptions(options), diff), signal);
+    return this.#withTracedPage(session, 'snapshot', { diff, ...options },
+      (current, page) => this.#snapshot(session, current, page, snapshotOptions(options), diff), signal);
   }
 
   async #target(session, page, target, operation) {
@@ -589,9 +688,9 @@ export class SessionManager {
 
   #runAction(action, { session = 'default', signal, ...options } = {}) {
     const tracker = {};
-    return this.#run(session, queue => this.#action(session, queue, action, options, signal, tracker), signal, action === 'wait'
-      && (typeof options.target === 'number' || /^\d+$/.test(options.target)))
-      .catch(cause => { throw actionError(action, options, cause, tracker); });
+    return this.#runTraced(session, action, options, queue => this.#action(session, queue, action, options, signal, tracker),
+      signal, action === 'wait' && (typeof options.target === 'number' || /^\d+$/.test(options.target)),
+      cause => actionError(action, options, cause, tracker));
   }
 
   #observation(session, mode, options) {
@@ -685,9 +784,11 @@ export class SessionManager {
   wait(options) { return this.#runAction('wait', options); }
 
   batch(session = 'default', { steps, snapshot, stopOnError = true, timeout, ...options } = {}, signal) {
-    if (!Array.isArray(steps)) return Promise.reject(actionError('batch', {}, new Error('Batch steps must be an array')));
     const progress = {};
-    return this.#run(session, async queue => {
+    const changes = [];
+    return this.#runTraced(session, 'batch', { steps, snapshot, stopOnError, timeout, ...options }, async queue => {
+      if (!Array.isArray(steps)) throw new Error('Batch steps must be an array');
+      const trace = this.#runTraces.get(session);
       const urlBefore = progress.urlBefore = this.#sessions.get(session)?.page()?.url();
       const observation = this.#observation(session, snapshot, options);
       const results = [];
@@ -699,7 +800,10 @@ export class SessionManager {
         const action = typeof step?.action === 'string' ? step.action : '';
         const tracker = progress.step = {};
         try {
-          const result = await this.#action(session, queue, action, { timeout, ...step }, signal, tracker);
+          const input = { timeout, ...step };
+          const perform = () => this.#action(session, queue, action, input, signal, tracker);
+          const result = await (trace ? this.#record(trace, session, action, input, perform,
+            event => changes.push({ stepIndex, ...event })) : perform());
           results.push(result);
           stepsCompleted++;
           progress.dispatched ||= tracker.dispatched;
@@ -722,29 +826,29 @@ export class SessionManager {
         : actionError('batch', {}, firstError, progress).outcome;
       const result = { stepsCompleted, results, outcome };
       return observation ? { ...result, ...await this.#observe(session, observation, signal) } : result;
-    }, signal).catch(cause => {
-      throw actionError('batch', {}, cause, { ...progress, dispatched: progress.dispatched || progress.step?.dispatched });
-    });
+    }, signal, false, cause =>
+      actionError('batch', {}, cause, { ...progress, dispatched: progress.dispatched || progress.step?.dispatched }), changes);
   }
 
   text({ session = 'default', target = 'body', timeout, signal } = {}) {
-    return this.#withPage(session, (current, page) =>
+    return this.#withTracedPage(session, 'text', { target, timeout }, (current, page) =>
       this.#target(current, page, target, async element => ({ text: await element.innerText({ timeout }) })), signal);
   }
 
   eval({ session = 'default', expression, signal }) {
-    return this.#withPage(session, async (_, page) => ({ value: await page.evaluate(expression) }), signal);
+    return this.#withTracedPage(session, 'eval', { expression },
+      async (_, page) => ({ value: await page.evaluate(expression) }), signal);
   }
 
   screenshot({ session = 'default', path, fullPage = false, timeout, signal } = {}) {
-    return this.#withPage(session, async (_, page) => {
+    return this.#withTracedPage(session, 'screenshot', { path, fullPage, timeout }, async (_, page) => {
       const png = await page.screenshot({ path, fullPage, timeout, type: 'png' });
       return path === undefined ? { base64: png.toString('base64') } : { path };
     }, signal);
   }
 
   tabs({ session = 'default', signal } = {}) {
-    return this.#run(session, async () => {
+    return this.#runTraced(session, 'tabs', {}, async () => {
       const current = this.#get(session);
       const active = current.page();
       const tabs = await Promise.all(current.context.pages().map(async (page, index) => ({
@@ -755,7 +859,7 @@ export class SessionManager {
   }
 
   newTab({ session = 'default', url, timeout, signal } = {}) {
-    return this.#run(session, async () => {
+    return this.#runTraced(session, 'newTab', { url, timeout }, async () => {
       const current = this.#get(session);
       const page = await current.context.newPage();
       try {
@@ -773,7 +877,7 @@ export class SessionManager {
   }
 
   switchTab({ session = 'default', index, signal }) {
-    return this.#run(session, async () => {
+    return this.#runTraced(session, 'switchTab', { index }, async () => {
       const current = this.#get(session);
       const page = current.context.pages()[index];
       if (!page) throw new Error('No tab at index: ' + index);
@@ -785,7 +889,7 @@ export class SessionManager {
   }
 
   closeTab({ session = 'default', index, signal } = {}) {
-    return this.#run(session, async () => {
+    return this.#runTraced(session, 'closeTab', { index }, async () => {
       const current = this.#get(session);
       const pages = current.context.pages();
       const tabIndex = index ?? pages.indexOf(current.page());
@@ -846,6 +950,36 @@ export class SessionManager {
     return this.#devtools(session, tools => tools.stopTrace(path), signal);
   }
 
+  runTraceStart({ session = 'default', path, redact = true, includeInputValues = false, signal }) {
+    return this.#run(session, () => {
+      if (typeof path !== 'string' || !path) throw new TypeError('Run trace path must be a non-empty file path');
+      if (typeof redact !== 'boolean' || typeof includeInputValues !== 'boolean') {
+        throw new TypeError('Run trace redaction options must be booleans');
+      }
+      if (this.#runTraces.has(session)) throw new Error('Run trace already active: ' + session);
+      if ([...this.#runTraces.values()].some(trace => trace.path === resolve(path))) {
+        throw new Error('Run trace path is already in use');
+      }
+      const trace = new RunTraceRecorder({ session, path, redact, includeInputValues });
+      this.#runTraces.set(session, trace);
+      return { session, path: trace.path };
+    }, signal);
+  }
+
+  #stopRunTrace(session, trace) {
+    const result = trace.stop();
+    this.#runTraces.delete(session);
+    return { session, ...result };
+  }
+
+  runTraceStop({ session = 'default', signal } = {}) {
+    return this.#run(session, () => {
+      const trace = this.#runTraces.get(session);
+      if (!trace) throw new Error('No active run trace: ' + session);
+      return this.#stopRunTrace(session, trace);
+    }, signal);
+  }
+
   listSessions() {
     return [...this.#sessions.keys()];
   }
@@ -862,6 +996,16 @@ export class SessionManager {
   }
 
   async close({ session = 'default', signal } = {}) {
+    const trace = this.#runTraces.get(session);
+    if (!trace) return this.#close(session, signal);
+    try {
+      return await this.#record(trace, session, 'close', {}, () => this.#close(session, signal), event => trace.record(event));
+    } finally {
+      if (!signal?.aborted && this.#runTraces.get(session) === trace) this.#stopRunTrace(session, trace);
+    }
+  }
+
+  async #close(session, signal) {
     signal?.throwIfAborted();
     const queue = this.#operations.get(session);
     if (queue) {
@@ -874,11 +1018,12 @@ export class SessionManager {
       await closing;
     }
     await queue?.opening?.catch(() => {});
+    if (this.#runTraces.has(session)) await queue?.pending;
     return { session, closed: Boolean(closing) };
   }
 
   async closeAll() {
-    const names = new Set([...this.#sessions.keys(), ...this.#operations.keys()]);
+    const names = new Set([...this.#sessions.keys(), ...this.#operations.keys(), ...this.#runTraces.keys()]);
     const standby = this.#standby;
     this.#standby = undefined;
     if (standby) this.#trackCleanup(standby.launched.then(disposeBrowser, () => {}));

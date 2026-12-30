@@ -142,6 +142,7 @@ priv fn help_text() -> str {
         "  console [--clear]        network [--clear]       cookies [--all] [--clear]",
         "  perf                     a11y                    memory",
         "  heap-snapshot <path>     trace start | trace stop <path>",
+        "  run-trace start <path> [--include-input-values] [--no-redact] | run-trace stop",
         "  status | sessions | close",
         "  daemon start | stop | status",
         "  mcp [--engine auto|blood|chromium] [--headed] [--cdp-url <url>] [--warm]",

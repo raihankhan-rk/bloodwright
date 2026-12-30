@@ -101,6 +101,7 @@
     "snapshot.d.ts",
     "session.js",
     "session.d.ts",
+    "run-trace.js",
     "daemon.js",
     "daemon.d.ts",
     "mcp.js",

@@ -81,6 +81,23 @@ try {
 
 The programmatic API also accepts `blockMedia` and `maxTabs` on `open` and accepts snapshot options on standalone `snapshot()` and mutating methods. Outside the daemon, idle expiry defaults to off unless set via the constructor or environment.
 
+## Local agent run traces
+
+```js
+await manager.runTraceStart({ session: 'debug', path: 'artifacts/run.json' });
+try {
+  await manager.open({ session: 'debug', url: 'https://example.com', snapshot: 'full' });
+  await manager.click({ session: 'debug', target: '@e999' });
+} finally {
+  const { path, events, summary } = await manager.runTraceStop({ session: 'debug' });
+  console.log(path, events, summary);
+}
+```
+
+The versioned JSON records completed operations in order, including sanitized inputs, errors, action outcomes, requested observations, and page changes. A batch is one event with nested entries for attempted steps. The summary counts all completed events by status; `actions` counts top-level events with an action outcome. `snapshotChanged` is `null` when no comparable snapshot was captured. The file is initialized at start and replaced after each event, so you can inspect it before stopping. Only one trace can be active per session; `close()` and `closeAll()` finalize active traces.
+
+Redaction is on by default. `includeInputValues: true` includes fill, type and eval values with secret-pattern scrubbing still enabled; `redact: false` disables scrubbing. Review a trace before sharing it, since arbitrary page text and unknown secret formats cannot reliably be identified. See the [agent guide](../../docs/AGENTS.md#local-agent-run-traces) for CLI and MCP usage. Local run traces are distinct from the DevTools performance trace below.
+
 ## Lightweight runner
 
 `npx bloodwright test ./tests --workers 2 --executable-path /path/to/chrome` runs a subset of Playwright specs without loading Playwright. It redirects ESM imports of `@playwright/test` and `bloodwright-core/test`, runs headlessly by default, and gives every test a fresh context. The default single worker runs in the CLI process. TypeScript specs need Node 22.7 or later.

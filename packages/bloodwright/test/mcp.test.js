@@ -61,7 +61,8 @@ test('negotiates MCP, lists tools, and handles notifications and JSON-RPC errors
     'browser_open', 'browser_snapshot', 'browser_click', 'browser_fill', 'browser_type', 'browser_press',
     'browser_hover', 'browser_select', 'browser_text', 'browser_eval', 'browser_screenshot', 'browser_tabs',
     'browser_new_tab', 'browser_switch_tab', 'browser_close_tab', 'browser_back', 'browser_forward',
-    'browser_reload', 'browser_wait', 'browser_close', 'browser_batch',
+    'browser_reload', 'browser_wait', 'browser_close', 'browser_run_trace_start', 'browser_run_trace_stop',
+    'browser_batch',
   ]);
   assert.deepEqual(result.tools[0].inputSchema.required, ['url']);
   assert.deepEqual(result.tools[0].inputSchema.properties.engine.enum, ['auto', 'blood', 'chromium']);

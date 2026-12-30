@@ -24,6 +24,7 @@ const help = `Usage: bloodwright [global options] <command>
   console [--clear]        network [--clear]       cookies [--all] [--clear]
   perf                     a11y                    memory
   heap-snapshot <path>     trace start | trace stop <path>
+  run-trace start <path> [--include-input-values] [--no-redact] | run-trace stop
   status | sessions | close
   daemon start | stop | status
   mcp [--engine auto|blood|chromium] [--headed] [--cdp-url <url>] [--warm]
@@ -65,6 +66,8 @@ const commands = {
   'heap-snapshot': [1, 1, 'heapSnapshot'],
   'trace start': [0, 0, 'traceStart'],
   'trace stop': [1, 1, 'traceStop'],
+  'run-trace start': [1, 1, 'runTraceStart'],
+  'run-trace stop': [0, 0, 'runTraceStop'],
   status: [0, 0],
   sessions: [0, 0, 'listSessions'],
   close: [0, 0],
@@ -92,6 +95,7 @@ const commandOptions = {
   mcp: [...browserOptions, 'warm'],
   snapshot: ['diff', ...snapshotOptions],
   screenshot: ['full-page'],
+  'run-trace start': ['include-input-values', 'no-redact'],
   test: ['workers', 'grep', 'durations', 'executable-path', 'headless', 'no-sandbox', 'share-browser'],
 };
 
@@ -154,6 +158,9 @@ function parameters(method, [first, second], options) {
     case 'cookies': return { all: options.all, clear: options.clear };
     case 'heapSnapshot':
     case 'traceStop': return { path: resolve(first) };
+    case 'runTraceStart': return {
+      path: resolve(first), redact: !options['no-redact'], includeInputValues: options['include-input-values'],
+    };
     case 'newTab': return { url: first };
     case 'switchTab':
     case 'closeTab': return { index: tabIndex(first) };
@@ -214,7 +221,9 @@ function humanOutput(method, result) {
     case 'memory': return Object.entries(result).filter(([key]) => key !== 'session')
       .map(([key, value]) => `${key}: ${value}`).join('\n');
     case 'heapSnapshot':
-    case 'traceStop': return result.path;
+    case 'traceStop':
+    case 'runTraceStart':
+    case 'runTraceStop': return result.path;
     case 'close': return result.closed ? `Closed ${result.session}` : `${result.session}: closed`;
     case 'daemon start':
     case 'daemon status': return result.running ? `Daemon running (PID ${result.pid})` : 'Daemon not running';
@@ -251,6 +260,8 @@ async function main() {
       'block-media': { type: 'boolean' },
       'max-tabs': { type: 'string' },
       'full-page': { type: 'boolean' },
+      'include-input-values': { type: 'boolean' },
+      'no-redact': { type: 'boolean' },
       workers: { type: 'string' },
       grep: { type: 'string', short: 'g' },
       durations: { type: 'boolean' },
@@ -274,7 +285,7 @@ async function main() {
   }
 
   const [verb, ...args] = positionals;
-  const command = ['tab', 'daemon', 'trace'].includes(verb) ? verb + ' ' + (args.shift() ?? '') : verb;
+  const command = ['tab', 'daemon', 'trace', 'run-trace'].includes(verb) ? verb + ' ' + (args.shift() ?? '') : verb;
   errorContext = { json: values.json, action: command };
   if (!Object.hasOwn(commands, command)) throw new Error('Unknown command: ' + command.trim());
   const [min, max, method = command] = commands[command];

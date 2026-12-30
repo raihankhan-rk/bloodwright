@@ -123,6 +123,14 @@ interface BatchSuccess extends ActionResult {
 
 export type BatchResult = BatchSuccess & (BatchError | { error?: never });
 
+export interface RunTraceSummary {
+  totalEvents: number;
+  actions: number;
+  succeeded: number;
+  failed: number;
+  uncertain: number;
+}
+
 export class SessionManager {
   constructor(options?: { profileDir?: string; maxTabs?: number; idleTimeoutMs?: number; driver?: 'direct' | 'playwright' });
   /** Launch a browser ahead of the first `open` with matching launch options. */
@@ -156,6 +164,10 @@ export class SessionManager {
   heapSnapshot(options: SessionOptions & { path: string }): Promise<{ path: string }>;
   traceStart(options?: SessionOptions): Promise<void>;
   traceStop(options: SessionOptions & { path: string }): Promise<{ path: string }>;
+  runTraceStart(options: SessionOptions & { path: string; redact?: boolean; includeInputValues?: boolean }):
+    Promise<{ session: string; path: string }>;
+  runTraceStop(options?: SessionOptions):
+    Promise<{ session: string; path: string; events: number; summary: RunTraceSummary }>;
   listSessions(): string[];
   status(options?: SessionOptions): Promise<{
     session: string; open: boolean; tabs: number; url: string | null; title: string | null; tabIndex: number | null;

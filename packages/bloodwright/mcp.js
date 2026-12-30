@@ -80,6 +80,10 @@ const tools = [
     target: { anyOf: [selector, { type: 'integer', minimum: 0, maximum: 2_147_483_647 }] }, timeout,
   }, ['target']),
   tool('close', 'close', 'Close a browser session and all of its tabs.'),
+  tool('run_trace_start', 'runTraceStart', 'Start a local JSON run trace.', {
+    path, redact: { ...boolean, default: true }, includeInputValues: { ...boolean, default: false },
+  }, ['path']),
+  tool('run_trace_stop', 'runTraceStop', 'Finalize the run trace and return its path and summary.'),
 ];
 const stepSchemas = tools.filter(({ method }) => actions.includes(method) || method === 'wait')
   .map(({ method, definition: { inputSchema } }) => {
@@ -171,12 +175,12 @@ function canonicalPath(path) {
   }
 }
 
-function screenshotPath(path, root) {
+function outputPath(path, root, kind) {
   const target = resolve(root, path);
   const parts = path.split(process.platform === 'win32' ? /[\\/]/ : '/');
   const validParts = process.platform !== 'win32' || relative(root, target).split(sep)
     .every(part => !/[:<>"|?*]|[. ]$/.test(part) && !/^(?:con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])(?:\.|$)/i.test(part));
-  const message = 'Screenshot path must be a file inside the MCP output directory';
+  const message = kind + ' path must be a file inside the MCP output directory';
   if (!path || path.includes('\0') || parts.includes('..') || !validParts || target === root || !inside(root, target)) {
     throw new Error(message);
   }
@@ -241,7 +245,9 @@ async function callTool(manager, defaults, policy, params) {
     validateArguments(args, definition.inputSchema);
     validateUrls(args, policy);
     const options = { session: defaults.defaultSession, timeout: defaults.defaultTimeout, ...args };
-    if (args.path !== undefined) options.path = screenshotPath(args.path, policy.outputDir);
+    if (args.path !== undefined) {
+      options.path = outputPath(args.path, policy.outputDir, method === 'runTraceStart' ? 'Run trace' : 'Screenshot');
+    }
     if (method === 'batch') {
       const { session, ...batch } = options;
       batch.steps = args.steps.map(step => {

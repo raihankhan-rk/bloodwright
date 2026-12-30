@@ -87,6 +87,7 @@
     "runner.d.ts",
     "runner-loader.js",
     "runner-aria.js",
+    "runner-clock.js",
     "runner-page.js",
     "shared-browser.js",
     "playwright-peer.js",

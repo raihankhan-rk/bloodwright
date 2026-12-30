@@ -523,6 +523,39 @@ test('runner loads TypeScript imports with no Playwright package in the spec tre
   assert.equal(stdout.trim(), '0 passed, 0 failed, 1 skipped');
 });
 
+test('runner transforms TypeScript enums during discovery and in each worker without Node flags', async t => {
+  const source = `
+    import { test, expect } from '@playwright/test';
+    import { Numeric, Mixed, constant, literal } from './enums.mts';
+    enum Local { Empty = '', Marker = 'enum Fake { A }' }
+    test('enum values', () => {
+      const typed: Numeric = Numeric.Offset;
+      expect(typed).toBe(8);
+      expect(Numeric[0]).toBe('Zero');
+      expect(Numeric[9]).toBe('Next');
+      expect(Mixed[5]).toBe('Number');
+      expect(Mixed.Text).toBe('hello, }');
+      expect(constant).toBe(12);
+      expect(Local.Empty).toBe('');
+      expect(Local.Marker).toBe(literal);
+    });
+  `;
+  const { root } = await spec(t, source, 'a.spec.ts');
+  await writeFile(join(root, 'b.spec.ts'), source);
+  await writeFile(join(root, 'enums.mts'), `
+    // enum NotADeclaration { Nope }
+    export enum Numeric { Zero, Offset = 1 << 3, Next /* comma, brace } */ }
+    export enum Mixed { Number = 5, Text = 'hello, }' }
+    export const enum Const { Value = Numeric.Next + 3 }
+    export const constant: Const = Const.Value;
+    export const literal = 'enum Fake { A }';
+  `);
+  for (const workers of ['1', '2']) {
+    assert.match((await run(root, '--workers', workers, '--executable-path', '/missing-browser')).stdout,
+      /2 passed, 0 failed, 0 skipped/);
+  }
+});
+
 test('runner restores normal ESM imports after discovery succeeds or throws', async (t) => {
   const { path, root } = await spec(t, `
     import { test } from '@playwright/test';

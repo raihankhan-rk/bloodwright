@@ -3,6 +3,7 @@ import type { LaunchOptions } from './direct.js';
 interface Timed { timeout?: number }
 interface TextOptions { exact?: boolean }
 type Text = string | RegExp;
+interface FilePayload { name: string; mimeType: string; buffer: Buffer }
 
 interface Finders {
   locator(selector: string): Locator;
@@ -26,8 +27,21 @@ interface Mouse {
 type ColorScheme = 'light' | 'dark' | 'no-preference' | null;
 type ReducedMotion = 'reduce' | 'no-preference' | null;
 
+type ClockTime = number | string | Date;
+type ClockTicks = number | string;
+export interface Clock {
+  install(options?: { time?: ClockTime }): Promise<void>;
+  fastForward(ticks: ClockTicks): Promise<void>;
+  runFor(ticks: ClockTicks): Promise<void>;
+  pauseAt(time: ClockTime): Promise<void>;
+  resume(): Promise<void>;
+  setFixedTime(time: ClockTime): Promise<void>;
+  setSystemTime(time?: ClockTime): Promise<void>;
+}
+
 export class Page implements Finders {
   private constructor();
+  readonly clock: Clock;
   keyboard: {
     press(key: string): Promise<void>;
     type(text: string, options?: { delay?: number }): Promise<void>;
@@ -87,7 +101,9 @@ export class Locator implements Finders {
   ): Promise<Awaited<Result>>;
   fill(value: string, options?: Timed): Promise<void>;
   type(text: string, options?: Timed): Promise<void>;
+  pressSequentially(text: string, options?: Timed & { delay?: number }): Promise<void>;
   press(key: string, options?: Timed): Promise<void>;
+  setInputFiles(files: string | readonly string[] | FilePayload | readonly FilePayload[], options?: Timed): Promise<void>;
   check(options?: Timed): Promise<void>;
   uncheck(options?: Timed): Promise<void>;
   textContent(options?: Timed): Promise<string | null>;
@@ -95,6 +111,7 @@ export class Locator implements Finders {
   inputValue(options?: Timed): Promise<string>;
   getAttribute(name: string, options?: Timed): Promise<string | null>;
   count(): Promise<number>;
+  all(): Promise<Locator[]>;
   allTextContents(): Promise<string[]>;
   isVisible(): Promise<boolean>;
   waitFor(options?: Timed & { state?: 'attached' | 'detached' | 'hidden' | 'visible' }): Promise<void>;
@@ -111,12 +128,14 @@ interface Assertions {
   toHaveLength(length: number): void;
   toBeNull(): void;
   toBeGreaterThan(value: number | bigint): void;
+  toBeGreaterThanOrEqual(value: number | bigint): void;
   toBeLessThan(value: number | bigint): void;
   toMatchObject(value: object): void;
 }
 type PollAssertions = { [Key in Exclude<keyof Assertions, 'not'>]: (...args: Parameters<Assertions[Key]>) => Promise<void> }
   & { readonly not: PollAssertions };
 interface LocatorAssertions extends Assertions {
+  toBeAttached(options?: Timed & { attached?: boolean }): Promise<void>;
   toBeVisible(options?: Timed): Promise<void>;
   toBeHidden(options?: Timed): Promise<void>;
   toBeEmpty(options?: Timed): Promise<void>;
@@ -137,8 +156,12 @@ interface PageAssertions extends Assertions {
   toHaveTitle(title: Text, options?: Timed): Promise<void>;
   toHaveURL(url: Text, options?: Timed): Promise<void>;
 }
+interface CallbackAssertions extends Assertions {
+  toPass(options?: Timed & { intervals?: readonly number[] }): Promise<void>;
+}
 export function expect(actual: Locator): LocatorAssertions;
 export function expect(actual: Page): PageAssertions;
+export function expect(actual: () => unknown): CallbackAssertions;
 export function expect(actual: unknown): Assertions;
 export namespace expect {
   function poll(probe: () => unknown, options?: { timeout?: number; message?: string }): PollAssertions;

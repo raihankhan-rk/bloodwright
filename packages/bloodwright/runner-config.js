@@ -1,5 +1,5 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { spawn } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { stat } from 'node:fs/promises';
 import Module, { createRequire } from 'node:module';
 import { createConnection } from 'node:net';
@@ -149,15 +149,23 @@ export async function startWebServers(servers, root, shutdown) {
       function kill(signal) {
         if (!child.pid) return;
         try {
-          if (detached) process.kill(-child.pid, signal);
-          else child.kill(signal);
+          process.kill(-child.pid, signal);
         } catch (cause) { if (cause.code !== 'ESRCH') throw cause; }
       }
       let closing;
       const cleanup = () => closing ??= (async () => {
-        kill('SIGTERM');
-        await Promise.race([exited, delay(500, undefined, { ref: false })]);
-        kill('SIGKILL');
+        if (detached) {
+          kill('SIGTERM');
+          await Promise.race([exited, delay(500, undefined, { ref: false })]);
+          kill('SIGKILL');
+        } else if (child.pid && child.exitCode === null && child.signalCode === null) {
+          await new Promise(resolve => {
+            execFile('taskkill', ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true }, error => {
+              if (error) child.kill();
+              resolve();
+            });
+          });
+        }
         await exited;
       })();
       cleanups.push(cleanup);

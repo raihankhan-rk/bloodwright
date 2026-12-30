@@ -25,7 +25,7 @@
   <a href="#contribute">Contribute</a>
 </p>
 
-**Stable `0.4.0`.** Bloodwright ships as `bloodwright-core` on npm and `bloodwright` on PyPI. Blood Browser is optional; it uses unaudited TLS, and its workers are not a security sandbox. Use it only with trusted fixtures and no credentials. See the [security policy](SECURITY.md).
+**Stable `0.5.0`.** Bloodwright ships as `bloodwright-core` on npm and `bloodwright` on PyPI. Blood Browser is optional; it uses unaudited TLS, and its workers are not a security sandbox. Use it only with trusted fixtures and no credentials. See the [security policy](SECURITY.md).
 
 ## Quickstart
 
@@ -74,7 +74,14 @@ with launch_direct(engine="chromium") as cdp:
 
 To keep using Playwright in Python, install `bloodwright[playwright]` and see the [Python package guide](python/README.md).
 
-## What's new in `0.3.0`
+## What's new in `0.5.0`
+
+- **Direct CDP for the CLI and MCP:** Both now drive the browser over direct CDP by default. Other Playwright selectors (`>>`, `role=`, `:has-text()`, XPath) and Playwright's actionability waits need the optional `playwright` package and `BLOODWRIGHT_DRIVER=playwright`.
+- **Warm and shared browsers:** `bloodwright mcp --warm` keeps a standby browser, and `bloodwright test --share-browser` runs all workers against one browser.
+- **Snapshots and tool schema:** Full-page snapshots of supported plain HTML are built from `DOMSnapshot`, with Chrome's accessibility tree used for everything else, and the MCP tool schema is smaller.
+- **Optional native binaries:** A Blood [driver](driver/README.md) built from source provides a thin CLI and an opt-in `mcp --native` server with fewer tools. npm and PyPI installs need no Blood toolchain.
+
+## Also in `0.3.0`
 
 - **Direct CDP by default:** The `bloodwright-core` import no longer requires Playwright. Use `bloodwright-core/compat` for the previous adapter exports; existing `bloodwright-core/direct` imports still work.
 - **Windows launches:** Retry when Chromium temporarily locks `DevToolsActivePort` ([#59](https://github.com/raihankhan-rk/bloodwright/issues/59)).

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
+import { readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { resolve } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -151,6 +152,9 @@ test('native MCP server speaks JSON-RPC and exits with its input', { skip }, asy
   assert.equal((await server.request('nope')).error.code, -32601);
   server.child.stdin.write('{"jsonrpc":"2.0","method":"notifications/initialized"}\n');
   assert.deepEqual((await server.request('ping')).result, {});
+  const manifest = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'));
+  assert.deepEqual((await server.request('initialize', { protocolVersion: '2025-11-25' })).result.serverInfo,
+    { name: 'bloodwright-native', version: manifest.version });
   const batch = await server.send('[{"jsonrpc":"2.0","id":7,"method":"ping"},{"jsonrpc":"2.0","method":"x"}]');
   assert.deepEqual(batch, [{ jsonrpc: '2.0', id: 7, result: {} }]);
   assert.equal((await server.send('x'.repeat(1_100_000))).error.message, 'JSON-RPC line exceeds 1 MiB');

@@ -723,7 +723,7 @@ priv fn respond(mut server: Server, line: str) -> str
     if method == "initialize" {
         let asked = get_str(line, ["params", "protocolVersion"]) ?? ""
         let version = if asked == "2025-03-26" || asked == "2025-11-25" { asked.clone() } else { "2024-11-05" }
-        result = "{\"protocolVersion\":\"$version\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"bloodwright-native\",\"version\":\"0.4.0\"}}"
+        result = "{\"protocolVersion\":\"$version\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"bloodwright-native\",\"version\":\"0.5.0\"}}"
     } else if method == "ping" {
         result = "{}"
     } else if method == "tools/list" {

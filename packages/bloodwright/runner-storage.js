@@ -1,4 +1,4 @@
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 
 export async function saveStorageState(client, browserContextId, pages, { path } = {}) {
@@ -22,6 +22,7 @@ export async function saveStorageState(client, browserContextId, pages, { path }
   if (path !== undefined) {
     await mkdir(dirname(resolve(path)), { recursive: true });
     await writeFile(path, JSON.stringify(state, null, 2), { mode: 0o600 });
+    if (process.platform !== 'win32') await chmod(path, 0o600);
   }
   return state;
 }

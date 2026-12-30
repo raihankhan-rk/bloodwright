@@ -1,16 +1,29 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
+import { saveStorageState } from '../runner-storage.js';
 
 const exec = promisify(execFile);
 const cli = fileURLToPath(new URL('../cli.js', import.meta.url));
 const chrome = process.env.BLOODWRIGHT_TEST_CHROME;
 const live = { skip: !chrome && 'Set BLOODWRIGHT_TEST_CHROME for live Chrome tests', timeout: 40_000 };
+
+test('overwriting a storage state file restricts its permissions', { skip: process.platform === 'win32' }, async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'bloodwright-storage-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const path = join(dir, 'state.json');
+  await writeFile(path, '{}');
+  await chmod(path, 0o644);
+  const client = { send: async () => ({ cookies: [] }) };
+  const state = await saveStorageState(client, 'context', [], { path });
+  assert.deepEqual(JSON.parse(await readFile(path, 'utf8')), state);
+  assert.equal((await stat(path)).mode & 0o777, 0o600);
+});
 
 test('storage state round-trips cookies and origin values without reapplying them', live, async t => {
   const dir = await mkdtemp(join(tmpdir(), 'bloodwright-storage-'));

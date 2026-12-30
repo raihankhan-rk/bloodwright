@@ -254,6 +254,17 @@ test('runner clock controls real browser time, timers, and animation frames acro
       assert.ok(await page.evaluate('Date.now()') >= target.getTime() + 15);
     });
 
+    test('locator pointer actions do not advance the paused clock', async ({ page }) => {
+      await page.clock.pauseAt(epoch);
+      await page.setContent('<button onclick="this.textContent = &quot;clicked&quot;">click</button>');
+      await page.evaluate(() => setTimeout(() => { window.fired = true; }, 0));
+      const button = page.locator('button');
+      await button.hover({ timeout: 1_000 });
+      await button.click({ timeout: 1_000 });
+      assert.equal(await button.textContent(), 'clicked');
+      assert.deepEqual(await page.evaluate('[Date.now(), Boolean(window.fired)]'), [epoch, false]);
+    });
+
     test('fixed and system times change Date without rearranging scheduled timers', async ({ page }) => {
       await page.clock.setFixedTime(epoch);
       await page.evaluate(() => setTimeout(() => { window.fixedResult = [Date.now(), +new Date(), performance.now()]; }, 15));
@@ -303,7 +314,7 @@ test('runner clock controls real browser time, timers, and animation frames acro
     });
   `);
   const { stdout } = await run(path, '--executable-path', executablePath);
-  assert.match(stdout, /6 passed, 0 failed, 0 skipped/);
+  assert.match(stdout, /7 passed, 0 failed, 0 skipped/);
 });
 
 test('runner page, keyboard, mouse, locator, and matcher APIs drive a real browser', live, async (t) => {

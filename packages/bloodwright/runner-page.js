@@ -248,22 +248,23 @@ async function inspect({ selectors, operation, value, remaining, previous }) {
     initial = hitTest(clickPoint(box()));
   }
   if (initial.reason) return initial;
+  const timing = globalThis[Symbol.for('bloodwright.clock')]?.native ?? globalThis;
   const stable = await new Promise(resolve => {
     const initialBox = operation === 'click' ? box() : undefined;
-    const timer = remaining === undefined ? undefined : setTimeout(() => {
-      cancelAnimationFrame(frame);
+    const timer = remaining === undefined ? undefined : timing.setTimeout(() => {
+      timing.cancelAnimationFrame(frame);
       resolve();
     }, Math.max(0, remaining));
     const compare = first => {
-      clearTimeout(timer);
+      timing.clearTimeout(timer);
       const second = box();
       resolve(sameBox(first, second) ? second : undefined);
     };
-    let frame = requestAnimationFrame(() => {
+    let frame = timing.requestAnimationFrame(() => {
       if (initialBox) compare(initialBox);
       else {
         const first = box();
-        frame = requestAnimationFrame(() => compare(first));
+        frame = timing.requestAnimationFrame(() => compare(first));
       }
     });
   });

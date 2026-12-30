@@ -26,6 +26,7 @@ function installClock(state) {
   const nativeNow = performance.now.bind(performance);
   const nativeSetTimeout = setTimeout.bind(globalThis);
   const nativeClearTimeout = clearTimeout.bind(globalThis);
+  const nativeRequestFrame = requestAnimationFrame.bind(globalThis);
   const nativeCancelFrame = cancelAnimationFrame.bind(globalThis);
   const channel = new MessageChannel();
   const timerIdStart = 1_000_000_000_000;
@@ -181,6 +182,12 @@ function installClock(state) {
   }
 
   globalThis[key] = {
+    native: {
+      setTimeout: nativeSetTimeout,
+      clearTimeout: nativeClearTimeout,
+      requestAnimationFrame: nativeRequestFrame,
+      cancelAnimationFrame: nativeCancelFrame,
+    },
     restore,
     run: (operation, value) => enqueue(async () => {
       try {

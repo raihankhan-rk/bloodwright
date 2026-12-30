@@ -7,7 +7,7 @@ import { join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
-import { operationTimeout } from './launcher.js';
+import { operationTimeout, trackedProfileEnv } from './launcher.js';
 import { actionError, isAction, SessionManager } from './session.js';
 
 const windows = process.platform === 'win32';
@@ -173,7 +173,23 @@ async function removeDirectories(paths) {
   for (const path of paths) await rm(path, { recursive: true, force: true, maxRetries: 3 });
 }
 
-async function chromiumProfilesInUse(profiles) {
+async function readProcessFile(pid, name) {
+  return readFile('/proc/' + pid + '/' + name, 'utf8').catch(error => {
+    if (!['ENOENT', 'ESRCH', 'EACCES', 'EPERM'].includes(error.code)) throw error;
+    return '';
+  });
+}
+
+async function ownedProfileGroup(pid, profileArg) {
+  const env = await readProcessFile(pid, 'environ');
+  if (!env.split('\0').includes(trackedProfileEnv + '=' + profileArg.slice('--user-data-dir='.length))) return;
+  const stat = await readProcessFile(pid, 'stat');
+  const [, , group, session] = stat.slice(stat.lastIndexOf(')') + 2).split(' ');
+  // A detached browser and its children run in a dedicated session.
+  if (group === session && Number(group) > 1) return Number(group);
+}
+
+async function chromiumProfilesInUse(profiles, signal) {
   const inUse = new Set();
   if (process.platform === 'darwin') {
     const { stdout } = await exec('/bin/ps', ['-wwax', '-o', 'command='], { maxBuffer: 16 * 1024 * 1024 });
@@ -184,17 +200,22 @@ async function chromiumProfilesInUse(profiles) {
     return inUse;
   }
   const pids = (await readdir('/proc')).filter(name => /^\d+$/.test(name));
+  const groups = new Set();
   for (let i = 0; i < pids.length; i += 64) {
-    const cmdlines = await Promise.all(pids.slice(i, i + 64)
-      .map(pid => readFile('/proc/' + pid + '/cmdline', 'utf8').catch(error => {
-        if (!['ENOENT', 'ESRCH', 'EACCES', 'EPERM'].includes(error.code)) throw error;
-        return '';
-      })));
-    for (const cmdline of cmdlines) {
-      for (const arg of cmdline.split('\0')) {
-        if (profiles.has(arg)) inUse.add(profiles.get(arg));
+    await Promise.all(pids.slice(i, i + 64).map(async pid => {
+      const arg = (await readProcessFile(pid, 'cmdline')).split('\0').find(value => profiles.has(value));
+      if (!arg) return;
+      inUse.add(profiles.get(arg));
+      if (!signal) return;
+      const group = await ownedProfileGroup(pid, arg);
+      if (!group || groups.has(group)) return;
+      groups.add(group);
+      try {
+        process.kill(-group, signal);
+      } catch (error) {
+        if (!['ESRCH', 'EPERM'].includes(error.code)) throw error;
       }
-    }
+    }));
   }
   return inUse;
 }
@@ -202,13 +223,25 @@ async function chromiumProfilesInUse(profiles) {
 async function cleanupProfiles(profileDir) {
   const stale = await deadDirectories(profileDir, /^chromium-(\d+)-[\da-z]{6}$/i);
   if (stale.length && ['linux', 'darwin'].includes(process.platform)) {
-    // Pipe EOF stops Chrome asynchronously. Removing a profile while Chrome still uses it can leave new files behind.
+    // Give the pipe time to close before stopping owned browsers that did not exit.
+    // Never remove a profile while another process is still using it.
     const profiles = new Map(stale.map(path => ['--user-data-dir=' + join(path, 'profile'), path]));
-    const deadline = performance.now() + 4_000;
+    const started = performance.now();
+    let terminated = false;
+    let killed = false;
     let inUse = await chromiumProfilesInUse(profiles);
-    while (inUse.size && performance.now() < deadline) {
+    while (inUse.size && performance.now() - started < 4_000) {
       await delay(50);
-      inUse = await chromiumProfilesInUse(profiles);
+      const elapsed = performance.now() - started;
+      if (!terminated && elapsed >= 500) {
+        terminated = true;
+        inUse = await chromiumProfilesInUse(profiles, 'SIGTERM');
+      } else if (!killed && elapsed >= 2_000) {
+        killed = true;
+        inUse = await chromiumProfilesInUse(profiles, 'SIGKILL');
+      } else {
+        inUse = await chromiumProfilesInUse(profiles);
+      }
     }
     return removeDirectories(stale.filter(path => !inUse.has(path)));
   }

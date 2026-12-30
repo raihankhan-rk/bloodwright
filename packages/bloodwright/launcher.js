@@ -205,6 +205,7 @@ function mergeFeatures(defaults, args) {
 
 // Places a launched profile where the CLI daemon can find and remove it after a crash.
 export const profileParent = Symbol('profileParent');
+export const trackedProfileEnv = 'BLOODWRIGHT_TRACKED_PROFILE';
 
 export function launchArgs(engine, profile, {
   headless = true, args = [], lowMemory = true, chromiumSandbox, ignoreDefaultArgs = false, proxy,
@@ -350,13 +351,16 @@ async function launchLocal(options, pipeTransport, signal) {
       if (!pipeTransport) previousPort = await readPort();
     } else if (parent) await mkdir(profile, { mode: 0o700 });
     signal?.throwIfAborted();
-    // Chromium exits when this pipe closes, so it cannot outlive a killed or crashed parent.
+    // The pipe lets Chromium exit when its parent goes away.
     const lifecyclePipe = browser.engine === 'chromium' && !pipeTransport;
     const flags = launchArgs(browser.engine, profile, options, pipeTransport);
     // Blood Browser's own `about:blank` does not count; only a page the caller asked for does.
     startupPage = browser.engine === 'chromium' ? !flags.includes('--no-startup-window') : opensPage(options.args);
     child = spawn(browser.executablePath, lifecyclePipe ? ['--remote-debugging-pipe', ...flags] : flags, {
-      env: browserEnvironment(options.env),
+      env: browserEnvironment({
+        ...options.env,
+        ...(process.platform === 'linux' && parent && !persistentProfile ? { [trackedProfileEnv]: profile } : {}),
+      }),
       stdio: ['ignore', 'ignore', 'pipe', ...(lifecyclePipe || pipeTransport ? ['pipe', 'pipe'] : [])],
       detached: !windows,
       windowsHide: true,
@@ -410,7 +414,8 @@ async function launchLocal(options, pipeTransport, signal) {
         }
         if (pipeTransport) for (const stream of pipes) stream.destroy();
         if (child.pid && !windows) {
-          let grace = 4000;
+          // Temporary profiles need to be cleaned before an interrupted test worker is reaped.
+          let grace = process.platform === 'linux' && !persistentProfile ? 750 : 4000;
           // Google Chrome's Linux wrapper keeps `cat` helpers in the group, and it stalls on exit if they die first.
           if (process.platform === 'linux') {
             const started = performance.now();

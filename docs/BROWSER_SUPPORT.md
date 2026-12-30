@@ -7,7 +7,7 @@ These results cover Bloodwright's CDP paths, not overall browser or Playwright p
 | Chrome | Google Chrome for Testing 156.0.8078.47 | 160 / 0 / 13 / 0 | 30 / 0 / 1 | Passed; 10 / 0 |
 | Playwright Chromium | Google Chrome for Testing 161.0.8219.4 (Playwright 1.66.1, revision 1260) | 160 / 0 / 13 / 0 | 30 / 0 / 1 | Passed; 10 / 0 |
 | Edge | Microsoft Edge 159.0.4402.72 | 157 / 3 / 13 / 0 | 29 / 1 / 1 | Passed; 10 / 0 |
-| Brave | Brave Browser 159.1.101.68 | 158 / 2 / 13 / 0 | 30 / 0 / 1 | Passed; 10 / 0 |
+| Brave | Brave Browser 159.1.101.68 | 164 / 0 / 14 / 0 | 30 / 0 / 1 | Passed; 10 / 0 |
 | Blood Browser | 0.1.13 | 147 / 10 / 13 / 3 | 27 / 3 / 1 | Passed; 8 / 2 |
 | Native Blood driver | 0.5.1, built with Blood 0.0.26 and Clang 18.1.8 | — | — | 10 driver unit tests passed |
 
@@ -27,7 +27,7 @@ Statuses describe the basic workflow for each path. See the capability tables fo
 | Chrome | supported | supported | supported | supported | supported |
 | Playwright Chromium | supported | supported | supported | supported | supported |
 | Edge | supported | supported | supported | supported | supported |
-| Brave | supported | partial | partial | supported | supported |
+| Brave | supported | supported | supported | supported | supported |
 | Blood Browser | supported | supported | partial | partial | partial |
 | Remote CDP (`cdpUrl`) | supported | unsupported | supported | supported | unsupported |
 | Firefox / WebKit / WebDriver BiDi | unsupported | unsupported | unsupported | unsupported | unsupported |
@@ -57,7 +57,7 @@ The standalone CLI runner launches its own browser and does not expose a remote 
 | --- | --- | --- | --- | --- | --- | --- |
 | Navigate and interact through locators, keyboard, and mouse | supported | supported | supported | supported | supported | [runner.test.js](../packages/bloodwright/test/runner.test.js) (workflow locators); [runner-api.test.js](../packages/bloodwright/test/runner-api.test.js) (live page and input APIs) |
 | Use hooks, fresh contexts, and multiple workers | supported | supported | supported | supported | supported | [runner.test.js](../packages/bloodwright/test/runner.test.js): hook order, fresh contexts, and worker results |
-| Clean up browser processes, worker processes, and profiles on signals | supported | supported | supported | partial | supported | [runner.test.js](../packages/bloodwright/test/runner.test.js): signal cleanup. Brave processes exited but runner profile directories remained. |
+| Clean up browser processes, worker processes, and profiles on signals | supported | supported | supported | supported | supported | [runner.test.js](../packages/bloodwright/test/runner.test.js): signal cleanup. |
 | Run Playwright-style specs | partial | partial | partial | partial | partial | [runner-api.test.js](../packages/bloodwright/test/runner-api.test.js) exercises the standalone runner's [API subset](../packages/bloodwright/README.md#lightweight-runner), not full Playwright compatibility. |
 
 ## CLI
@@ -69,7 +69,7 @@ This is the Node CLI and its daemon with the default direct CDP driver.
 | Open, evaluate, snapshot/diff, click and fill using refs or CSS | supported | supported | supported | supported | supported | [optional-playwright.test.js](../packages/bloodwright/test/optional-playwright.test.js) (packed CLI without Playwright); [daemon-cli.test.js](../packages/bloodwright/test/daemon-cli.test.js) (daemon session and live remote snapshot/eval). Blood Browser also reached these checks before failing later on a scoped snapshot. |
 | Batch actions, change tabs, and navigate history | supported | supported | supported | supported | partial | [optional-playwright.test.js](../packages/bloodwright/test/optional-playwright.test.js): Blood Browser passed the batch assertions but failed on a scoped snapshot before the tab/history checks. |
 | Preserve sessions across CLI processes and persist a local profile | supported | supported | supported | supported | supported | [daemon-cli.test.js](../packages/bloodwright/test/daemon-cli.test.js): profile persistence and separate CLI invocations. A profile cannot be set when attaching. |
-| Recover after daemon SIGKILL and remove orphaned profile directories | supported | supported | supported | partial | supported | [daemon-cli.test.js](../packages/bloodwright/test/daemon-cli.test.js): crash recovery. Brave left profile directories behind. |
+| Recover after daemon SIGKILL and remove orphaned profile directories | supported | supported | supported | supported | supported | [daemon-cli.test.js](../packages/bloodwright/test/daemon-cli.test.js): crash recovery. |
 | Inspect console, network, cookies, performance, accessibility, and memory; record traces and heap snapshots | supported | supported | supported | supported | supported | [devtools.test.js](../packages/bloodwright/test/devtools.test.js): CLI DevTools over direct CDP passed on all five. |
 | Scope snapshots by selector or viewport; stitch cross-site iframe snapshots | supported | supported | supported | supported | partial | [daemon-cli.test.js](../packages/bloodwright/test/daemon-cli.test.js), [optional-playwright.test.js](../packages/bloodwright/test/optional-playwright.test.js), and the shared [session.test.js](../packages/bloodwright/test/session.test.js). Blood Browser supports plain snapshots but failed these variants. |
 | Attach using `open --cdp-url`, snapshot and evaluate; close without stopping the browser | supported | supported | supported | supported | supported | [daemon-cli.test.js](../packages/bloodwright/test/daemon-cli.test.js): live WebSocket CDP attach |
@@ -99,7 +99,6 @@ This is the Node stdio MCP server with the default direct CDP driver, not `mcp -
 ## Known failures from live runs
 
 - **Edge:** `launcher.test.js` (forced WebSocket and HTTP discovery), `optional-playwright.test.js` (packed direct entry), and Python's `test_remote_attach_keeps_browser_running` assert `Chrome` in the CDP product. Edge reports `Edg/159.0.4402.72`. These are branding assertions, not CDP connection failures.
-- **Brave:** Both `runner.test.js` signal cleanup and `daemon-cli.test.js` daemon SIGKILL recovery left profile directories behind. Both failures reproduced in focused runs.
 - **Blood Browser:** `DOMSnapshot.captureSnapshot` is missing: scoped CLI snapshots fail, and DOM fast-path and fused scoped snapshot checks fail. The Node session and native MCP tests also fail to stitch cross-site nested iframe content. Node MCP timed out on `Input.dispatchMouseEvent` during a navigation click in parity testing; native MCP returned the new snapshot.
 - **Blood Browser media and adapters:** The three JS autoplay tests timed out after 30 seconds; Python playback returned `NotSupportedError`. The optional JS and Python Playwright adapters' launch/cleanup assertions and the separate `bloodwright-core/test` integration failed where `SystemInfo.getProcessInfo` did not return a `browser` entry. The standalone runner's live workflows passed.
 

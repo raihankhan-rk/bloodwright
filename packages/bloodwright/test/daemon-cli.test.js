@@ -381,14 +381,16 @@ test('persists a CLI profile and names click blockers unless forced', live, asyn
     .end(`<!doctype html><button>Continue</button>
       <div id="cookie-banner" class="modal-overlay" style="position:fixed;inset:0"
         onclick="this.dataset.clicked = 'yes'"></div>`));
-  const cli = async (...args) => (await exec(process.execPath, [cliPath, ...args], {
-    cwd: directory,
+  const run = async (cwd, ...args) => (await exec(process.execPath, [cliPath, ...args], {
+    cwd,
     env: { ...process.env, BLOODWRIGHT_DAEMON_DIR: daemonDir, BLOODWRIGHT_BROWSER_PATH: executablePath },
     timeout: 30_000,
   })).stdout.trim();
+  const cli = (...args) => run(directory, ...args);
   try {
     await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
     const url = 'http://127.0.0.1:' + server.address().port;
+    await run(tmpdir(), 'daemon', 'start');
     await cli('open', url, '--engine', 'chromium', '--profile', 'sign-in');
     await assert.rejects(cli('open', url, '--profile', 'other'),
       /Cannot change profile on an open session; close it first/);
@@ -399,7 +401,10 @@ test('persists a CLI profile and names click blockers unless forced', live, asyn
     await cli('close');
     assert.equal((await stat(profile)).isDirectory(), true);
 
-    await cli('open', url, '--engine', 'chromium', '--profile', profile);
+    const reopened = JSON.parse(await cli('batch', JSON.stringify([
+      { action: 'open', url, engine: 'chromium', profile: 'sign-in' },
+    ])));
+    assert.equal(reopened.stepsCompleted, 1);
     assert.equal(await cli('eval', 'localStorage.getItem("bw")'), 'stored');
     assert.match(await cli('eval', 'document.cookie'), /\bbw=signed-in\b/);
     await cli('close');

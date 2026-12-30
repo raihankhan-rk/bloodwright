@@ -130,7 +130,14 @@ function parameters(method, [first, second], options) {
         capture: options.capture, blockMedia: options['block-media'], maxTabs: positiveInteger(options['max-tabs'], 'max-tabs'),
       };
     case 'snapshot': return { diff: options.diff };
-    case 'batch': return { steps: JSON.parse(first) };
+    case 'batch': {
+      const steps = JSON.parse(first);
+      return { steps: Array.isArray(steps) ? steps.map(step => (
+        step?.action === 'open' && typeof step.profile === 'string' && step.profile
+          ? { ...step, profile: resolve(step.profile) }
+          : step
+      )) : steps };
+    }
     case 'fill':
     case 'select': return { target: first, value: second };
     case 'type': return { target: first, text: second };

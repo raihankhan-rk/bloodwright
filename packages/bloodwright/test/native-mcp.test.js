@@ -105,6 +105,14 @@ test('native MCP server answers like mcp.js', { skip }, async t => {
     steps: [{ action: 'fill', target: '#name', value: 'Ada' }, { action: 'click', target: ref('Save') }],
     snapshot: 'diff',
   });
+  await same('browser_snapshot');
+  await same('browser_batch', {
+    steps: [{ action: 'click', target: '#name', snapshot: 'full', interactive: true }], snapshot: 'diff',
+  });
+  await same('browser_snapshot', { interactive: true });
+  await same('browser_batch', {
+    steps: [{ action: 'click', target: '#name', snapshot: 'full' }], snapshot: 'diff', interactive: true,
+  });
   await same('browser_batch', { steps: [{ action: 'click', target: '@e999' }] });
   await same('browser_batch', { steps: [{ action: 'click', target: '@e999' }, { action: 'fill', target: '#name' }] });
   await same('browser_batch', { steps: [{ action: 'open', url: 'file:///etc/passwd' }] });

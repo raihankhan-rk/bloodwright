@@ -2,11 +2,13 @@ namespace bloodwright
 
 // MCP tools for `mcp --native`. Page scripts match direct-session.js and session.js.
 
+// The last snapshot, which a diff is taken against when it used the same options.
+priv struct Baseline { lines: Vec<str>, interactive: bool }
+
 priv struct Server {
     browser: Option<Browser>,
     refs: Vec<Ref>,
-    baseline: Option<Vec<str>>,
-    baseline_interactive: bool,
+    baseline: Option<Baseline>,
     unsafe_urls: bool,
 }
 
@@ -116,7 +118,7 @@ priv fn page_info(mut browser: Browser) -> Result<str, str> needs { std.sys.Cloc
 // The snapshot as the fields of a JSON object, and its text alone.
 priv struct Snapshot { json: str, text: str }
 
-priv fn take_snapshot(mut server: Server, mut browser: Browser, interactive: bool, diff: bool, baseline: Option<Vec<str>>)
+priv fn take_snapshot(mut server: Server, mut browser: Browser, interactive: bool, diff: bool, baseline: Option<Baseline>)
     -> Result<Snapshot, str>
     needs { std.sys.Clock }
 {
@@ -127,9 +129,9 @@ priv fn take_snapshot(mut server: Server, mut browser: Browser, interactive: boo
     let text = std.text.join(tree.lines.clone(), "\n")
     let changed = true
     let is_diff = false
-    if diff && server.baseline_interactive == interactive {
-        if baseline is .Some(previous) {
-            let delta = diff_lines(previous, tree.lines)
+    if diff {
+        if baseline is .Some(previous) && previous.interactive == interactive {
+            let delta = diff_lines(previous.lines, tree.lines)
             text = delta.text.clone()
             changed = delta.changed
             is_diff = true
@@ -138,8 +140,7 @@ priv fn take_snapshot(mut server: Server, mut browser: Browser, interactive: boo
     let count = tree.refs.len()
     let total = tree.total
     server.refs = tree.refs.clone()
-    server.baseline = .Some(tree.lines.clone())
-    server.baseline_interactive = interactive
+    server.baseline = .Some(Baseline { lines: tree.lines.clone(), interactive: interactive })
     let info = page_info(mut browser)?
     let head = info[0u64..(info.len - ",\"tabIndex\":0".len)].clone()
     let encoded = q(text)
@@ -459,7 +460,7 @@ priv fn validate(tool: str, args: str) -> Result<(), str> {
 }
 
 // Adds `"snapshot":{...}` to an action's result when one was asked for.
-priv fn observe(mut server: Server, mut browser: Browser, args: str, baseline: Option<Vec<str>>, result: str) -> str
+priv fn observe(mut server: Server, mut browser: Browser, args: str, baseline: Option<Baseline>, result: str) -> str
     needs { std.sys.Clock }
 {
     let .Some(mode) = get_str(args, ["snapshot"]) else { return result.clone() }
@@ -694,7 +695,6 @@ priv fn serve() -> u8
         browser: .None,
         refs: Vec.new(),
         baseline: .None,
-        baseline_interactive: false,
         unsafe_urls: (std.sys.Env.var("BLOODWRIGHT_MCP_ALLOW_UNSAFE_URLS") ?? "") == "1",
     }
     let input = std.bytes.Bytes.new()

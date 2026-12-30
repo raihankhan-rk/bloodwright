@@ -1,9 +1,8 @@
 ![Bloodwright](docs/assets/banner.png)
 
 <p align="center">
-  <strong>Run your Playwright tests and AI agents faster, on about half the memory. Keep your specs, swap the runner.</strong><br>
+  <strong>A fast, low-resource Playwright alternative built for AI agents.</strong><br>
   <code>bloodwright test</code> is a drop-in runner replacement for specs that use the <a href="packages/bloodwright/README.md#lightweight-runner">supported Playwright APIs</a>.<br>
-  The half-memory figure is from the <a href="#test-runner-bloodwright-test-020">80-spec Chrome benchmark</a>, not from an AI agent benchmark.<br>
   Use Chrome, Chromium, Edge, Brave, Blood Browser, or a remote CDP endpoint.
 </p>
 

@@ -35,6 +35,24 @@ test('runner value matchers', () => {
   assert.throws(() => expect({ a: 1 }).toMatchObject({ a: 2 }), /toMatchObject/);
 });
 
+test('toEqual ignores undefined properties, array holes, and object types', () => {
+  class Point { constructor(x) { this.x = x; } }
+  expect({ a: undefined, b: 2 }).toEqual({ b: 2 });
+  expect({ list: [{ b: 2 }] }).toEqual({ list: [{ a: undefined, b: 2 }] });
+  expect([, 1]).toEqual([undefined, 1]);
+  expect(new Point(1)).toEqual({ x: 1 });
+  expect({ a: null }).not.toEqual({});
+  expect({ a: 1 }).not.toEqual({ a: '1' });
+  expect({ a: 1 }).not.toEqual({ b: undefined });
+  expect([1, undefined]).not.toEqual([1]);
+  expect({ at: new Date(0) }).not.toEqual({ at: new Date(1) });
+  const loop = {}, other = {};
+  loop.self = loop;
+  other.self = other;
+  expect(loop).toEqual(other);
+  assert.throws(() => expect({ a: 1 }).toEqual({ a: 2 }), /toEqual/);
+});
+
 test('expect.poll retries until the matcher passes and reports the last value', async () => {
   let calls = 0;
   await expect.poll(() => ++calls).toBeGreaterThan(2);

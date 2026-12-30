@@ -1,4 +1,3 @@
-import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { setTimeout as delay } from 'node:timers/promises';
 import { isDeepStrictEqual } from 'node:util';
@@ -717,10 +716,7 @@ export class Locator {
 
 const sync = {
   toBe: Object.is,
-  toEqual: (actual, expected) => {
-    try { assert.deepStrictEqual(actual, expected); return true; }
-    catch (error) { if (error.code !== 'ERR_ASSERTION') throw error; return false; }
-  },
+  toEqual: (actual, expected) => equals(actual, expected),
   toContain: (actual, expected) => actual.includes(expected),
   toBeTruthy: Boolean,
   toBeFalsy: actual => !actual,
@@ -742,14 +738,33 @@ function numeric(value) {
   return value;
 }
 
+const enumerableKeys = value => Reflect.ownKeys(value)
+  .filter(key => Object.prototype.propertyIsEnumerable.call(value, key));
+
+// As in Playwright, undefined properties, array holes, and object types do not count.
+function equals(actual, expected, comparing = new Map()) {
+  const type = Object.prototype.toString.call(expected);
+  if (Object.prototype.toString.call(actual) !== type || !['[object Array]', '[object Object]'].includes(type)) {
+    return isDeepStrictEqual(actual, expected);
+  }
+  if (comparing.has(actual)) return comparing.get(actual) === expected;
+  comparing.set(actual, expected);
+  const pass = type === '[object Array]'
+    ? actual.length === expected.length
+      && Array.from(expected).every((item, index) => equals(actual[index], item, comparing))
+    : [...new Set([...enumerableKeys(actual), ...enumerableKeys(expected)])]
+      .every(key => equals(actual[key], expected[key], comparing));
+  comparing.delete(actual);
+  return pass;
+}
+
 function matchesObject(actual, expected) {
   if (Array.isArray(expected)) {
     return Array.isArray(actual) && actual.length === expected.length
       && expected.every((item, index) => matchesObject(actual[index], item));
   }
   if (Object.prototype.toString.call(expected) !== '[object Object]') return isDeepStrictEqual(actual, expected);
-  return Boolean(actual) && typeof actual === 'object' && Reflect.ownKeys(expected)
-    .filter(key => Object.prototype.propertyIsEnumerable.call(expected, key))
+  return Boolean(actual) && typeof actual === 'object' && enumerableKeys(expected)
     .every(key => key in actual && matchesObject(actual[key], expected[key]));
 }
 const format = (value) => JSON.stringify(value, (_, item) => typeof item === 'bigint' ? item + 'n' : item) ?? String(value);

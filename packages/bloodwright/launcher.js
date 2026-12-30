@@ -366,9 +366,13 @@ async function launchLocal(options, pipeTransport, signal) {
     throw error;
   }
   let spawnError;
+  let gracefulShutdown = false;
+  const destroyStreams = () => {
+    for (const stream of child.stdio) stream?.destroy();
+  };
   const exited = new Promise(resolve => {
     function finish() {
-      for (const stream of child.stdio) stream?.destroy();
+      if (!gracefulShutdown) destroyStreams();
       resolve();
     }
     child.once('exit', finish);
@@ -397,8 +401,13 @@ async function launchLocal(options, pipeTransport, signal) {
   let cleanup;
   function close(graceful = false) {
     return cleanup ??= (async () => {
+      gracefulShutdown = graceful;
       try {
-        if (graceful) await exitsWithin(exited, 4000);
+        if (graceful) {
+          const deadline = performance.now() + 4000;
+          if (await exitsWithin(exited, 4000)
+            && (windows || !child.pid || await groupExitsWithin(child.pid, Math.max(0, deadline - performance.now())))) return;
+        }
         if (pipeTransport) for (const stream of pipes) stream.destroy();
         if (child.pid && !windows) {
           let grace = 4000;
@@ -422,6 +431,7 @@ async function launchLocal(options, pipeTransport, signal) {
         }
         if (!await exitsWithin(exited, 4000)) throw new Error('Browser did not exit');
       } finally {
+        if (gracefulShutdown) destroyStreams();
         await cleanupProfile();
       }
     })();

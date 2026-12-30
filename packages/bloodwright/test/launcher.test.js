@@ -223,6 +223,52 @@ test('launches Chrome, evaluates over direct CDP, and closes the owned process',
   await assert.rejects(client.send('Browser.getVersion'), /closed/);
 });
 
+test('persistent CDP close lets Chromium and its helpers finish without cutting the pipe', {
+  skip: process.platform !== 'linux' && 'Requires a Linux process group and CDP pipe',
+  timeout: 15_000,
+}, async (t) => {
+  const profile = await mkdtemp(join(tmpdir(), 'bloodwright-graceful-'));
+  t.after(() => rm(profile, { recursive: true, force: true }));
+  const browser = join(profile, 'browser');
+  const leader = join(profile, 'leader');
+  const flushed = join(profile, 'flushed');
+  const helper = `
+    const fs = require('node:fs');
+    const timer = setInterval(() => {
+      if (!fs.existsSync(${JSON.stringify(leader)})) return;
+      clearInterval(timer);
+      setTimeout(() => fs.writeFileSync(${JSON.stringify(flushed)}, 'yes'), 100);
+    }, 10);
+  `;
+  await writeFile(browser, `#!/usr/bin/env node
+const fs = require('node:fs');
+const { spawn } = require('node:child_process');
+const input = fs.createReadStream(null, { fd: 3, autoClose: false, encoding: 'utf8' });
+let pending = '';
+input.on('data', chunk => {
+  pending += chunk;
+  let end;
+  while ((end = pending.indexOf('\\0')) !== -1) {
+    const { id, method } = JSON.parse(pending.slice(0, end));
+    pending = pending.slice(end + 1);
+    fs.writeSync(4, JSON.stringify({ id, result: {} }) + '\\0');
+    if (method !== 'Browser.close') continue;
+    fs.closeSync(4);
+    spawn(process.execPath, ['-e', ${JSON.stringify(helper)}], { stdio: 'ignore' }).unref();
+    setTimeout(() => {
+      fs.writeFileSync(${JSON.stringify(leader)}, input.readableEnded ? 'pipe closed' : 'pipe open');
+      process.exit(0);
+    }, 100);
+  }
+});
+`, { mode: 0o700 });
+  const client = await launchDirect({ executablePath: browser, engine: 'chromium', profile });
+  t.after(() => client.close());
+  await client.close();
+  assert.equal(await readFile(leader, 'utf8'), 'pipe open');
+  assert.equal(await readFile(flushed, 'utf8'), 'yes');
+});
+
 test('forced WebSocket transport launches and evaluates over direct CDP', chromeTest, async (t) => {
   const client = await launchDirect({ ...chromeOptions, transport: 'websocket' });
   t.after(() => client.close());

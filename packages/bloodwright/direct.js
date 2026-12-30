@@ -111,6 +111,7 @@ export class CDPClient extends EventEmitter {
   #pending = new Map();
   #id = 0;
   #finished = false;
+  #closing;
   #local;
 
   constructor(transport, timeout, local) {
@@ -134,8 +135,10 @@ export class CDPClient extends EventEmitter {
       reject(new Error(reason));
     }
     this.#pending.clear();
-    this.#transport.close();
-    if (this.#local) void this.#local.close().catch(() => {});
+    if (!this.#closing) {
+      this.#transport.close();
+      if (this.#local) void this.#local.close().catch(() => {});
+    }
     this.emit('disconnect');
   }
 
@@ -187,11 +190,19 @@ export class CDPClient extends EventEmitter {
   }
 
   async close() {
+    if (this.#closing) return this.#closing;
     if (this.#local?.persistentProfile && !this.#finished) {
-      await Promise.all([
-        this.#local.close(true),
-        this.send('Browser.close').catch(() => {}),
-      ]);
+      this.#closing = Promise.resolve().then(async () => {
+        const requested = this.send('Browser.close').catch(() => {});
+        try {
+          await this.#local.close(true);
+        } finally {
+          this.#finish('CDP client is closed');
+          this.#transport.close();
+          await requested;
+        }
+      });
+      return this.#closing;
     }
     this.#finish('CDP client is closed');
     await this.#local?.close();

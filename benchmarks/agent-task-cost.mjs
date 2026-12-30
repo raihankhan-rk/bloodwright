@@ -27,6 +27,7 @@ const timeout = 30_000;
 const interval = 20;
 const mib = 1024 ** 2;
 const rates = { tokenUsdPerMillion: 2.50, computeUsdPerGiBHour: 0.05 };
+const modelRates = { modelInputUsdPerMillion: 0.30, modelOutputUsdPerMillion: 2.50, computeUsdPerGiBHour: 0.05 };
 const { values } = parseArgs({
   options: {
     chrome: { type: 'string', default: 'google-chrome' },
@@ -34,8 +35,17 @@ const { values } = parseArgs({
     runs: { type: 'string', default: '5' },
     smoke: { type: 'boolean' },
     output: { type: 'string' },
+    driver: { type: 'string', default: 'scripted' },
+    model: { type: 'string', default: 'gemini-3.5-flash-lite' },
+    'max-turns': { type: 'string', default: '15' },
   },
 });
+
+/** @typedef {{ apiKey: string, model: string, maxTurns: number }} ModelOptions */
+/** @typedef {{ modelInputTokens: number, modelOutputTokens: number, modelTotalTokens: number, turns: number, truncatedToolResponses: number }} ModelUsage */
+/** @typedef {{ name: string, args?: Record<string, unknown>, id?: string }} FunctionCall */
+/** @typedef {{ role: string, parts: { functionCall?: FunctionCall, text?: string, functionResponse?: object }[] }} GeminiContent */
+/** @typedef {{ candidates?: { content?: GeminiContent }[], usageMetadata?: { promptTokenCount?: number, candidatesTokenCount?: number, thoughtsTokenCount?: number, totalTokenCount?: number } }} GeminiResult */
 
 const subreaper = `
 import ctypes, os, subprocess, sys
@@ -113,11 +123,11 @@ function mcpClient(args, env, dir, output) {
       assert(result.capabilities?.tools, 'Server does not advertise MCP tools');
       send({ method: 'notifications/initialized' });
     },
-    /** @param {string} name @param {object} args */
-    async call(name, args) {
+    /** @param {string} name @param {object} args @param {boolean} [record] */
+    async call(name, args, record = true) {
       const result = await request('tools/call', { name: 'browser_' + name, arguments: args });
       const texts = result.content?.filter(block => block.type === 'text').map(block => block.text) ?? [];
-      output.push(...texts);
+      if (record) output.push(...texts);
       assert(!result.isError, `${name}: ${texts.join('\n')}`);
       return texts.join('\n');
     },
@@ -138,6 +148,7 @@ function mcpClient(args, env, dir, output) {
 /** @param {string} arm @param {string} chrome @param {string} deps @param {string} dir @param {string[]} output */
 function browserTool(arm, chrome, deps, dir, output) {
   const env = { ...process.env };
+  delete env.GEMINI_API_KEY;
   for (const key of Object.keys(env)) {
     if (/^(BLOODWRIGHT_|PLAYWRIGHT_MCP_)|^(https?|all|no)_proxy$/i.test(key)) delete env[key];
   }
@@ -170,6 +181,10 @@ function browserTool(arm, chrome, deps, dir, output) {
       open: url => command(['open', url, '--engine', 'chromium']),
       /** @param {boolean} diff */
       snapshot: diff => command(diff ? ['snapshot', '--diff'] : ['snapshot']),
+      async currentUrl() {
+        const result = await command(['tabs'], timeout, false);
+        return (result.match(/^\* \d+ (.+)$/m)?.[1] ?? '').trim();
+      },
       /** @param {string} ref */
       click: ref => command(['click', '@' + ref]),
       /** @param {string} ref @param {string} value */
@@ -188,6 +203,12 @@ function browserTool(arm, chrome, deps, dir, output) {
     open: url => client.call(bw ? 'open' : 'navigate', { url }),
     /** @param {boolean} diff */
     snapshot: diff => client.call('snapshot', bw ? { diff } : {}),
+    async currentUrl() {
+      const result = await client.call('tabs', {}, false);
+      /** @type {{ tabs: { url: string, active: boolean }[] }} */
+      const parsed = JSON.parse(result);
+      return parsed.tabs.find(tab => tab.active)?.url ?? '';
+    },
     /** @param {string} ref */
     click: ref => client.call('click', { target: bw ? '@' + ref : ref }),
     /** @param {string} ref @param {string} value */
@@ -277,6 +298,135 @@ async function drive(arm, task, url, tool) {
   }
 }
 
+const modelTools = [{
+  functionDeclarations: [
+    { name: 'snapshot', description: 'Read the accessibility snapshot, including refs. Updates may be diffs.' },
+    {
+      name: 'click', description: 'Click an element using a snapshot ref.',
+      parameters: { type: 'OBJECT', properties: { ref: { type: 'STRING' } }, required: ['ref'] },
+    },
+    {
+      name: 'fill', description: 'Replace the value of an input using a snapshot ref.',
+      parameters: { type: 'OBJECT', properties: { ref: { type: 'STRING' }, value: { type: 'STRING' } },
+        required: ['ref', 'value'] },
+    },
+    {
+      name: 'done', description: 'Report that the goal is complete.',
+      parameters: { type: 'OBJECT', properties: { summary: { type: 'STRING' } }, required: ['summary'] },
+    },
+  ],
+}];
+const modelInstruction = 'Complete the user goal using the browser tools. Take a snapshot before the first action and '
+  + 'when you need new refs. Always use refs from the latest snapshot; if the latest update is a diff, '
+  + 'retain unchanged refs from the previous view and apply additions and removals. '
+  + 'Call done once the task is complete.';
+const responseLimit = 64 * 1024;
+
+/**
+ * @param {ModelOptions} config @param {GeminiContent[]} contents
+ * @returns {Promise<GeminiResult>}
+ */
+async function generate({ model, apiKey }, contents) {
+  let response;
+  try {
+    response = await fetch('https://generativelanguage.googleapis.com/v1beta/models/' + model + ':generateContent', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-goog-api-key': apiKey },
+      body: JSON.stringify({
+        contents, tools: modelTools, systemInstruction: { parts: [{ text: modelInstruction }] },
+        generationConfig: { temperature: 0 },
+      }),
+      redirect: 'error',
+      signal: AbortSignal.timeout(timeout),
+    });
+  } catch {
+    throw new Error('Gemini generateContent response could not be retrieved');
+  }
+  if (!response.ok) {
+    await response.body?.cancel().catch(() => {});
+    throw new Error('Gemini generateContent returned HTTP ' + response.status);
+  }
+  try {
+    return await response.json();
+  } catch {
+    throw new Error('Gemini generateContent returned invalid JSON');
+  }
+}
+
+/**
+ * @param {string} arm @param {Task} task @param {string} url @param {ReturnType<typeof browserTool>} tool
+ * @param {ModelOptions} config @param {ModelUsage} usage
+ */
+async function driveModel(arm, task, url, tool, config, usage) {
+  const bloodwright = arm !== 'playwright-mcp';
+  /** @type {string | undefined} */
+  let lastSnapshotUrl;
+  await tool.start();
+  await tool.open(url);
+  /** @type {GeminiContent[]} */
+  const contents = [{ role: 'user', parts: [{ text: task.goal }] }];
+
+  while (usage.turns < config.maxTurns) {
+    usage.turns++;
+    const { candidates, usageMetadata } = await generate(config, contents);
+    usage.modelInputTokens += usageMetadata?.promptTokenCount ?? 0;
+    usage.modelOutputTokens += (usageMetadata?.candidatesTokenCount ?? 0) + (usageMetadata?.thoughtsTokenCount ?? 0);
+    usage.modelTotalTokens += usageMetadata?.totalTokenCount ?? 0;
+    const choice = candidates?.[0]?.content;
+    const calls = choice?.parts?.flatMap(part => part.functionCall ?? []) ?? [];
+    if (!choice || !calls.length) return;
+    contents.push(choice);
+
+    /** @type {GeminiContent['parts']} */
+    const parts = [];
+    for (const { name, args, id } of calls) {
+      let error = false;
+      let text;
+      try {
+        switch (name) {
+          case 'snapshot': {
+            const url = bloodwright ? await tool.currentUrl() : '';
+            text = await tool.snapshot(Boolean(url && lastSnapshotUrl === url));
+            lastSnapshotUrl = url;
+            break;
+          }
+          case 'click':
+          case 'fill': {
+            const ref = typeof args?.ref === 'string' ? args.ref.replace(/^@/, '') : '';
+            assert(/^(?:f\d+)?e\d+$/.test(ref), 'Expected a snapshot ref, not a selector');
+            if (name === 'fill') {
+              assert(typeof args?.value === 'string', 'Expected a string fill value');
+              text = await tool.fill(ref, args.value);
+            } else {
+              text = await tool.click(ref);
+            }
+            break;
+          }
+          case 'done':
+            assert(typeof args?.summary === 'string', 'Expected a completion summary');
+            return;
+          default:
+            throw new Error('Unknown browser function');
+        }
+      } catch (cause) {
+        error = true;
+        text = errorMessage(cause);
+      }
+      const bytes = Buffer.from(text);
+      const truncated = bytes.length > responseLimit;
+      if (truncated) {
+        usage.truncatedToolResponses++;
+        text = new TextDecoder().decode(bytes.subarray(0, responseLimit), { stream: true });
+      }
+      parts.push({ functionResponse: {
+        name, ...(id === undefined ? {} : { id }),
+        response: { ...(error ? { error: text } : { output: text }), ...(truncated ? { truncated } : {}) },
+      } });
+    }
+    contents.push({ role: 'user', parts });
+  }
+}
+
 /** @param {unknown} error */
 const errorMessage = error => error instanceof Error ? error.message : String(error);
 
@@ -311,9 +461,9 @@ async function cleanProcesses(supervisor) {
 /**
  * @param {string} arm @param {Task} task
  * @param {ReturnType<Awaited<ReturnType<typeof startFixtures>>['prepare']>} fixture
- * @param {{ supervisor: number, chrome: string, deps: string, countTokens: (text: string) => number }} config
+ * @param {{ supervisor: number, chrome: string, deps: string, countTokens: (text: string) => number, modelOptions?: ModelOptions }} config
  */
-async function trial(arm, task, fixture, { supervisor, chrome, deps, countTokens }) {
+async function trial(arm, task, fixture, { supervisor, chrome, deps, countTokens, modelOptions }) {
   assert.equal((await scope(supervisor)).roots.length, 0, 'Trial began with leftover processes');
   const dir = await mkdtemp(join(tmpdir(), 'bw-task-cost-'));
   const stop = new AbortController();
@@ -342,9 +492,14 @@ async function trial(arm, task, fixture, { supervisor, chrome, deps, countTokens
   void sampling.catch(() => {});
   let tool;
   let durationMs;
+  /** @type {ModelUsage | undefined} */
+  const usage = modelOptions ? {
+    modelInputTokens: 0, modelOutputTokens: 0, modelTotalTokens: 0, turns: 0, truncatedToolResponses: 0,
+  } : undefined;
   try {
     tool = browserTool(arm, chrome, deps, dir, output);
-    await drive(arm, task, fixture.url, tool);
+    if (modelOptions && usage) await driveModel(arm, task, fixture.url, tool, modelOptions, usage);
+    else await drive(arm, task, fixture.url, tool);
     await fixture.verify();
   } catch (cause) {
     error = errorMessage(cause);
@@ -369,11 +524,15 @@ async function trial(arm, task, fixture, { supervisor, chrome, deps, countTokens
   }
   const mibSeconds = peakPssMiB * durationMs / 1_000;
   const pageTokens = output.reduce((sum, text) => sum + countTokens(text), 0);
-  const costUsd = pageTokens / 1e6 * rates.tokenUsdPerMillion
-    + peakPssMiB / 1024 * durationMs / 3_600_000 * rates.computeUsdPerGiBHour;
+  const tokenCost = usage
+    ? (usage.modelInputTokens * modelRates.modelInputUsdPerMillion
+      + usage.modelOutputTokens * modelRates.modelOutputUsdPerMillion) / 1e6
+    : pageTokens / 1e6 * rates.tokenUsdPerMillion;
+  const costUsd = tokenCost + peakPssMiB / 1024 * durationMs / 3_600_000
+    * (usage ? modelRates.computeUsdPerGiBHour : rates.computeUsdPerGiBHour);
   return {
     arm, task: task.name, passed: error === null, error, durationMs, peakPssMiB, peakRssMiB,
-    mibSeconds, pageTokens, costUsd, memorySamples, cleanupError,
+    mibSeconds, pageTokens, costUsd, memorySamples, cleanupError, ...usage,
   };
 }
 
@@ -383,13 +542,13 @@ function median(values) {
   return (values[Math.floor((values.length - 1) / 2)] + values[Math.floor(values.length / 2)]) / 2;
 }
 
-/** @param {Trial[]} trials */
-function summarize(trials) {
+/** @param {Trial[]} trials @param {boolean} model */
+function summarize(trials, model) {
   return arms.map(arm => {
     const group = trials.filter(row => row.arm === arm);
     const successes = group.filter(row => row.passed).length;
-    /** @param {'durationMs' | 'mibSeconds' | 'pageTokens' | 'costUsd'} key */
-    const perSuccess = key => successes ? group.reduce((sum, row) => sum + row[key], 0) / successes : null;
+    /** @param {'durationMs' | 'mibSeconds' | 'pageTokens' | 'costUsd' | 'modelTotalTokens'} key */
+    const perSuccess = key => successes ? group.reduce((sum, row) => sum + (row[key] ?? 0), 0) / successes : null;
     const cost = perSuccess('costUsd');
     return {
       arm, attempts: group.length, successes, successRate: successes / group.length,
@@ -400,7 +559,13 @@ function summarize(trials) {
       medianPageTokens: median(group.map(row => row.pageTokens)),
       effectiveMsPerSuccess: perSuccess('durationMs'),
       effectiveMiBSecondsPerSuccess: perSuccess('mibSeconds'),
-      effectiveTokensPerSuccess: perSuccess('pageTokens'),
+      ...(model ? {
+        medianModelInputTokens: median(group.map(row => row.modelInputTokens ?? 0)),
+        medianModelOutputTokens: median(group.map(row => row.modelOutputTokens ?? 0)),
+        medianModelTotalTokens: median(group.map(row => row.modelTotalTokens ?? 0)),
+        effectiveModelTokensPerSuccess: perSuccess('modelTotalTokens'),
+        effectivePageTokensPerSuccess: perSuccess('pageTokens'),
+      } : { effectiveTokensPerSuccess: perSuccess('pageTokens') }),
       costPer1kSuccessesUsd: cost === null ? null : cost * 1_000,
     };
   });
@@ -414,6 +579,22 @@ async function version(dir, name) {
 /** @param {number} supervisor */
 async function main(supervisor) {
   assert.equal(supervisor, process.ppid, 'Expected a Linux subreaper parent');
+  /** @type {ModelOptions | undefined} */
+  let modelOptions;
+  if (values.driver === 'model') {
+    const apiKey = process.env.GEMINI_API_KEY;
+    if (!apiKey?.trim()) {
+      console.error('--driver model requires GEMINI_API_KEY in the environment');
+      process.exitCode = 2;
+      return;
+    }
+    const maxTurns = Number(values['max-turns']);
+    assert(Number.isSafeInteger(maxTurns) && maxTurns > 0, '--max-turns must be a positive integer');
+    assert(/^[\w.-]+$/.test(values.model), '--model must be a Gemini model ID');
+    modelOptions = { apiKey, model: values.model, maxTurns };
+  } else {
+    assert.equal(values.driver, 'scripted', '--driver must be scripted or model');
+  }
   const runs = values.smoke ? 1 : Number(values.runs);
   assert(Number.isSafeInteger(runs) && runs > 0, '--runs must be a positive integer');
   const chrome = await realpath(values.chrome.includes('/') ? values.chrome
@@ -442,7 +623,7 @@ async function main(supervisor) {
       const order = [...arms.slice(offset), ...arms.slice(0, offset)];
       for (const task of selected) {
         for (const arm of order) {
-          const row = await trial(arm, task, fixtures.prepare(task), { supervisor, chrome, deps, countTokens });
+          const row = await trial(arm, task, fixtures.prepare(task), { supervisor, chrome, deps, countTokens, modelOptions });
           trials.push({ run: round + 1, ...row });
           console.log(`${row.passed ? 'PASS' : 'FAIL'} ${round + 1}/${runs} ${task.name} / ${arm}: ${row.durationMs.toFixed(1)} ms, ${row.peakPssMiB.toFixed(1)} MiB PSS, ${row.pageTokens} tokens`);
           if (row.error) console.log(row.error);
@@ -454,15 +635,22 @@ async function main(supervisor) {
     await fixtures.close();
   }
   const results = {
-    runs, environment, rates,
+    runs, environment, rates: modelOptions ? modelRates : rates,
+    ...(modelOptions ? { driver: 'model', model: modelOptions.model, maxTurns: modelOptions.maxTurns } : {}),
     methodology: {
       encoding: 'o200k_base', sampleIntervalMs: interval,
       tokenScope: 'Tool call results, including errors: CLI stdout and stderr or MCP text blocks, each encoded separately. No requests, handshake, or cleanup.',
-      timeScope: 'Cold tool setup through server-side verification or failure; excludes tokenization and cleanup.',
+      timeScope: modelOptions
+        ? 'Cold tool setup through server-side verification or failure, including Gemini calls; excludes tokenization and cleanup.'
+        : 'Cold tool setup through server-side verification or failure; excludes tokenization and cleanup.',
+      ...(modelOptions ? {
+        modelTokenScope: 'Gemini usageMetadata across all turns; output includes thought tokens. Page tokens are diagnostic only.',
+        modelToolResponseLimitBytes: responseLimit,
+      } : {}),
       memoryScope: 'Independent peaks of sampled process-tree PSS and RSS sums in MiB. Includes Chrome and reparented helpers; excludes harness and fixture.',
       failureScoring: 'All attempts contribute to totals and medians; total spend divided by successes only. No retries.',
     },
-    summary: summarize(trials), trials,
+    summary: summarize(trials, Boolean(modelOptions)), trials,
   };
   if (values.output) await writeFile(values.output, JSON.stringify(results, null, 2) + '\n');
   console.table(results.summary.map(row => ({

@@ -192,6 +192,8 @@ The [migration guide](docs/MIGRATION.md) also covers Python async, stock Java an
 
 ### Agent-task cost on stock Chrome
 
+#### Scripted ref driver
+
 Five local browser tasks, five rounds, one stock Chrome for Testing 156 binary.
 A deterministic driver acted on snapshot refs; no model was used. The cost
 score combines page tokens, time, and peak memory, and includes all attempts
@@ -206,6 +208,25 @@ in the numerator. Every attempt in this run passed.
 Bloodwright CLI was slower and used more memory than Bloodwright MCP, but
 returned fewer tokens and scored slightly lower in modeled cost. See the
 [method, reproduction commands, and raw data](benchmarks/README.md#agent-task-cost-on-stock-chrome).
+
+#### Model-driven (`gemini-3.5-flash-lite`)
+
+Gemini chose the actions on the same five fixtures and stock Chrome binary.
+All 45 attempts passed server-side verification. The table shows medians
+except for success rate and modeled cost; page tokens are a tool-output
+measure, not Gemini's billed token counts.
+
+| Tool | Successes | Time (ms) | Peak PSS (MiB) | Page tokens | Gemini input | Gemini output | Gemini total | Turns | Modeled USD / 1,000 successes |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Bloodwright MCP | 15/15 (100%) | 5,720.7 | 203.6 | 646 | 8,938 | 144 | 9,142 | 10 | $3.171545 |
+| Bloodwright CLI | 15/15 (100%) | 6,470.3 | 219.6 | 699 | 9,380 | 144 | 9,578 | 10 | $3.143812 |
+| Playwright MCP | 15/15 (100%) | 7,261.0 | 343.4 | 1,829 | 10,489 | 145 | 10,611 | 8 | $4.419948 |
+
+Both Bloodwright arms needed more turns overall and lost on Gemini tokens
+and modeled cost for Dashboard CRUD. They also used more Gemini output
+tokens on Settings Wizard. Bloodwright CLI was slower and used more memory
+than Bloodwright MCP, but cost slightly less overall. See the
+[full results, tradeoffs, and reproduction commands](benchmarks/README.md#model-driven-gemini-35-flash-lite).
 
 ### Test runner: `bloodwright test` (`0.2.0`)
 

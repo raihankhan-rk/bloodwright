@@ -5,7 +5,7 @@ import { fixturePage, fixtures as shared } from './cli-mcp-fixtures.mjs';
 
 /** @typedef {{ heading: string, markup: string, script: string }} Page */
 /** @typedef {{ action: 'click' | 'fill' | 'read', role: string, name: string, value?: string, navigates?: boolean }} Step */
-/** @typedef {{ name: string, pages: Page[], steps: Step[], expected: object }} Task */
+/** @typedef {{ name: string, goal: string, pages: Page[], steps: Step[], expected: object }} Task */
 
 /** @param {string} name @param {string} [role] @param {boolean} [navigates] @returns {Step} */
 const click = (name, role = 'button', navigates = false) => ({ action: 'click', role, name, navigates });
@@ -18,6 +18,7 @@ const { dashboard, store, settings } = shared;
 export const tasks = [
   {
     name: dashboard.name, pages: [dashboard], expected: dashboard.expected,
+    goal: 'Filter the support queue for Northstar. Open its ticket, mark it as Resolved, and save the ticket.',
     steps: [
       fill('Search tickets', 'Northstar', 'searchbox'), click('Edit Northstar ticket'),
       click('Mark as Resolved'), click('Save ticket'),
@@ -25,6 +26,7 @@ export const tasks = [
   },
   {
     name: store.name, pages: [store], expected: store.expected,
+    goal: 'Filter the store to Camping, add one lantern and one camp mug, and place the order for Ada Example (ada@example.test) at 10 Pine Street.',
     steps: [
       click('Camping'), click('Add lantern to cart'), click('Add mug to cart'), click('Open cart'),
       fill('Full name', 'Ada Example'), fill('Email address', 'ada@example.test'),
@@ -33,6 +35,7 @@ export const tasks = [
   },
   {
     name: settings.name, pages: [settings], expected: settings.expected,
+    goal: 'Enable Weekly digest, Project alerts, and Monthly summary. Switch to the Profile tab, set the display name to Ada Example and the team to Field Research, and save.',
     steps: [
       click('Weekly digest', 'checkbox'), click('Project alerts', 'checkbox'),
       click('Monthly summary', 'checkbox'), click('Profile', 'tab'),
@@ -41,6 +44,7 @@ export const tasks = [
   },
   {
     name: 'Modal Confirmation',
+    goal: 'Dismiss the workspace notice, then archive the Fieldwork project and confirm the action.',
     pages: [{
       heading: 'Archive project',
       markup: `
@@ -64,6 +68,7 @@ export const tasks = [
   },
   {
     name: 'Multi-page Handoff',
+    goal: 'Follow the link to the handoff page, read the verification code shown there, then continue to the verification form and submit that code.',
     pages: [
       { heading: 'Start handoff', markup: '<a href="2">View verification code</a>', script: '' },
       {

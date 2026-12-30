@@ -72,8 +72,11 @@ Handoff. It compares Bloodwright MCP, Bloodwright's stateful CLI, and
 Playwright MCP (Playwright's own agent tools). All three run headless against
 the same stock Chrome executable, with each tool's own launch defaults.
 Each attempt starts with a fresh profile and process tree. Arms run serially
-and rotate their starting order each round. No model, API key, or network
-service is required.
+and rotate their starting order each round.
+
+### Scripted ref driver
+
+This is the default driver. No model, API key, or network service is required.
 
 From the repo root on Linux with Node 22.4+, Python 3, and stock Chrome:
 
@@ -121,7 +124,7 @@ a retry.
   medians; with no successes the effective values are null. The rates are a
   scoring model, not actual spend or a claim about model billing.
 
-### Measured results
+#### Measured results
 
 Five rounds on an Ubuntu 22.04.5 x64 VM (Linux `6.8.0-1060-aws`, 4 logical
 Intel Xeon CPUs, 15,984 MiB RAM) with Node `22.12.0` and Python `3.10.12`.
@@ -153,6 +156,110 @@ gap measures whole responses, not just the accessibility trees. These
 results cover short, cold, scripted tasks on stock Chrome only. They do
 not establish model accuracy, general-purpose savings, or performance on
 Blood Browser.
+
+### Model-driven (`gemini-3.5-flash-lite`)
+
+Gemini receives a plain-language goal and calls `snapshot`, `click`,
+`fill`, and `done` at temperature 0. The harness returns actual tool
+responses and lets the model recover from tool errors within 15 turns.
+Bloodwright gives the model a full snapshot on the first read and after
+navigation and diffs for same-page updates; Playwright provides its native
+snapshots and action responses. The same server-side verification, not
+Gemini's `done` claim, decides success.
+
+After installing the dependencies above, make `GEMINI_API_KEY` available
+in the environment through your secret manager. This mode sends the
+synthetic fixture goals and tool responses to Gemini and makes billable API
+calls. Reproduce the 45-trial run from the repo root:
+
+```sh
+: "${GEMINI_API_KEY:?Set GEMINI_API_KEY in your environment first}"
+node benchmarks/agent-task-cost.mjs --driver model --model gemini-3.5-flash-lite \
+  --runs 3 --max-turns 15 --chrome /path/to/chrome \
+  --output benchmarks/agent-task-cost-model-results.json
+```
+
+The live run used the same Chrome for Testing `156.0.8078.47` binary,
+VM, Node, and Playwright MCP versions as the scripted run, with the
+Bloodwright `0.5.1` source at `c9d45e1`. The
+[raw model JSON](agent-task-cost-model-results.json) records all 45 trials.
+None of the tool responses hit the 64 KiB limit for model feedback.
+
+Wall time here includes Gemini API time. Gemini tokens are from the API's
+`usageMetadata` for all turns; output includes thinking tokens when
+reported. Page tokens still measure tool responses using `o200k_base` and
+do not enter the model-driven cost formula. The score uses reference rates
+of $0.30 per million input tokens, $2.50 per million output tokens, and
+$0.05 per GiB-hour of peak-PSS memory-time. These are scoring assumptions,
+not a statement of current Gemini rates or actual charges. As in the
+scripted driver, every attempt contributes to cost, including failures.
+
+#### Aggregate results
+
+Times, memory, turns, and token columns are medians over 15 attempts per
+arm. Token columns are medians computed independently, so the median total
+need not equal the sum of the input and output medians.
+
+| Arm | Successes | Time (ms) | Peak PSS (MiB) | Peak RSS (MiB) | MiB·s | Page tokens | Gemini input | Gemini output | Gemini total | Turns | Modeled USD / 1,000 successes |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Bloodwright MCP | 15/15 (100%) | 5,720.7 | 203.6 | 779.6 | 1,179.7 | 646 | 8,938 | 144 | 9,142 | 10 | $3.171545 |
+| Bloodwright CLI | 15/15 (100%) | 6,470.3 | 219.6 | 830.5 | 1,428.9 | 699 | 9,380 | 144 | 9,578 | 10 | $3.143812 |
+| Playwright MCP | 15/15 (100%) | 7,261.0 | 343.4 | 1,117.6 | 2,510.7 | 1,829 | 10,489 | 145 | 10,611 | 8 | $4.419948 |
+
+| Arm | Effective ms / success | Effective MiB·s / success | Effective page tokens / success | Effective Gemini total tokens / success |
+| --- | ---: | ---: | ---: | ---: |
+| Bloodwright MCP | 5,999.9 | 1,221.8 | 731.9 | 9,304.1 |
+| Bloodwright CLI | 6,700.6 | 1,470.5 | 716.1 | 9,209.7 |
+| Playwright MCP | 8,377.9 | 2,872.5 | 1,664.8 | 13,429.5 |
+
+**Aggregate tradeoffs:** Both Bloodwright arms lost to Playwright MCP on
+median turns (10 vs. 8); none lost on the other aggregate columns. Compared
+with Bloodwright MCP, the CLI lost on median and effective time and
+memory-time, median peak PSS/RSS, and median page, input, and total tokens.
+Bloodwright MCP lost to the CLI on effective page and total tokens and
+modeled cost. Median Gemini output tokens, turns, and success rates tied.
+
+#### Per-task results
+
+Each row passed 3/3 attempts. Times, memory, tokens, and turns are medians;
+cost is total modeled cost divided by successes, scaled to 1,000.
+
+| Task | Arm | Time (ms) | Peak PSS (MiB) | Peak RSS (MiB) | MiB·s | Page tokens | Gemini input | Gemini output | Gemini total | Turns | Modeled USD / 1,000 successes |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Dashboard CRUD | Bloodwright MCP | 5,720.7 | 206.2 | 784.3 | 1,179.7 | 1,144 | 12,092 | 144 | 12,236 | 10 | $4.003658 |
+| Dashboard CRUD | Bloodwright CLI | 6,470.3 | 223.4 | 838.5 | 1,429.7 | 1,131 | 12,137 | 144 | 12,281 | 10 | $4.020292 |
+| Dashboard CRUD | Playwright MCP | 7,150.1 | 344.2 | 1,123.4 | 2,461.1 | 1,998 | 10,489 | 122 | 10,611 | 7 | $3.482695 |
+| E-commerce Cart | Bloodwright MCP | 7,825.0 | 205.0 | 781.4 | 1,592.9 | 1,000 | 14,844 | 235 | 15,079 | 14 | $5.055985 |
+| E-commerce Cart | Bloodwright CLI | 8,461.6 | 221.0 | 830.5 | 1,872.2 | 990 | 14,935 | 235 | 15,170 | 14 | $5.100071 |
+| E-commerce Cart | Playwright MCP | 10,926.8 | 343.5 | 1,118.7 | 3,751.8 | 2,417 | 28,007 | 235 | 28,242 | 13 | $8.560515 |
+| Settings Wizard | Bloodwright MCP | 7,007.0 | 203.4 | 779.6 | 1,421.2 | 646 | 8,938 | 204 | 9,142 | 12 | $3.382185 |
+| Settings Wizard | Bloodwright CLI | 7,572.1 | 219.4 | 829.0 | 1,644.9 | 699 | 9,380 | 198 | 9,578 | 12 | $3.164049 |
+| Settings Wizard | Playwright MCP | 9,507.0 | 341.1 | 1,115.8 | 3,257.2 | 1,829 | 15,089 | 190 | 15,279 | 10 | $5.041019 |
+| Modal Confirmation | Bloodwright MCP | 4,704.3 | 198.6 | 772.9 | 930.5 | 438 | 4,280 | 107 | 4,387 | 8 | $1.564204 |
+| Modal Confirmation | Bloodwright CLI | 5,363.8 | 215.3 | 827.1 | 1,149.5 | 424 | 4,308 | 107 | 4,415 | 8 | $1.575506 |
+| Modal Confirmation | Playwright MCP | 7,121.1 | 336.4 | 1,106.2 | 2,413.6 | 1,082 | 7,308 | 108 | 7,416 | 8 | $2.496782 |
+| Multi-page Handoff | Bloodwright MCP | 5,053.1 | 203.0 | 779.2 | 1,033.4 | 391 | 4,973 | 138 | 5,111 | 9 | $1.851692 |
+| Multi-page Handoff | Bloodwright CLI | 5,842.5 | 220.6 | 833.1 | 1,270.3 | 377 | 5,009 | 138 | 5,147 | 9 | $1.859142 |
+| Multi-page Handoff | Playwright MCP | 7,193.7 | 348.8 | 1,126.0 | 2,510.7 | 1,100 | 7,098 | 145 | 7,243 | 8 | $2.518726 |
+
+- **Against Playwright MCP:** Both Bloodwright arms took more turns on every
+  task except Modal Confirmation, which tied. Both lost on Gemini input,
+  output, total tokens, and cost for Dashboard CRUD, and on Gemini output
+  tokens for Settings Wizard. Bloodwright MCP also used more Gemini output
+  tokens in two of the three Multi-page Handoff rounds, despite a lower
+  median there.
+- **Bloodwright CLI vs. MCP:** The CLI lost on median time, peak PSS/RSS,
+  memory-time, Gemini input, and Gemini total tokens for all five tasks. It
+  lost on modeled cost for four tasks and on median page tokens for Settings
+  Wizard. MCP lost on median page tokens for the other four tasks and on
+  Gemini output tokens and modeled cost for Settings Wizard. On Settings
+  Wizard, MCP's effective page and Gemini total tokens per success were also
+  higher than the CLI's, despite lower medians. The arms tied on median
+  turns and completion for every task, and on median Gemini output tokens
+  outside Settings Wizard.
+
+These runs measure five local fixtures with one model and one Chrome build.
+They do not establish a general success rate or billing forecast.
 
 ## Stateful CLI and MCP comparison
 

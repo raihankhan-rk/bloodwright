@@ -328,8 +328,53 @@ priv fn load(mut server: Server, mut browser: Browser, url: str) -> Result<(), s
     .Ok(())
 }
 
+// The expression without the surrounding space and semicolons, as direct-session.js trims it.
+priv fn trimmed(expression: str) -> str {
+    let out = ""
+    let held = ""
+    for c in expression.chars() {
+        if is_space(c) || (c == 59u32 && out.len() > 0u64) {
+            if out.len() > 0u64 { std.text.push_char(mut held, std.text.Char(c)) }
+        } else {
+            out.push(held)
+            held = ""
+            std.text.push_char(mut out, std.text.Char(c))
+        }
+    }
+    out
+}
+
+priv fn starts_with_function(source: str) -> bool {
+    let rest = source.clone()
+    if rest.starts_with("async") {
+        let after = trimmed(rest[5u64..rest.len])
+        if after.len() == rest.len() - 5u64 { return false }
+        rest = after
+    }
+    if !rest.starts_with("function") { return false }
+    if rest.len() == 8u64 { return true }
+    let next = std.bytes.of_str(rest)[8u64]
+    !(next == 95u8 || (next >= 48u8 && next <= 57u8) || (next >= 65u8 && next <= 90u8) || (next >= 97u8 && next <= 122u8))
+}
+
+// A bare `function () {}` only parses as an expression in parentheses. It is one whole
+// function, not a script starting with one, if the result has the same text.
+priv fn whole_function(mut browser: Browser, expression: str) -> Result<Option<str>, str> needs { std.sys.Clock } {
+    let source = trimmed(expression)
+    if !starts_with_function(source) { return .Ok(.None) }
+    let wrapped = q("($source\n)")
+    let response = call(mut browser, "Runtime.evaluate", "{\"expression\":$wrapped,\"throwOnSideEffect\":true}")?
+    let result = at(response, ["result"]) ?? "{}"
+    if get_str(result, ["description"]) == .Some(source.clone()) { return .Ok(.Some(move result)) }
+    if get_str(result, ["objectId"]) is .Some(object) { release(mut browser, object) }
+    .Ok(.None)
+}
+
 priv fn eval_value(mut browser: Browser, expression: str) -> Result<str, str> needs { std.sys.Clock } {
-    let result = evaluate(mut browser, expression)?
+    let result = match whole_function(mut browser, expression)? {
+        .Some(function) => move function
+        .None => evaluate(mut browser, expression)?
+    }
     if get_str(result, ["type"]) == .Some("function") {
         let object = get_str(result, ["objectId"]) ?? ""
         let called = call_on(mut browser, object, "function () { return this(); }", "")

@@ -100,6 +100,8 @@ test('native MCP server answers like mcp.js', { skip }, async t => {
   await same('browser_click', { target: 'button' });
   for (const expression of [
     'document.title', '({ b: 1.5, a: [null, "é\\n", 1e21] })', 'undefined', 'null', '() => 7', '10n', '-0',
+    'function () { return 1; }', ' function named() { return 2; };\n', 'async function () { return 3; }',
+    'function f() { return 4; } f() + 1', 'function g() {} 6', 'functional => 8', 'var functions = 9; functions',
   ]) await same('browser_eval', { expression });
   await same('browser_batch', {
     steps: [{ action: 'fill', target: '#name', value: 'Ada' }, { action: 'click', target: ref('Save') }],

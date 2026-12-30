@@ -320,6 +320,9 @@ function convert({ documents, strings }, focused, pageFocused) {
       role = data ? 'rowheader' : 'columnheader';
     } else if (tag === 'TABLE') {
       // Without header cells Chrome may treat a table as layout.
+      // Chrome reorders sections and captions that are written out of order.
+      const order = node.children.filter(child => child.type === 1).map(child => ['CAPTION', 'THEAD', 'TBODY', 'TFOOT'].indexOf(child.tag));
+      if (order.some((rank, at) => rank < order[at - 1])) return null;
       const head = node.children.find(child => child.tag === 'THEAD' && !child.hidden);
       if (!head?.children.some(row => !row.hidden && row.children.some(cell => cell.tag === 'TH' && !cell.hidden))) return null;
       for (let ancestor = parent; ancestor; ancestor = ancestor.parent) if (ancestor.tag === 'TABLE') return null;

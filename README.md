@@ -33,6 +33,8 @@
 
 ### AI agents: observe, act, verify
 
+![Agent workflow demo on stock Chrome](docs/assets/agent-workflow-demo.gif)
+
 Give your agent this task: approve the release checklist as **Ada Lovelace**, verify the confirmation, and save a trace. The CLI keeps the same browser session open across commands. This demo needs Node.js 22.4+ and stock Chrome on your PATH as `google-chrome`, but no Playwright or web server.
 
 From the root of a Bloodwright checkout, install the local package into a scratch directory. The published `0.5.1` does not have `run-trace` yet.

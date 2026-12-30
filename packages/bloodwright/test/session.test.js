@@ -116,7 +116,7 @@ test('batches work atomically, with ordered results and explicit failure policy'
   const url = 'data:text/html,<label>Input <input></label>';
   const empty = await manager.batch(undefined, { steps: [] });
   assert.deepEqual(empty, { stepsCompleted: 0, results: [], outcome: {
-    status: 'succeeded', retrySafe: false, evidence: { action: 'batch', dispatched: true },
+    status: 'succeeded', retrySafe: false, evidence: { action: 'batch', dispatched: false },
   } });
   await assert.rejects(manager.batch(undefined, { steps: 'invalid' }), /must be an array/);
   const { snapshot } = await manager.open({ url, engine: 'chromium', executablePath, snapshot: 'full' });
@@ -130,6 +130,8 @@ test('batches work atomically, with ordered results and explicit failure policy'
   const result = await work;
   assert.equal(result.stepsCompleted, 3, JSON.stringify(result));
   assert.deepEqual(result.results.map(step => step.outcome.status), ['succeeded', 'succeeded', 'succeeded']);
+  assert.deepEqual(result.results.map(step => step.outcome.evidence.dispatched), [true, false, true]);
+  assert.equal(result.outcome.evidence.dispatched, true);
   assert.equal(result.snapshot.isDiff, true);
   assert.match(result.snapshot.text, /\+ .*value="onetwo"/);
   await queued;

@@ -41,10 +41,10 @@ export function actionError(action, params, cause, { dispatched = false, urlBefo
   }, { cause });
 }
 
-function successOutcome(action, params, urlBefore, url) {
+function successOutcome(action, params, { urlBefore, dispatched = false }, url) {
   return {
     status: 'succeeded', retrySafe: false,
-    evidence: { ...evidence(action, params, urlBefore), dispatched: true,
+    evidence: { ...evidence(action, params, urlBefore), dispatched,
       ...(url !== undefined && { url }),
       ...(urlBefore !== undefined && url !== undefined && { navigated: url !== urlBefore }) },
   };
@@ -630,7 +630,7 @@ export class SessionManager {
       const result = action === 'open' ? await this.#open(session, queue, params, signal, tracking)
         : await this.#onPage(session, (current, page) => this.#pageAction(session, current, page, action, params, signal, tracking));
       const url = this.#sessions.get(session)?.page()?.url();
-      const outcome = successOutcome(action, params, tracker.urlBefore, url);
+      const outcome = successOutcome(action, params, tracker, url);
       const observed = observation && await this.#observe(session, observation, signal);
       return { ...(Array.isArray(result) ? { values: result } : result), outcome, ...observed };
     } catch (cause) {
@@ -718,7 +718,7 @@ export class SessionManager {
         }
       }
       const url = this.#sessions.get(session)?.page()?.url();
-      const outcome = firstError === undefined ? successOutcome('batch', {}, urlBefore, url)
+      const outcome = firstError === undefined ? successOutcome('batch', {}, progress, url)
         : actionError('batch', {}, firstError, progress).outcome;
       const result = { stepsCompleted, results, outcome };
       return observation ? { ...result, ...await this.#observe(session, observation, signal) } : result;

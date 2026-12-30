@@ -56,10 +56,10 @@ async function refusedUrl() {
   return `http://127.0.0.1:${port}`;
 }
 
-function verify(outcome, status, action, target) {
+function verify(outcome, status, action, target, dispatched = status !== 'failed') {
   assert.equal(outcome.status, status);
   assert.equal(outcome.retrySafe, status === 'failed');
-  assert.equal(outcome.evidence.dispatched, status !== 'failed');
+  assert.equal(outcome.evidence.dispatched, dispatched);
   assert.equal(outcome.evidence.action, action);
   assert.equal(outcome.evidence.target, target);
   if (status !== 'succeeded') assert.ok(outcome.evidence.reason);
@@ -72,6 +72,8 @@ test('direct CDP distinguishes preflight rejection from a lost result', live, as
   const opened = await manager.open({ url, engine: 'chromium', executablePath: chrome });
   verify(opened.outcome, 'succeeded', 'open', url);
   assert.equal(opened.outcome.evidence.url, url + '/');
+  verify((await manager.wait({ target: 0 })).outcome, 'succeeded', 'wait', '0', false);
+  verify((await manager.forward()).outcome, 'succeeded', 'forward', undefined, false);
   const clicked = await manager.click({ target: 'button' });
   verify(clicked.outcome, 'succeeded', 'click', 'button');
   assert.equal(clicked.outcome.evidence.navigated, false);
@@ -164,6 +166,9 @@ for (const [label, command, args] of [
       return JSON.parse(reply.result.content[0].text).outcome;
     };
     verify(await action('open', { url }), 'succeeded', 'open', url);
+    verify(await action('wait', { target: 0 }), 'succeeded', 'wait', '0', false);
+    verify(await action('forward', {}), 'succeeded', 'forward', undefined, false);
+    verify(await action('batch', { steps: [] }), 'succeeded', 'batch', undefined, false);
     verify(await action('click', { target: 'button' }), 'succeeded', 'click', 'button');
     verify(await action('click', {}, true), 'failed', 'click', undefined);
     verify(await action('click', { target: '@e999' }, true), 'failed', 'click', '@e999');

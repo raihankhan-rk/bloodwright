@@ -963,7 +963,7 @@ priv fn outcome(action: str, args: str, before: str, url: str, dispatched: bool,
         let retry = !dispatched
         return "{\"status\":\"$status\",\"retrySafe\":$retry,\"evidence\":{$evidence,\"dispatched\":$dispatched,\"reason\":$error}}"
     }
-    evidence.push(",\"dispatched\":true")
+    evidence.push(",\"dispatched\":$dispatched")
     if url != "" {
         let after = q(url)
         evidence.push(",\"url\":$after")
@@ -988,7 +988,7 @@ priv fn run_action(mut server: Server, mut browser: Browser, action: str, args: 
     let baseline = server.baseline.clone()
     match act(mut server, mut browser, action, args) {
         .Ok(value) => {
-            let status = outcome(action, args, before, browser.url.clone(), true, .None)
+            let status = outcome(action, args, before, browser.url.clone(), browser.dispatched, .None)
             let result = add_outcome(value ?? "{}", status)
             Answer { text: observe(mut server, mut browser, args, baseline, result), failed: false }
         }

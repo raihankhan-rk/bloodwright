@@ -17,8 +17,8 @@ Open, click, fill, type, press, hover, select, back, forward, reload and wait re
 | Status | Retry safe? | Meaning |
 | --- | --- | --- |
 | `succeeded` | No | The browser completed the action. This does not prove that the site accepted a submission or completed a payment. |
-| `failed` | Yes | The action was stopped before its side-effecting command took effect, such as an unknown ref or a rejected navigation. Fix the cause before retrying. |
-| `uncertain` | No | The command may have taken effect, but confirmation was lost. Check the page, receipt or server-side record before acting again. Treat a missing response the same way. |
+| `failed` | Yes | The action was stopped before its side-effecting command took effect, such as an unknown ref or a navigation that could not connect. Fix the cause before retrying. |
+| `uncertain` | No | The command may have taken effect, but confirmation was lost. A navigation that returns HTTP 204 or starts a download can reach the server without loading a page. Check the page, receipt or server-side record before acting again. Treat a missing response the same way. |
 
 Evidence identifies the `action`, the `target` when supplied, and whether the action reached dispatch. Successful actions include the recorded page URL when known, and `urlBefore` and `navigated` when both URLs are available. Errors include a `reason`. A fused snapshot can fail separately: a `snapshotError` does not mean the action failed.
 

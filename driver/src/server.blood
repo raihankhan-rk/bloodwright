@@ -615,18 +615,26 @@ priv fn navigate(mut server: Server, mut browser: Browser, method: str, params: 
     loaded
 }
 
+priv fn rejected_navigation(error: str) -> bool {
+    error == "net::ERR_NAME_NOT_RESOLVED" || error == "net::ERR_CONNECTION_REFUSED"
+        || error == "net::ERR_ADDRESS_UNREACHABLE" || error == "net::ERR_INTERNET_DISCONNECTED"
+        || error == "net::ERR_INVALID_URL" || error == "net::ERR_BLOCKED_BY_CLIENT"
+        || error.starts_with("net::ERR_CERT_") || error.starts_with("net::ERR_SSL_")
+}
+
 priv fn load(mut server: Server, mut browser: Browser, method: str, params: str) -> Result<(), str> needs { std.sys.Clock } {
     browser.loads = Vec.new()
     browser.same_document = false
     browser.dispatched = true
     let response = call(mut browser, method, params)?
+    let download = at(response, ["isDownload"]) == .Some("true")
     if get_str(response, ["errorText"]) is .Some(error) {
         if error != "" {
-            browser.dispatched = false
+            if !download && rejected_navigation(error) { browser.dispatched = false }
             return .Err(error.clone())
         }
     }
-    if at(response, ["isDownload"]) == .Some("true") { return .Err("Navigation started a download") }
+    if download { return .Err("Navigation started a download") }
     server.refs = Vec.new()
     server.baseline = .None
     server.plain_snapshot = true

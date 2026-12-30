@@ -5,6 +5,7 @@ import { launchDirect } from './direct.js';
 import { operationTimeout } from './launcher.js';
 
 const typingBatch = 64;
+const rejectedNavigation = /^net::ERR_(?:NAME_NOT_RESOLVED|CONNECTION_REFUSED|ADDRESS_UNREACHABLE|INTERNET_DISCONNECTED|INVALID_URL|BLOCKED_BY_CLIENT|(?:CERT|SSL)_[A-Z0-9_]+)$/;
 
 function deadline(timeout) {
   const milliseconds = operationTimeout(timeout);
@@ -350,7 +351,7 @@ export class DirectPage extends EventEmitter {
   goto(url, { timeout, onDispatch, onRejected } = {}) {
     return this.#navigate(async () => {
       const navigation = await this.send('Page.navigate', { url }, onDispatch);
-      if (navigation.errorText) onRejected?.();
+      if (!navigation.isDownload && rejectedNavigation.test(navigation.errorText)) onRejected?.();
       return navigation;
     }, timeout);
   }

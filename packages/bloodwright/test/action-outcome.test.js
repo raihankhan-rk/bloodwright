@@ -21,6 +21,7 @@ const live = { skip: !chrome && 'Set BLOODWRIGHT_TEST_CHROME for stock Chrome co
 
 async function fixture(t) {
   let submissions = 0;
+  let noContentRequests = 0;
   const server = createServer((req, res) => {
     if (req.url === '/submit') {
       submissions++;
@@ -28,7 +29,12 @@ async function fixture(t) {
       return;
     }
     if (req.url === '/no-content') {
+      noContentRequests++;
       res.writeHead(204).end();
+      return;
+    }
+    if (req.url === '/download') {
+      res.writeHead(200, { 'Content-Disposition': 'attachment; filename="receipt.txt"' }).end('Receipt');
       return;
     }
     res.writeHead(200, { 'Content-Type': 'text/html' }).end(
@@ -39,7 +45,15 @@ async function fixture(t) {
     server.close();
     server.closeAllConnections();
   });
-  return { url: `http://127.0.0.1:${server.address().port}`, count: () => submissions };
+  return { url: `http://127.0.0.1:${server.address().port}`, count: () => submissions, noContent: () => noContentRequests };
+}
+
+async function refusedUrl() {
+  const server = createServer();
+  await once(server.listen(0, '127.0.0.1'), 'listening');
+  const { port } = server.address();
+  await once(server.close(), 'close');
+  return `http://127.0.0.1:${port}`;
 }
 
 function verify(outcome, status, action, target) {
@@ -52,7 +66,7 @@ function verify(outcome, status, action, target) {
 }
 
 test('direct CDP distinguishes preflight rejection from a lost result', live, async t => {
-  const { url, count } = await fixture(t);
+  const { url, count, noContent } = await fixture(t);
   const manager = new SessionManager({ driver: 'direct' });
   t.after(() => manager.closeAll());
   const opened = await manager.open({ url, engine: 'chromium', executablePath: chrome });
@@ -68,9 +82,21 @@ test('direct CDP distinguishes preflight rejection from a lost result', live, as
     assert.equal(error.outcome.evidence.urlBefore, url + '/');
     return true;
   });
+  const refused = await refusedUrl();
+  await assert.rejects(manager.open({ url: refused }), error => {
+    verify(error.outcome, 'failed', 'open', refused);
+    assert.match(error.message, /net::ERR_CONNECTION_REFUSED/);
+    return true;
+  });
   await assert.rejects(manager.open({ url: url + '/no-content' }), error => {
-    verify(error.outcome, 'failed', 'open', url + '/no-content');
+    verify(error.outcome, 'uncertain', 'open', url + '/no-content');
     assert.match(error.message, /net::ERR_ABORTED/);
+    return true;
+  });
+  assert.equal(noContent(), 1);
+  await assert.rejects(manager.open({ url: url + '/download' }), error => {
+    verify(error.outcome, 'uncertain', 'open', url + '/download');
+    assert.match(error.message, /Navigation started a download/);
     return true;
   });
   const batch = await manager.batch(undefined, { steps: [
@@ -118,7 +144,7 @@ for (const [label, command, args] of [
   test(`${label} MCP reports completed, rejected and indeterminate actions`, {
     ...live, skip: live.skip || (!command && 'Set BLOODWRIGHT_TEST_NATIVE_CLI for native Blood coverage'),
   }, async t => {
-    const { url, count } = await fixture(t);
+    const { url, count, noContent } = await fixture(t);
     const server = spawn(command, args, { env, stdio: ['pipe', 'pipe', 'inherit'] });
     const lines = createInterface({ input: server.stdout })[Symbol.asyncIterator]();
     const exited = once(server, 'exit');
@@ -141,6 +167,11 @@ for (const [label, command, args] of [
     verify(await action('click', { target: 'button' }), 'succeeded', 'click', 'button');
     verify(await action('click', {}, true), 'failed', 'click', undefined);
     verify(await action('click', { target: '@e999' }, true), 'failed', 'click', '@e999');
+    const refused = await refusedUrl();
+    verify(await action('open', { url: refused }, true), 'failed', 'open', refused);
+    verify(await action('open', { url: url + '/no-content' }, true), 'uncertain', 'open', url + '/no-content');
+    assert.equal(noContent(), 1);
+    verify(await action('open', { url: url + '/download' }, true), 'uncertain', 'open', url + '/download');
     verify(await action('open', { url: url + '/submit', timeout: 500 }, true), 'uncertain', 'open', url + '/submit');
     assert.equal(count(), 1);
   });

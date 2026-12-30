@@ -429,10 +429,7 @@ priv fn handle_event(mut browser: Browser, message: str) {
     }
 }
 
-// The raw `result` of one command.
-priv fn call(mut browser: Browser, method: str, params: str) -> Result<str, str> needs { std.sys.Clock } {
-    let session = browser.tab.clone()
-    let id = send_message(mut browser, method, params, session)?
+priv fn wait_for(mut browser: Browser, id: u64) -> Result<str, str> needs { std.sys.Clock } {
     loop {
         let message = next_message(mut browser)?
         // Responses start with their id; events start with their method.
@@ -443,6 +440,44 @@ priv fn call(mut browser: Browser, method: str, params: str) -> Result<str, str>
         }
         handle_event(mut browser, message)
     }
+}
+
+// Waits for all pipelined command ids, draining every response before returning an error.
+priv fn wait_for_all(mut browser: Browser, ids: [u64]) -> Result<Vec<str>, str> needs { std.sys.Clock } {
+    let results: Vec<Option<str>> = Vec.filled(ids.len(), .None)
+    let remaining = ids.len()
+    let first_err: Option<str> = .None
+    while remaining > 0u64 {
+        let message = next_message(mut browser)?
+        if message.starts_with("{\"id\":") {
+            let .Some(got) = get_u64(message, ["id"]) else { continue }
+            for i in 0..ids.len() {
+                if ids[i] == got && results[i] is .None {
+                    if get_str(message, ["error", "message"]) is .Some(error) {
+                        if first_err is .None { first_err = .Some(error.clone()) }
+                        results[i] = .Some("")
+                    } else {
+                        results[i] = .Some(at(message, ["result"]) ?? "{}")
+                    }
+                    remaining = remaining - 1u64
+                    break
+                }
+            }
+            continue
+        }
+        handle_event(mut browser, message)
+    }
+    if first_err is .Some(error) { return .Err(error.clone()) }
+    let out: Vec<str> = Vec.new()
+    for item in results { out.push((item ?? "{}").clone()) }
+    .Ok(move out)
+}
+
+// The raw `result` of one command.
+priv fn call(mut browser: Browser, method: str, params: str) -> Result<str, str> needs { std.sys.Clock } {
+    let session = browser.tab.clone()
+    let id = send_message(mut browser, method, params, session)?
+    wait_for(mut browser, id)
 }
 
 // A `Runtime` result, failing with the page's exception.

@@ -158,6 +158,50 @@ priv fn help_text() -> str {
     ], "\n")
 }
 
+priv struct NativeMcpArgs { warm: bool, engine: str }
+
+priv fn parse_native_mcp(args: [str]) -> Result<Option<NativeMcpArgs>, str> {
+    if args.len() < 2u64 || args[0u64] != "mcp" { return .Ok(.None) }
+    let native = false
+    let warm = false
+    let engine = "auto"
+    let i = 1u64
+    while i < args.len() {
+        let arg = args[i].clone()
+        if arg == "--native" {
+            native = true
+            i = i + 1u64
+        } else if arg == "--warm" {
+            warm = true
+            i = i + 1u64
+        } else if arg == "--engine" {
+            if i + 1u64 >= args.len() {
+                return .Err("Missing value for --engine")
+            }
+            let next = args[i + 1u64].clone()
+            if next != "auto" && next != "chromium" {
+                if !native { return .Ok(.None) }
+                return .Err("Unsupported --engine for native MCP: $next (expected auto or chromium)")
+            }
+            engine = move next
+            i = i + 2u64
+        } else if arg.starts_with("--engine=") {
+            let next = arg[9u64..arg.len].clone()
+            if next != "auto" && next != "chromium" {
+                if !native { return .Ok(.None) }
+                return .Err("Unsupported --engine for native MCP: $next (expected auto or chromium)")
+            }
+            engine = move next
+            i = i + 1u64
+        } else {
+            if !native { return .Ok(.None) }
+            return .Err("Unsupported flag for native MCP: $arg")
+        }
+    }
+    if !native { return .Ok(.None) }
+    .Ok(.Some(NativeMcpArgs { warm, engine: move engine }))
+}
+
 pub fn main() -> u8
     needs { std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Poll }
 {
@@ -165,17 +209,22 @@ pub fn main() -> u8
     if (verb == "--help" || verb == "-h") && std.sys.Env.arg(1) is .None {
         return print_line(help_text())
     }
+    let args: Vec<str> = Vec.new()
+    let i = 0u64
+    while std.sys.Env.arg(i) is .Some(arg) {
+        args.push(move arg)
+        i = i + 1u64
+    }
     // Without --native, `mcp` goes to cli.js, which has every tool.
-    if verb == "mcp" && std.sys.Env.arg(1) == .Some("--native") && std.sys.Env.arg(2) is .None {
-        return serve()
+    match parse_native_mcp(args.clone()) {
+        .Ok(.Some(opts)) => return serve(opts.warm, opts.engine)
+        .Ok(.None) => {}
+        .Err(message) => {
+            std.sys.Stdio.eprintln(message)
+            return 2
+        }
     }
     if verb != "probe" {
-        let args: Vec<str> = Vec.new()
-        let i = 0u64
-        while std.sys.Env.arg(i) is .Some(arg) {
-            args.push(move arg)
-            i = i + 1u64
-        }
         return client(args)
     }
     let flag = std.sys.Env.arg(1)
@@ -208,4 +257,13 @@ test "version endpoint requires a successful complete browser response" {
     assert version_response("HTTP/1.1 200 OK\r\nContent-Length: 15\r\n\r\n{\"Browser\"", false) is .None
     assert version_response("HTTP/1.1 404 Not Found\r\n\r\n{\"Browser\":\"X\"}", true) is .None
     assert version_response("HTTP/1.1 200 OK\r\n\r\n{}", true) is .None
+}
+
+test "parse_native_mcp accepts --native, --warm, and --engine" {
+    assert parse_native_mcp(["mcp"]) is .Ok(.None)
+    assert parse_native_mcp(["mcp", "--warm"]) is .Ok(.None)
+    assert parse_native_mcp(["mcp", "--native", "--warm", "--engine", "chromium"]) is .Ok(.Some(_))
+    assert parse_native_mcp(["mcp", "--native", "--engine=auto"]) is .Ok(.Some(_))
+    assert parse_native_mcp(["mcp", "--native", "--engine", "blood"]) is .Err(_)
+    assert parse_native_mcp(["mcp", "--native", "--bogus"]) is .Err(_)
 }

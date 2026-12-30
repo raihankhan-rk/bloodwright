@@ -179,3 +179,70 @@ test('native navigation gives up at the caller\'s timeout', { skip }, async t =>
   }
   assert.equal((await server.call('browser_open', { url })).isError, undefined);
 });
+
+test('native MCP --warm pre-warms standby browser and cleans up on exit', { skip }, async t => {
+  const url = await serve(t);
+  const warm = connect(t, resolve(native), ['mcp', '--native', '--warm', '--engine', 'chromium']);
+  await warm.request('initialize', { protocolVersion: '2025-11-25' });
+  warm.child.stdin.write('{"jsonrpc":"2.0","method":"notifications/initialized"}\n');
+  // Let the standby browser finish attaching before the first open.
+  await new Promise(resolve => setTimeout(resolve, 600));
+  const result = await warm.call('browser_open', { url, engine: 'chromium', timeout: 10_000 });
+  assert.equal(result.isError, undefined);
+  assert.equal(JSON.parse(result.content[0].text).title, 'Form');
+  // Closing and exiting without a second open leaves no error.
+  assert.equal((await warm.call('browser_close')).isError, undefined);
+  warm.child.stdin.end();
+  assert.equal((await once(warm.child, 'exit'))[0], 0);
+
+  // Starting with --warm and closing stdin immediately (never calling browser_open) exits cleanly.
+  const unused = connect(t, resolve(native), ['mcp', '--native', '--warm', '--engine', 'chromium']);
+  await unused.request('initialize', { protocolVersion: '2025-11-25' });
+  unused.child.stdin.end();
+  assert.equal((await once(unused.child, 'exit'))[0], 0);
+});
+
+test('native MCP DOMSnapshot fast path matches mcp.js on plain HTML and falls back cleanly', { skip }, async t => {
+  const fixtures = [
+    '<!doctype html><title>Plain Table</title><h1>Services</h1><table><thead><tr><th>Name</th><th>Action</th></tr></thead>'
+      + '<tbody><tr><th>svc-1</th><td><button id="b1" onclick="document.getElementById(\'st\').textContent=\'ok\'">Edit svc-1</button></td></tr></tbody></table>'
+      + '<form><label for="f1">Owner</label><input id="f1" value="ada"><button aria-pressed="false">Pin</button></form><p id="st">idle</p>',
+    '<!doctype html><title>Fallback</title><select aria-label="Env"><option>dev</option><option selected>prod</option></select>'
+      + '<div id="h"></div><script>h.attachShadow({mode:"open"}).innerHTML="<p>shadow</p>"</script>',
+  ];
+  let idx = 0;
+  const httpServer = createServer((req, res) => {
+    res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+    res.end(fixtures[idx]);
+  });
+  await once(httpServer.listen(0, '127.0.0.1'), 'listening');
+  t.after(() => { httpServer.close(); httpServer.closeAllConnections(); });
+  const url = `http://127.0.0.1:${httpServer.address().port}/`;
+
+  const node = connect(t, process.execPath, [cli, 'mcp', '--engine', 'chromium']);
+  const server = connect(t, resolve(native), ['mcp', '--native', '--warm', '--engine', 'chromium']);
+  for (const client of [node, server]) await client.request('initialize', { protocolVersion: '2025-11-25' });
+
+  for (idx = 0; idx < fixtures.length; idx++) {
+    await node.call('browser_open', { url });
+    await server.call('browser_open', { url });
+    const full = await server.call('browser_snapshot');
+    assert.deepEqual(full, await node.call('browser_snapshot'));
+    assert.deepEqual(
+      await server.call('browser_snapshot', { interactive: true }),
+      await node.call('browser_snapshot', { interactive: true }),
+    );
+    if (idx === 0) {
+      assert.deepEqual(await server.call('browser_snapshot'), await node.call('browser_snapshot'));
+      const btnRef = `@${full.content[0].text.match(/"Edit svc-1" \[ref=(e\d+)\]/)[1]}`;
+      assert.deepEqual(
+        await server.call('browser_click', { target: btnRef, snapshot: 'diff' }),
+        await node.call('browser_click', { target: btnRef, snapshot: 'diff' }),
+      );
+      assert.deepEqual(
+        await server.call('browser_fill', { target: '#f1', value: 'grace', snapshot: 'diff' }),
+        await node.call('browser_fill', { target: '#f1', value: 'grace', snapshot: 'diff' }),
+      );
+    }
+  }
+});

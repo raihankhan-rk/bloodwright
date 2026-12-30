@@ -41,10 +41,15 @@ user. Linux is the only platform tested.
 
 ## Native MCP server
 
-`build/bloodwright mcp --native` serves MCP over stdio and drives the browser itself
-over `--remote-debugging-pipe`, without Node. It is opt-in: plain `mcp` still runs
-`cli.js`. The browser comes from `BLOODWRIGHT_BROWSER_PATH` or PATH, runs headless
-with its sandbox on, and gets a private profile that is removed on close.
+`build/bloodwright mcp --native [--warm] [--engine auto|chromium]` serves MCP
+over stdio and drives the browser itself over `--remote-debugging-pipe`, without
+Node. It is opt-in: plain `mcp` still runs `cli.js`. The browser comes from
+`BLOODWRIGHT_BROWSER_PATH` or PATH, runs headless with its sandbox on, and gets
+a private profile that is removed on close. With `--warm`, a standby browser and
+initial tab are pre-launched on startup so the first `browser_open` skips cold
+browser launch. Snapshots use `DOMSnapshot.captureSnapshot` on plain HTML pages
+and automatically fall back to `Accessibility.getFullAXTree` when a page uses
+unsupported DOM, CSS, or ARIA features.
 
 It serves `browser_open`, `browser_snapshot`, `browser_click`, `browser_fill`,
 `browser_type`, `browser_text`, `browser_eval`, `browser_batch` (`open`, `click`,

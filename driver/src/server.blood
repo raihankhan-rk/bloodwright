@@ -5,12 +5,23 @@ namespace bloodwright
 // The last snapshot, which a diff is taken against when it used the same options.
 priv struct Baseline { lines: Vec<str>, interactive: bool, page: str }
 
+priv struct Standby {
+    browser: Browser,
+    executable: str,
+    create_id: u64,
+    attached: bool,
+}
+
 priv struct Server {
     browser: Option<Browser>,
+    standby: Option<Standby>,
+    warm: bool,
+    default_engine: str,
     // The `engine` the browser was launched for.
     engine: str,
     refs: Vec<Ref>,
     baseline: Option<Baseline>,
+    plain_snapshot: bool,
     unsafe_urls: bool,
 }
 
@@ -22,11 +33,12 @@ priv fn allowed_url(server: Server, url: str) -> Result<(), str> {
     .Err("URL scheme not allowed for url: use http:, https:, or about:blank")
 }
 
-// `chromium` skips Blood Browser unless BLOODWRIGHT_BROWSER_PATH names it.
-priv fn launch(engine: str) -> Result<Browser, str> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock } {
+priv fn discover_for(engine: str) -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    if engine == "chromium" { discover_chromium() } else { discover() }
+}
+
+priv fn spawn_chrome(executable: str) -> Result<Browser, str> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random } {
     if std.os.target() is .Windows { return .Err("The native driver needs a POSIX system") }
-    let found = if engine == "chromium" { discover_chromium() } else { discover() }
-    let .Some(executable) = found else { return .Err("No browser executable found; set BLOODWRIGHT_BROWSER_PATH") }
     let temp = std.sys.temp_dir()
     let .Ok(uuid) = try std.Uuid.v4() else { return .Err("Could not create a browser profile") }
     let id = uuid.text()
@@ -66,9 +78,15 @@ priv fn launch(engine: str) -> Result<Browser, str> needs { std.sys.Env, std.sys
         let _ = try std.sys.Fs.remove_tree(profile)
         return .Err("Could not start the browser")
     }
-    let browser = Browser {
+    .Ok(Browser {
         chrome: move chrome, pending: std.bytes.Bytes.new(), loads: Vec.new(), profile: move profile, next: 0u64, tab: "", deadline: 0u64,
-    }
+    })
+}
+
+// `chromium` skips Blood Browser unless BLOODWRIGHT_BROWSER_PATH names it.
+priv fn launch(engine: str) -> Result<Browser, str> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock } {
+    let .Some(executable) = discover_for(engine) else { return .Err("No browser executable found; set BLOODWRIGHT_BROWSER_PATH") }
+    let browser = spawn_chrome(executable)?
     match attach(mut browser) {
         .Ok(_) => .Ok(move browser)
         .Err(message) => {
@@ -89,14 +107,109 @@ priv fn discover_chromium() -> Option<str> needs { std.sys.Env, std.sys.Fs } {
     .None
 }
 
-priv fn attach(mut browser: Browser) -> Result<(), str> needs { std.sys.Clock } {
-    let created = call(mut browser, "Target.createTarget", "{\"url\":\"about:blank\"}")?
+priv fn attach_with_create(mut browser: Browser, create_id: u64) -> Result<(), str> needs { std.sys.Clock } {
+    let created = wait_for(mut browser, create_id)?
     let target = q(get_str(created, ["targetId"]) ?? "")
     let attached = call(mut browser, "Target.attachToTarget", "{\"targetId\":$target,\"flatten\":true}")?
     browser.tab = get_str(attached, ["sessionId"]) ?? ""
-    let _ = call(mut browser, "Page.enable", "{}")?
-    let _ = call(mut browser, "Page.setLifecycleEventsEnabled", "{\"enabled\":true}")?
+    let tab = browser.tab.clone()
+    let p1 = send_message(mut browser, "Page.enable", "{}", tab.clone())?
+    let p2 = send_message(mut browser, "Page.setLifecycleEventsEnabled", "{\"enabled\":true}", tab)?
+    let _ = wait_for_all(mut browser, [p1, p2])?
     .Ok(())
+}
+
+priv fn attach(mut browser: Browser) -> Result<(), str> needs { std.sys.Clock } {
+    let create_id = send_message(mut browser, "Target.createTarget", "{\"url\":\"about:blank\"}", "")?
+    attach_with_create(mut browser, create_id)
+}
+
+priv fn browser_alive(mut browser: Browser) -> bool {
+    match (try std.sys.IoChild.try_wait(mut browser.chrome)) {
+        .Ok(.None) => true
+        _ => false
+    }
+}
+
+priv fn set_standby(mut server: Server, move next: Option<Standby>) needs { std.sys.Process, std.sys.Fs } {
+    let previous = std.mem.replace(mut server.standby, move next)
+    if (move previous) is .Some(stale) {
+        let Standby { browser, .. } = stale
+        close_browser(move browser)
+    }
+}
+
+priv fn start_standby(mut server: Server) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random } {
+    if !server.warm || server.standby is .Some(_) || server.browser is .Some(_) { return }
+    let .Some(executable) = discover_for(server.default_engine) else { return }
+    let .Ok(browser) = spawn_chrome(executable.clone()) else { return }
+    let .Ok(create_id) = send_message(mut browser, "Target.createTarget", "{\"url\":\"about:blank\"}", "") else {
+        close_browser(move browser)
+        return
+    }
+    set_standby(mut server, .Some(Standby { browser: move browser, executable: move executable, create_id, attached: false }))
+}
+
+priv fn finish_standby(mut server: Server) needs { std.sys.Process, std.sys.Fs, std.sys.Clock } {
+    let taken = std.mem.take(mut server.standby)
+    let .Some(standby) = move taken else { return }
+    let Standby { browser, executable, create_id, attached } = standby
+    if attached {
+        set_standby(mut server, .Some(Standby { browser: move browser, executable: move executable, create_id, attached: true }))
+        return
+    }
+    if !browser_alive(mut browser) {
+        close_browser(move browser)
+        return
+    }
+    browser.deadline = std.sys.Clock.now() + 15000000000u64
+    let outcome = attach_with_create(mut browser, create_id)
+    browser.deadline = 0u64
+    if outcome is .Ok(_) {
+        set_standby(mut server, .Some(Standby { browser: move browser, executable: move executable, create_id, attached: true }))
+    } else {
+        close_browser(move browser)
+    }
+}
+
+priv fn take_standby(mut server: Server, engine: str) -> Option<Browser>
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock }
+{
+    let taken = std.mem.take(mut server.standby)
+    let .Some(standby) = move taken else { return .None }
+    let Standby { browser, executable, create_id, attached } = standby
+    let matches = discover_for(engine) == .Some(executable)
+    if !matches || !browser_alive(mut browser) {
+        close_browser(move browser)
+        return .None
+    }
+    if !attached {
+        browser.deadline = std.sys.Clock.now() + 15000000000u64
+        let outcome = attach_with_create(mut browser, create_id)
+        browser.deadline = 0u64
+        if outcome is .Err(_) {
+            close_browser(move browser)
+            return .None
+        }
+    }
+    .Some(move browser)
+}
+
+priv fn stdin_has_data(timeout_ns: u64) -> bool needs { std.sys.Poll } {
+    let .Ok(poller) = try std.sys.Poll.open() else { return true }
+    let registered = try std.sys.Poll.register(mut poller, 0i32, std.sys.Token { raw: 0u64 }, std.sys.Interest.of(.Readable))
+    if registered is .Err(_) {
+        let _ = try std.sys.Poll.close(mut poller)
+        return true
+    }
+    let events: Vec<std.sys.PollEvent> = Vec.new()
+    let ready = match (try std.sys.Poll.wait(mut poller, mut events, .Some(timeout_ns))) {
+        .Ok(n) => n > 0u64
+        .Err(_) => true
+    }
+    let _ = try std.sys.Poll.deregister(mut poller, 0i32)
+    let _ = try std.sys.Poll.close(mut poller)
+    ready
 }
 
 priv fn wait_for_load(mut browser: Browser, loader: str) -> Result<(), str> needs { std.sys.Clock } {
@@ -120,13 +233,24 @@ priv fn page_info(mut browser: Browser) -> Result<str, str> needs { std.sys.Cloc
 // The snapshot as the fields of a JSON object, and its text alone.
 priv struct Snapshot { json: str, text: str }
 
-priv fn take_snapshot(mut server: Server, mut browser: Browser, interactive: bool, diff: bool, baseline: Option<Baseline>)
-    -> Result<Snapshot, str>
-    needs { std.sys.Clock }
-{
+priv fn snapshot_nodes(mut server: Server, mut browser: Browser) -> Result<Vec<Node>, str> needs { std.sys.Clock } {
+    if server.plain_snapshot {
+        if plain_html_nodes(mut browser)? is .Some(fast) {
+            return .Ok(move fast)
+        }
+        server.plain_snapshot = false
+    }
     let response = call(mut browser, "Accessibility.getFullAXTree", "{}")?
     let nodes: Vec<Node> = Vec.new()
     for node in elements(at(response, ["nodes"]) ?? "[]") { nodes.push(parse_node(node)) }
+    .Ok(move nodes)
+}
+
+priv fn take_snapshot(mut server: Server, mut browser: Browser, interactive: bool, diff: bool, baseline: Option<Baseline>, need_json: bool)
+    -> Result<Snapshot, str>
+    needs { std.sys.Clock }
+{
+    let nodes = snapshot_nodes(mut server, mut browser)?
     let tree = format_tree(nodes, interactive)
     let text = std.text.join(tree.lines.clone(), "\n")
     let changed = true
@@ -143,10 +267,14 @@ priv fn take_snapshot(mut server: Server, mut browser: Browser, interactive: boo
     let total = tree.total
     server.refs = tree.refs.clone()
     server.baseline = .Some(Baseline { lines: tree.lines.clone(), interactive: interactive, page: browser.profile.clone() })
-    let info = page_info(mut browser)?
-    let head = info[0u64..(info.len - ",\"tabIndex\":0".len)].clone()
-    let encoded = q(text)
-    let json = "{$head,\"text\":$encoded,\"isDiff\":$is_diff,\"changed\":$changed,\"refsCount\":$count,\"truncated\":false,\"totalNodes\":$total}"
+    let json = if need_json {
+        let info = page_info(mut browser)?
+        let head = info[0u64..(info.len - ",\"tabIndex\":0".len)].clone()
+        let encoded = q(text)
+        "{$head,\"text\":$encoded,\"isDiff\":$is_diff,\"changed\":$changed,\"refsCount\":$count,\"truncated\":false,\"totalNodes\":$total}"
+    } else {
+        ""
+    }
     .Ok(Snapshot { json: move json, text: move text })
 }
 
@@ -324,6 +452,7 @@ priv fn load(mut server: Server, mut browser: Browser, url: str) -> Result<(), s
     }
     server.refs = Vec.new()
     server.baseline = .None
+    server.plain_snapshot = true
     if get_str(response, ["loaderId"]) is .Some(loader) { wait_for_load(mut browser, loader)? }
     .Ok(())
 }
@@ -520,7 +649,7 @@ priv fn observe(mut server: Server, mut browser: Browser, args: str, baseline: O
     let .Some(mode) = get_str(args, ["snapshot"]) else { return result.clone() }
     settle(mut browser)
     let interactive = at(args, ["interactive"]) == .Some("true")
-    let extra = match take_snapshot(mut server, mut browser, interactive, mode == "diff", baseline) {
+    let extra = match take_snapshot(mut server, mut browser, interactive, mode == "diff", baseline, true) {
         .Ok(snapshot) => {
             let json = snapshot.json.clone()
             "\"snapshot\":$json"
@@ -585,7 +714,7 @@ priv fn run_tool(mut server: Server, mut browser: Browser, tool: str, args: str)
         let baseline = server.baseline.clone()
         let interactive = at(args, ["interactive"]) == .Some("true")
         let diff = at(args, ["diff"]) == .Some("true")
-        let snapshot = take_snapshot(mut server, mut browser, interactive, diff, baseline)?
+        let snapshot = take_snapshot(mut server, mut browser, interactive, diff, baseline, false)?
         return .Ok(Answer { text: snapshot.text.clone(), failed: false })
     }
     if tool == "browser_batch" { return run_batch(mut server, mut browser, args) }
@@ -613,6 +742,7 @@ priv fn run_tool(mut server: Server, mut browser: Browser, tool: str, args: str)
 priv fn close_session(mut server: Server) -> bool needs { std.sys.Process, std.sys.Fs } {
     server.refs = Vec.new()
     server.baseline = .None
+    server.plain_snapshot = true
     let taken = std.mem.take(mut server.browser)
     let .Some(browser) = move taken else { return false }
     close_browser(move browser)
@@ -644,8 +774,11 @@ priv fn tool_call(mut server: Server, params: str) -> Result<Answer, str>
                 ""
             }
             if opening == "" { return .Err("No open session: default") }
-            server.engine = get_str(opening, ["engine"]) ?? "auto"
-            launch(server.engine)?
+            server.engine = get_str(opening, ["engine"]) ?? server.default_engine.clone()
+            match take_standby(mut server, server.engine) {
+                .Some(ready) => move ready
+                .None => launch(server.engine)?
+            }
         }
     }
     let answer = run_tool(mut server, mut browser, tool, args)
@@ -743,19 +876,33 @@ priv fn respond(mut server: Server, line: str) -> str
     "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":$result}"
 }
 
-priv fn serve() -> u8
-    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock, std.sys.Stdio }
+priv fn serve(warm: bool, default_engine: str) -> u8
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock, std.sys.Stdio, std.sys.Poll }
 {
     let server = Server {
         browser: .None,
-        engine: "auto",
+        standby: .None,
+        warm,
+        default_engine: default_engine.clone(),
+        engine: default_engine.clone(),
         refs: Vec.new(),
         baseline: .None,
+        plain_snapshot: true,
         unsafe_urls: (std.sys.Env.var("BLOODWRIGHT_MCP_ALLOW_UNSAFE_URLS") ?? "") == "1",
     }
+    if warm { start_standby(mut server) }
     let input = std.bytes.Bytes.new()
     let discarding = false
     loop {
+        if input.len() == 0u64 {
+            let needs_attach = match server.standby {
+                .Some(s) => !s.attached
+                .None => false
+            }
+            if needs_attach && !stdin_has_data(15000000u64) {
+                finish_standby(mut server)
+            }
+        }
         let read = try std.sys.Stdio.read_in(mut input)
         let .Ok(n) = read else { break }
         let size = input.len()
@@ -783,8 +930,12 @@ priv fn serve() -> u8
         }
         if n == 0u64 { break }
     }
-    let Server { browser, .. } = server
+    let Server { browser, standby, .. } = server
     if (move browser) is .Some(open) { close_browser(move open) }
+    if (move standby) is .Some(idle) {
+        let Standby { browser: idle_browser, .. } = idle
+        close_browser(move idle_browser)
+    }
     0
 }
 

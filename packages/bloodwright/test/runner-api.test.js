@@ -68,6 +68,30 @@ test('expect.poll fails a probe that resolves after the timeout or never', async
   await assert.rejects(expect.poll(() => new Promise(() => {}), { timeout: 50 }).toBe(1), /Expected polled/);
 });
 
+test('runner viewportSize reports the configured viewport and follows resizes', live, async (t) => {
+  const path = await spec(t, `
+    import assert from 'node:assert/strict';
+    import { test, expect } from '@playwright/test';
+    test('default viewport', async ({ page }) => {
+      expect(page.viewportSize()).toEqual({ width: 1280, height: 720 });
+      assert.throws(() => page.viewportSize({}), /takes no arguments/);
+    });
+    for (const viewport of [{ width: 640, height: 480 }, null]) {
+      test.describe(viewport ? 'custom' : 'native', () => {
+        test.use({ viewport });
+        test('resize', async ({ page }) => {
+          expect(page.viewportSize()).toEqual(viewport);
+          await page.setViewportSize({ width: 400, height: 300 });
+          await page.goto('data:text/html,<title>resized</title>');
+          expect(page.viewportSize()).toEqual({ width: 400, height: 300 });
+        });
+      });
+    }
+  `);
+  const { stdout } = await run(path, '--executable-path', executablePath);
+  assert.match(stdout, /3 passed, 0 failed, 0 skipped/);
+});
+
 test('runner page, keyboard, mouse, locator, and matcher APIs drive a real browser', live, async (t) => {
   const path = await spec(t, `
     import { test, expect } from '@playwright/test';

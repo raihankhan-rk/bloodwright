@@ -5,6 +5,7 @@ import { launchDirectSession } from './direct-session.js';
 import { launchTrackedChromium, withBloodwright } from './launch.js';
 import { discoverBrowser, operationTimeout, profileParent } from './launcher.js';
 import { loadPeer } from './playwright-peer.js';
+import { plainHtmlNodes } from './dom-snapshot.js';
 import { diffSnapshots, formatAriaTree, parseRef } from './snapshot.js';
 
 const selectionOptions = ['engine', 'executablePath', 'cdpUrl', 'headless'];
@@ -58,8 +59,13 @@ function validateBatchStep(action, step) {
   }
 }
 
-async function snapshotNodes(cdp, { selector, viewportOnly }) {
+async function snapshotNodes(cdp, { selector, viewportOnly }, plain) {
   let nodes;
+  if (plain) {
+    nodes = await plainHtmlNodes(cdp);
+    if (nodes) return nodes;
+    plain();
+  }
   if (selector === undefined) {
     ({ nodes } = await cdp.send('Accessibility.getFullAXTree'));
   } else {
@@ -440,7 +446,10 @@ export class SessionManager {
   async #snapshot(session, current, page, options, diff, baseline = current.state(page).lastSnapshot) {
     const state = current.state(page);
     const key = JSON.stringify(options);
-    const nodes = await snapshotNodes(await current.cdp(page), options);
+    // A page that needed Chrome's tree is not tried again until it navigates.
+    const tryPlain = options.selector === undefined && !options.viewportOnly && state.notPlain !== page.url();
+    const nodes = await snapshotNodes(await current.cdp(page), options, tryPlain
+      ? () => { state.notPlain = page.url(); } : undefined);
     const { text, lines, refs, truncated, totalNodes } = formatAriaTree(nodes, options);
     const delta = diff && baseline?.key === key ? diffSnapshots(baseline.lines, lines) : undefined;
     const isDiff = Boolean(delta && delta.text.length <= (options.maxChars ?? Infinity)

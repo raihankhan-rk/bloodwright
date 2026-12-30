@@ -96,6 +96,7 @@
     "devtools.d.ts",
     "launch.js",
     "launcher.js",
+    "dom-snapshot.js",
     "snapshot.js",
     "snapshot.d.ts",
     "session.js",

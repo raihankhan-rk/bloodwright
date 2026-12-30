@@ -92,6 +92,7 @@ test('expect(callback).toPass retries sync and async callbacks and reports the l
 test('runner locators support attachment, indexed lists, sequential keys, and file inputs', live, async t => {
   const path = await spec(t, `
     import assert from 'node:assert/strict';
+    import { setTimeout as delay } from 'node:timers/promises';
     import { test, expect } from '@playwright/test';
 
     test('attachment and list', async ({ page }) => {
@@ -129,6 +130,17 @@ test('runner locators support attachment, indexed lists, sequential keys, and fi
       await assert.rejects(page.locator('#missing').pressSequentially('a', { timeout: 25 }), /element not found/);
     });
 
+    test('sequential keys stop when the typing timeout expires', async ({ page }) => {
+      await page.setContent('<input>');
+      const field = page.locator('input');
+      await assert.rejects(field.pressSequentially('abc', { delay: 350, timeout: 200 }), /Timed out.*pressSequentially/);
+      await delay(400);
+      const typed = await field.inputValue();
+      assert.ok('a'.startsWith(typed));
+      await field.pressSequentially('d', { delay: 5, timeout: 0 });
+      assert.equal(await field.inputValue(), typed + 'd');
+    });
+
     test('file inputs', async ({ page }) => {
       await page.setContent('<label for="file">Upload</label><input id="file" type="file" multiple hidden>'
         + '<input id="one" type="file"><input id="text">');
@@ -162,7 +174,7 @@ test('runner locators support attachment, indexed lists, sequential keys, and fi
   const cwd = dirname(path);
   await writeFile(join(cwd, 'local.txt'), 'local file');
   const { stdout } = await exec(process.execPath, [cli, 'test', path, '--executable-path', executablePath], { cwd, timeout: 40_000 });
-  assert.match(stdout, /3 passed, 0 failed, 0 skipped/);
+  assert.match(stdout, /4 passed, 0 failed, 0 skipped/);
 });
 
 test('runner clock controls real browser time, timers, and animation frames across documents', live, async t => {

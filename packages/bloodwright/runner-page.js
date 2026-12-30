@@ -374,10 +374,11 @@ export class Page extends DirectPage {
     });
     Object.assign(this.keyboard, {
       insertText: text => this.send('Input.insertText', { text }),
-      type: async (text, { delay: pause = 0 } = {}) => {
+      type: async (text, { delay: pause = 0, signal = this.signal } = {}) => {
         for (const char of text) {
+          signal?.throwIfAborted();
           await this.press(char === '\n' ? 'Enter' : char === '\t' ? 'Tab' : char);
-          if (pause) await delay(pause, undefined, { signal: this.signal });
+          if (pause) await delay(pause, undefined, { signal });
         }
       },
     });
@@ -741,10 +742,29 @@ export class Locator {
     });
   }
 
-  pressSequentially(text, { delay, timeout } = {}) {
+  pressSequentially(text, { delay, timeout = this.page.options.timeout } = {}) {
     return this.#step('pressSequentially', async step => {
-      await this.#find('focus', undefined, { timeout }, step);
-      await this.page.keyboard.type(text, { delay });
+      const ms = operationTimeout(timeout);
+      const type = async signal => {
+        await this.#find('focus', undefined, { timeout: ms }, step);
+        signal?.throwIfAborted();
+        await this.page.keyboard.type(text, { delay, signal });
+        return true;
+      };
+      const scope = this.page.signal;
+      if (!ms) {
+        await type(scope);
+        return;
+      }
+      const controller = new AbortController();
+      const signal = scope ? AbortSignal.any([scope, controller.signal]) : controller.signal;
+      const deadline = performance.now() + ms;
+      try {
+        if (await within(type(signal), ms, scope) && performance.now() < deadline) return;
+        throw new Error('Timed out waiting for ' + step.label + (step.reason ? ': ' + step.reason : ''));
+      } finally {
+        controller.abort();
+      }
     });
   }
 

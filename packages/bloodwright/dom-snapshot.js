@@ -4,7 +4,7 @@
 
 const styles = [
   'display', 'visibility', 'text-transform', 'white-space-collapse', '-webkit-text-security',
-  'content-visibility', 'interactivity', 'overflow-y',
+  'content-visibility', 'interactivity', 'overflow-y', 'reading-flow',
 ];
 const skipped = new Set(['HEAD', 'SCRIPT', 'STYLE', 'TEMPLATE', 'NOSCRIPT', 'TITLE', 'META', 'LINK']);
 const block = ['block', 'flex', 'grid'];
@@ -117,6 +117,8 @@ function convert({ documents, strings }, focused, pageFocused) {
     if (displays[node.tag] && !displays[node.tag].includes(style.display)) return null;
     if (style.visibility !== 'visible' || !['visible', ''].includes(style['content-visibility'])
         || !['auto', ''].includes(style.interactivity)) return null;
+    // Reading flow reorders the accessibility tree.
+    if (!['normal', ''].includes(style['reading-flow'])) return null;
     // A scroll container can become focusable.
     if (/auto|scroll/.test(style['overflow-y']) && !['HTML', 'BODY', 'DIV', 'SECTION', 'TEXTAREA'].includes(node.tag)) return null;
     if (tableParents[node.tag] && !tableParents[node.tag].includes(parent.tag)) return null;

@@ -52,6 +52,7 @@ const other = [
   '<div style="display:contents"><p>x</p></div>',
   '<table><tr><td>layout</td></tr></table>',
   '<a>no href</a>',
+  '<div style="display:flex;flex-direction:row-reverse;reading-flow:flex-visual"><button>1</button><button>2</button></div>',
   '<p>a<button style="display:block">b</button></p>',
   '<table><thead><tr><th>h</th></tr></thead><tbody><tr><th>a</th><td></td></tr></tbody></table>',
   '<a href="#">a <strong>b</strong> <small></small></a>',

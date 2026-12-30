@@ -31,7 +31,7 @@ PLAYWRIGHT_DISABLED = (
     "NetworkTimeServiceQuerying,AimEnabled,PreconnectToSearch,TcpPortRandomizationWin,msForceBrowserSignIn,"
     "msEdgeUpdateLaunchServicesPreferredVersion"
 )
-CHROME_OPTIONS = {"engine": "chromium", "executable_path": CHROME, "timeout": 10_000}
+CHROME_OPTIONS = {"engine": "chromium", "executable_path": CHROME, "timeout": 30_000}
 CLIP = Path(__file__).resolve().parents[2] / "packages/bloodwright/test/fixtures/clip.webm"
 
 

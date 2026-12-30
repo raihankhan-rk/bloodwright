@@ -27,7 +27,7 @@
   <a href="#contribute">Contribute</a>
 </p>
 
-**Stable `0.5.1`.** Bloodwright ships as `bloodwright-core` on npm and `bloodwright` on PyPI. Blood Browser is optional; it uses unaudited TLS, and its workers are not a security sandbox. Use it only with trusted fixtures and no credentials. See the [security policy](SECURITY.md).
+**Stable `0.6.0`.** Bloodwright ships as `bloodwright-core` on npm and `bloodwright` on PyPI. Blood Browser is optional; it uses unaudited TLS, and its workers are not a security sandbox. Use it only with trusted fixtures and no credentials. See the [security policy](SECURITY.md).
 
 ## Quickstart
 
@@ -127,7 +127,15 @@ npx bloodwright test ./tests
 
 The [lightweight runner](packages/bloodwright/README.md#lightweight-runner) runs a subset of Playwright specs without loading Playwright. If your suite needs Playwright configs or projects, keep running `playwright test` with the [`bloodwright-core/test` adapter](packages/bloodwright/README.md#playwright-compatibility).
 
-## What's new in `0.5.1`
+## What's new in `0.6.0`
+
+- **Verified action outcomes:** Agent actions report what happened and whether a retry is safe ([#86](https://github.com/raihankhan-rk/bloodwright/pull/86)).
+- **Local agent run traces:** The CLI saves observations, changes, and action outcomes, with input values redacted by default ([#89](https://github.com/raihankhan-rk/bloodwright/pull/89)).
+- **Stock Chrome workflow demo:** The Quickstart walks through observing, acting, verifying, and saving a trace; a release test checks the workflow ([#91](https://github.com/raihankhan-rk/bloodwright/pull/91)).
+- **Brave profile cleanup:** Temporary profiles left behind by interrupted runs are cleaned up ([#90](https://github.com/raihankhan-rk/bloodwright/pull/90)).
+- **Runner assertion parity:** `toEqual` ignores undefined object properties, matching Playwright. Thanks to [ahad-hossin](https://github.com/ahad-hossin) ([#81](https://github.com/raihankhan-rk/bloodwright/pull/81)).
+
+## Also in `0.5.1`
 
 - **Native MCP startup and snapshots:** `--warm` starts a standby browser and opens its first tab ahead of time. Snapshots use `DOMSnapshot` on supported pages and fall back to the accessibility tree otherwise.
 - **Persistent profiles and click diagnostics:** Reuse browser profiles across sessions. Blocked clicks identify the obstructing element, and force-click can skip obstruction and disabled checks.

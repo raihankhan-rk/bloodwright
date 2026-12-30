@@ -63,7 +63,7 @@ priv fn launch(engine: str) -> Result<Browser, str> needs { std.sys.Env, std.sys
         return .Err("Could not start the browser")
     }
     let browser = Browser {
-        chrome: move chrome, pending: std.bytes.Bytes.new(), loads: Vec.new(), profile: move profile, next: 0u64, tab: "",
+        chrome: move chrome, pending: std.bytes.Bytes.new(), loads: Vec.new(), profile: move profile, next: 0u64, tab: "", deadline: 0u64,
     }
     match attach(mut browser) {
         .Ok(_) => .Ok(move browser)
@@ -95,10 +95,8 @@ priv fn attach(mut browser: Browser) -> Result<(), str> needs { std.sys.Clock } 
     .Ok(())
 }
 
-priv fn wait_for_load(mut browser: Browser, loader: str, timeout: u64) -> Result<(), str> needs { std.sys.Clock } {
-    let deadline = std.sys.Clock.now() + std.num.min(timeout, 86400000u64) * 1000000u64
+priv fn wait_for_load(mut browser: Browser, loader: str) -> Result<(), str> needs { std.sys.Clock } {
     while !browser.loads.contains(loader) {
-        if timeout != 0u64 && std.sys.Clock.now() >= deadline { return .Err("Timeout ${timeout}ms exceeded") }
         let message = next_message(mut browser)?
         handle_event(mut browser, message)
     }
@@ -303,7 +301,18 @@ priv fn type_object(mut browser: Browser, object: str, text: str) -> Result<(), 
     .Ok(())
 }
 
+// `timeout` covers the whole navigation in milliseconds; zero waits up to a day.
 priv fn navigate(mut server: Server, mut browser: Browser, url: str, timeout: u64) -> Result<(), str> needs { std.sys.Clock } {
+    let limit = if timeout == 0u64 { 86400000u64 } else { std.num.min(timeout, 86400000u64) }
+    browser.deadline = std.sys.Clock.now() + limit * 1000000u64
+    let loaded = load(mut server, mut browser, url)
+    let expired = std.sys.Clock.now() >= browser.deadline
+    browser.deadline = 0u64
+    if loaded is .Err(_) && expired { return .Err("Timeout ${timeout}ms exceeded") }
+    loaded
+}
+
+priv fn load(mut server: Server, mut browser: Browser, url: str) -> Result<(), str> needs { std.sys.Clock } {
     let encoded = q(url)
     browser.loads = Vec.new()
     let response = call(mut browser, "Page.navigate", "{\"url\":$encoded}")?
@@ -312,7 +321,7 @@ priv fn navigate(mut server: Server, mut browser: Browser, url: str, timeout: u6
     }
     server.refs = Vec.new()
     server.baseline = .None
-    if get_str(response, ["loaderId"]) is .Some(loader) { wait_for_load(mut browser, loader, timeout)? }
+    if get_str(response, ["loaderId"]) is .Some(loader) { wait_for_load(mut browser, loader)? }
     .Ok(())
 }
 

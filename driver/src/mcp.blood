@@ -374,6 +374,8 @@ priv struct Browser {
     profile: str,
     next: u64,
     tab: str,
+    // When the navigation in progress gives up, in clock nanoseconds; zero outside one.
+    deadline: u64,
 }
 
 priv fn send_message(mut browser: Browser, method: str, params: str, session: str) -> Result<u64, str> {
@@ -395,6 +397,9 @@ priv fn send_message(mut browser: Browser, method: str, params: str, session: st
 priv fn next_message(mut browser: Browser) -> Result<str, str> needs { std.sys.Clock } {
     let scanned = 0u64
     loop {
+        let now = std.sys.Clock.now()
+        if browser.deadline != 0u64 && now >= browser.deadline { return .Err("Timed out waiting for the browser") }
+        let wait = if browser.deadline == 0u64 { 30000000000u64 } else { browser.deadline - now }
         let size = browser.pending.len()
         while scanned < size && browser.pending.view_of()[scanned] != 0u8 { scanned = scanned + 1u64 }
         if scanned < size {
@@ -407,7 +412,7 @@ priv fn next_message(mut browser: Browser) -> Result<str, str> needs { std.sys.C
             browser.pending = move rest
             return .Ok(move message)
         }
-        let .Ok(n) = try std.sys.IoChild.read_stdout_within(mut browser.chrome, mut browser.pending, 30000000000u64) else {
+        let .Ok(n) = try std.sys.IoChild.read_stdout_within(mut browser.chrome, mut browser.pending, wait) else {
             return .Err("Timed out waiting for the browser")
         }
         if n == 0u64 { return .Err("Browser disconnected") }

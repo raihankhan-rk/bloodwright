@@ -44,11 +44,17 @@ function connect(t, command, args) {
 
 async function serve(t) {
   const server = createServer((request, response) => {
+    // Never answered, so a navigation or a load event waiting on it times out.
+    if (request.url === '/hang') return;
+    if (request.url === '/slow') return response.end('<title>Slow</title><img src="/hang">');
     response.setHeader('content-type', 'text/html; charset=utf-8');
     response.end(request.url === '/' ? page : '<title>Next</title><button onclick="alert(1); this.textContent=\'seen\'">Ask</button>');
   });
   await once(server.listen(0, '127.0.0.1'), 'listening');
-  t.after(() => server.close());
+  t.after(() => {
+    server.close();
+    server.closeAllConnections();
+  });
   return `http://127.0.0.1:${server.address().port}/`;
 }
 
@@ -130,4 +136,17 @@ test('native MCP server speaks JSON-RPC and exits with its input', { skip }, asy
   assert.equal((await server.call('browser_open', { url: 'about:blank' })).isError, undefined);
   server.child.stdin.end();
   assert.equal((await once(server.child, 'exit'))[0], 0);
+});
+
+test('native navigation gives up at the caller\'s timeout', { skip }, async t => {
+  const url = await serve(t);
+  const server = connect(t, resolve(native), ['mcp', '--native']);
+  await server.call('browser_open', { url });
+  for (const path of ['hang', 'slow']) {
+    const started = Date.now();
+    const result = await server.call('browser_open', { url: url + path, timeout: 500 });
+    assert.match(result.content[0].text, /Timeout 500ms exceeded/);
+    assert.ok(Date.now() - started < 5_000);
+  }
+  assert.equal((await server.call('browser_open', { url })).isError, undefined);
 });

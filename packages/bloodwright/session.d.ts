@@ -25,7 +25,7 @@ export interface FusedSnapshotOptions extends SnapshotOptions {
 }
 
 export interface OpenOptions extends SessionOptions, FusedSnapshotOptions,
-  Pick<LaunchOptions, 'engine' | 'executablePath' | 'cdpUrl' | 'headless' | 'lowMemory' | 'timeout'> {
+  Pick<LaunchOptions, 'engine' | 'executablePath' | 'cdpUrl' | 'headless' | 'lowMemory' | 'timeout' | 'profile'> {
   url: string;
   /** Record console messages, issues, and network traffic from before the first navigation. */
   capture?: boolean;
@@ -56,6 +56,7 @@ type Observation = { snapshot: SessionSnapshot; snapshotError?: undefined }
   | { snapshot?: undefined; snapshotError: string };
 type PressOptions = TimedOptions & { target?: string; key: string };
 type FillOptions = TargetOptions & { value: string };
+type ClickOptions = TargetOptions & { force?: boolean };
 type TypeOptions = TargetOptions & { text: string };
 type WaitOptions = TimedOptions & { target: number | string };
 type SelectObservation = Observation & { values: string[] };
@@ -72,7 +73,8 @@ type Navigation = Mutation<TimedOptions, SessionPage, SessionPage & Observation>
 type Step<Action, Options> = { action: Action } & Omit<Options, keyof SessionOptions>;
 export type BatchStep =
   | Step<'open', OpenOptions>
-  | Step<'click' | 'hover', TargetOptions & FusedSnapshotOptions>
+  | Step<'click', ClickOptions & FusedSnapshotOptions>
+  | Step<'hover', TargetOptions & FusedSnapshotOptions>
   | Step<'fill' | 'select', FillOptions & FusedSnapshotOptions>
   | Step<'type', TypeOptions & FusedSnapshotOptions>
   | Step<'press', PressOptions & FusedSnapshotOptions>
@@ -106,7 +108,7 @@ export class SessionManager {
   warm(options?: Pick<LaunchOptions, 'engine' | 'executablePath' | 'cdpUrl' | 'headless' | 'lowMemory' | 'timeout'>): void;
   open: Mutation<OpenOptions, SessionPage, SessionPage & Observation>;
   snapshot(options?: SessionOptions & SnapshotOptions & { diff?: boolean }): Promise<SessionSnapshot>;
-  click: Mutation<TargetOptions>;
+  click: Mutation<ClickOptions>;
   fill: Mutation<FillOptions>;
   type: Mutation<TypeOptions>;
   press: Mutation<PressOptions>;

@@ -373,6 +373,44 @@ test('recovers a crashed Chromium and removes orphaned profiles after daemon SIG
   }
 });
 
+test('persists a CLI profile and names click blockers unless forced', live, async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'bw-profile-'));
+  const daemonDir = join(directory, 'daemon');
+  const profile = join(directory, 'sign-in');
+  const server = createServer((_, response) => response.writeHead(200, { 'Content-Type': 'text/html' })
+    .end(`<!doctype html><button>Continue</button>
+      <div id="cookie-banner" class="modal-overlay" style="position:fixed;inset:0"
+        onclick="this.dataset.clicked = 'yes'"></div>`));
+  const cli = async (...args) => (await exec(process.execPath, [cliPath, ...args], {
+    cwd: directory,
+    env: { ...process.env, BLOODWRIGHT_DAEMON_DIR: daemonDir, BLOODWRIGHT_BROWSER_PATH: executablePath },
+    timeout: 30_000,
+  })).stdout.trim();
+  try {
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+    const url = 'http://127.0.0.1:' + server.address().port;
+    await cli('open', url, '--engine', 'chromium', '--profile', 'sign-in');
+    await assert.rejects(cli('open', url, '--profile', 'other'),
+      /Cannot change profile on an open session; close it first/);
+    await cli('eval', `localStorage.setItem('bw', 'stored'); document.cookie = 'bw=signed-in; Max-Age=3600; Path=/'`);
+    await assert.rejects(cli('click', 'button'), /Cannot click target: obscured by div#cookie-banner\.modal-overlay/);
+    assert.equal(await cli('click', 'button', '--force'), 'ok');
+    assert.equal(await cli('eval', 'document.querySelector("#cookie-banner").dataset.clicked'), 'yes');
+    await cli('close');
+    assert.equal((await stat(profile)).isDirectory(), true);
+
+    await cli('open', url, '--engine', 'chromium', '--profile', profile);
+    assert.equal(await cli('eval', 'localStorage.getItem("bw")'), 'stored');
+    assert.match(await cli('eval', 'document.cookie'), /\bbw=signed-in\b/);
+    await cli('close');
+    assert.equal((await stat(profile)).isDirectory(), true);
+  } finally {
+    server.close();
+    await stopDaemon({ daemonDir });
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
 test('keeps CLI sessions alive across subprocesses and stops the daemon', {
   skip: !executablePath && 'Set BLOODWRIGHT_TEST_CHROME for live Chrome tests',
   timeout: 60_000,

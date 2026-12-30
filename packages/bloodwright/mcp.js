@@ -50,13 +50,17 @@ const tools = [
     url,
     engine: { ...string, enum: ['auto', 'blood', 'chromium'] },
     executablePath: path, cdpUrl: url, headless: boolean, lowMemory: boolean, timeout, blockMedia: boolean,
+    profile: { type: 'string', description: 'Persistent browser profile directory for cookies and SSO sessions.' },
     maxTabs: positiveInteger,
   }, ['url']),
   tool('snapshot', 'snapshot', 'Read an ARIA snapshot. Use refs such as @e1 in later actions.', {
     diff: { ...boolean, description: 'Return only changes since the last snapshot of this tab.' },
     ...snapshotOptions,
   }),
-  tool('click', 'click', 'Click an element.', { target: selector }, ['target']),
+  tool('click', 'click', 'Click an element.', {
+    target: selector,
+    force: { type: 'boolean', description: 'Bypass actionability and click-blocker checks.' },
+  }, ['target']),
   tool('fill', 'fill', 'Replace the value of an input.', { target: selector, value: string }, ['target', 'value']),
   tool('type', 'type', 'Type text into an element one key at a time.', { target: selector, text: string }, ['target', 'text']),
   tool('press', 'press', 'Press a key in a target or in the active page.', { key: string, target: selector }, ['key']),

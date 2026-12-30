@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { readFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, stat } from 'node:fs/promises';
 import { createServer } from 'node:http';
-import { resolve } from 'node:path';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -18,7 +19,7 @@ const page = `<!doctype html><title>Form</title><h1>Sign "up" é</h1>
 <label><input type=checkbox checked> Terms</label><select aria-label=Plan><option>Free<option selected>Pro</select>
 <button type=button onclick="out.textContent += '[' + document.getElementById('name').value + ']'">Save</button><button disabled>Off</button></form>
 <p id=out></p><ul><li><a href="/next">Next</a></li><li>Two <b>bold</b> words</li></ul>
-<div style="position:relative"><button id=under>Under</button><div style="position:absolute;inset:0"></div></div>`;
+<div style="position:relative"><button id=under>Under</button><div id=cookie-banner class=modal-overlay style="position:absolute;inset:0"></div></div>`;
 
 function connect(t, command, args) {
   const child = spawn(command, args, {
@@ -96,7 +97,9 @@ test('native MCP server answers like mcp.js', { skip }, async t => {
   await same('browser_click', { target: ref('Save'), snapshot: 'diff' });
   await same('browser_snapshot', { diff: true });
   await same('browser_text', { target: '#out' });
-  await same('browser_click', { target: '#under' });
+  assert.equal(await same('browser_click', { target: '#under' }), 'Cannot click target: obscured by div#cookie-banner.modal-overlay');
+  await same('browser_click', { target: '#under', force: true });
+  await same('browser_batch', { steps: [{ action: 'click', target: 'button:disabled', force: true }] });
   await same('browser_click', { target: '@e999' });
   await same('browser_click', { target: 'button' });
   for (const expression of [
@@ -161,10 +164,144 @@ test('native MCP server speaks JSON-RPC and exits with its input', { skip }, asy
   assert.deepEqual((await server.request('ping')).result, {});
   const { tools } = (await server.request('tools/list')).result;
   assert.deepEqual(tools.map(tool => tool.name),
-    ['open', 'snapshot', 'click', 'fill', 'type', 'text', 'eval', 'batch', 'close'].map(name => `browser_${name}`));
+    ['open', 'snapshot', 'click', 'fill', 'type', 'text', 'eval', 'console', 'network', 'batch', 'close'].map(name => `browser_${name}`));
+  const properties = name => tools.find(tool => tool.name === `browser_${name}`).inputSchema.properties;
+  assert.equal(properties('open').profile.type, 'string');
+  assert.equal(properties('open').capture.type, 'boolean');
+  assert.equal(properties('click').force.type, 'boolean');
+  assert.equal(properties('batch').steps.items.properties.force.type, 'boolean');
+  assert.equal(properties('console').clear.type, 'boolean');
+  assert.equal(properties('network').clear.type, 'boolean');
   assert.equal((await server.call('browser_open', { url: 'about:blank' })).isError, undefined);
   server.child.stdin.end();
   assert.equal((await once(server.child, 'exit'))[0], 0);
+});
+
+test('native MCP stitches cross-site iframes and routes their refs to the right sessions', { skip, timeout: 30_000 }, async t => {
+  async function serveHtml(html) {
+    const http = createServer((_, response) => response.writeHead(200, { 'content-type': 'text/html' }).end(html));
+    await once(http.listen(0, '127.0.0.1'), 'listening');
+    t.after(() => {
+      http.close();
+      http.closeAllConnections();
+    });
+    return `http://127.0.0.1:${http.address().port}/`;
+  }
+
+  const nested = await serveHtml('<button onclick="this.textContent = &quot;Nested clicked&quot;">Nested action</button>');
+  const child = await serveHtml(`<label>SSO code <input></label>
+    <button onclick="this.textContent = document.querySelector('input').value">Confirm code</button><br>
+    <iframe title="Nested frame" src="${nested}"></iframe>`);
+  const url = await serveHtml(`<h1>Outer page</h1>
+    <iframe title="Sign-in frame" style="margin:45px 0 0 140px;width:550px;height:290px"
+      src="${child.replace('127.0.0.1', 'localhost')}"></iframe>`);
+  const server = connect(t, resolve(native), ['mcp', '--native']);
+  const call = async (name, args) => {
+    const result = await server.call(`browser_${name}`, args);
+    assert.equal(result.isError, undefined, result.content[0].text);
+    return result.content[0].text;
+  };
+  await call('open', { url });
+  const snapshot = await call('snapshot');
+  const lines = snapshot.split('\n');
+  const line = label => {
+    const found = lines.find(text => text.includes(label));
+    assert.ok(found, snapshot);
+    return found;
+  };
+  const indent = text => text.length - text.trimStart().length;
+  const ref = (label, parent) => {
+    const found = line(label);
+    assert.ok(indent(found) > indent(parent), snapshot);
+    return '@' + found.match(/\[ref=(e\d+)\]/)[1];
+  };
+  const frame = line('Iframe "Sign-in frame"');
+  const nestedFrame = line('Iframe "Nested frame"');
+  assert.ok(indent(nestedFrame) > indent(frame), snapshot);
+  const input = ref('textbox "SSO code"', frame);
+  const confirm = ref('button "Confirm code"', frame);
+  const nestedAction = ref('button "Nested action"', nestedFrame);
+  await call('fill', { target: input, value: 'accepted' });
+  assert.equal(JSON.parse(await call('batch', { steps: [
+    { action: 'type', target: input, text: '!' },
+    { action: 'click', target: nestedAction },
+  ] })).stepsCompleted, 2);
+  await call('click', { target: confirm });
+  assert.equal(await call('text', { target: confirm }), 'accepted!');
+  assert.equal(await call('text', { target: nestedAction }), 'Nested clicked');
+  await call('eval', { expression: 'document.querySelector("iframe").remove()' });
+  assert.doesNotMatch(await call('snapshot'), /SSO code|Nested clicked/);
+  const stale = await server.call('browser_click', { target: confirm });
+  assert.equal(stale.isError, true);
+  assert.match(stale.content[0].text, /Unknown ref/);
+});
+
+test('native MCP keeps cookies and local storage in its persistent profile', { skip }, async t => {
+  const url = await serve(t);
+  const root = await mkdtemp(join(tmpdir(), 'bloodwright-native-profile-'));
+  const profile = join(root, 'nested', 'profile');
+  const server = connect(t, resolve(native), ['mcp', '--native', '--profile', profile]);
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const call = async (name, args) => {
+    const result = await server.call(`browser_${name}`, args);
+    assert.equal(result.isError, undefined, result.content[0].text);
+    return JSON.parse(result.content[0].text);
+  };
+  await call('open', { url });
+  assert.equal((await stat(profile)).mode & 0o777, 0o700);
+  await call('eval', { expression: 'localStorage.setItem("kept", "yes"); document.cookie = "kept=yes; Max-Age=3600"' });
+  const changed = await server.call('browser_open', { url, profile: join(root, 'another') });
+  assert.equal(changed.isError, true);
+  assert.equal(changed.content[0].text, 'Cannot change profile on an open session; close it first');
+  await call('close');
+  assert.equal((await stat(profile)).isDirectory(), true);
+  await call('open', { url, profile });
+  assert.deepEqual(await call('eval', { expression: '[localStorage.getItem("kept"), document.cookie]' }), { value: ['yes', 'kept=yes'] });
+  await call('close');
+});
+
+test('native MCP enables capture before navigation and reports and clears bounded diagnostics', { skip }, async t => {
+  const url = await serve(t);
+  const server = connect(t, resolve(native), ['mcp', '--native']);
+  const call = async (name, args) => {
+    const result = await server.call(`browser_${name}`, args);
+    assert.equal(result.isError, undefined, result.content[0].text);
+    return JSON.parse(result.content[0].text);
+  };
+  const noSession = await server.call('browser_console');
+  assert.equal(noSession.isError, true);
+  assert.equal(noSession.content[0].text, 'No open session: default');
+  await call('open', { url, capture: true });
+  const invalid = await server.call('browser_network', { clear: 'yes' });
+  assert.equal(invalid.isError, true);
+  assert.equal(invalid.content[0].text, 'Invalid tool argument: clear');
+  await call('eval', {
+    expression: 'async () => { await fetch("/next"); await fetch("http://127.0.0.1:1/").catch(() => {}); }',
+  });
+  const traffic = await call('network', { clear: true });
+  assert.equal(traffic.session, 'default');
+  assert.deepEqual(traffic.unsupported, []);
+  assert.ok(traffic.requests.some(record => record.url === url && record.method === 'GET' && record.status === 200));
+  assert.ok(traffic.requests.some(record => record.url === url + 'next' && record.type === 'Fetch' && record.status === 200));
+  assert.ok(traffic.requests.some(record => record.url === 'http://127.0.0.1:1/' && record.failure));
+  assert.deepEqual(await call('network'), { session: 'default', requests: [], unsupported: [] });
+  await call('eval', { expression: 'setTimeout(() => { throw new Error("capture-marker"); }, 0); 1' });
+  await call('eval', { expression: 'async () => { await new Promise(resolve => setTimeout(resolve, 50)); return 1; }' });
+  assert.ok((await call('console', { clear: true })).messages.some(message =>
+    message.source === 'exception' && message.text.includes('capture-marker')));
+  await call('eval', { expression: 'for (let i = 0; i < 1005; i++) console.warn("entry", i)' });
+  const console = await call('console', { clear: true });
+  assert.equal(console.session, 'default');
+  assert.deepEqual(console.unsupported, []);
+  assert.equal(console.messages.length, 1000);
+  assert.deepEqual(console.messages[0], { level: 'warning', source: 'console', text: 'entry 5', line: 1 });
+  assert.equal(console.messages.at(-1).text, 'entry 1004');
+  assert.deepEqual(await call('console'), { session: 'default', messages: [], unsupported: [] });
+  await call('close');
+  await call('open', { url: 'about:blank' });
+  assert.deepEqual(await call('network'), { session: 'default', requests: [], unsupported: [] });
+  await call('eval', { expression: 'console.log("lazy capture"); 1' });
+  assert.equal((await call('console')).messages.at(-1).text, 'lazy capture');
 });
 
 test('native navigation gives up at the caller\'s timeout', { skip }, async t => {

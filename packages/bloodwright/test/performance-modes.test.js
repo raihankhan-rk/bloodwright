@@ -107,10 +107,10 @@ test('direct clicks reach targets in shadow roots and still reject covered ones'
   await manager.click({ target: ref });
   assert.equal((await manager.eval({ expression: 'document.title' })).value, 'Slot');
   await manager.eval({ expression: `document.body.insertAdjacentHTML('beforeend', '<div style="position:fixed;inset:0"></div>')` });
-  await assert.rejects(manager.click({ target: 'text=Deep' }), /obscures/);
+  await assert.rejects(manager.click({ target: 'text=Deep' }), /Cannot click target: obscured by div/);
   // A form named "host" is exposed as document.host, which is not a shadow root's host.
   await manager.eval({ expression: `document.body.insertAdjacentHTML('beforeend', '<form name="host"></form>')` });
-  await assert.rejects(manager.click({ target: 'text=Deep' }), /obscures/);
+  await assert.rejects(manager.click({ target: 'text=Deep' }), /Cannot click target: obscured by div/);
 });
 
 test('a warm browser is adopted by a matching open and closed otherwise', posix, async (t) => {

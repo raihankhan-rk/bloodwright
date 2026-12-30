@@ -28,12 +28,12 @@ export const checkDirectAlias: typeof import('bloodwright-core') = directAlias;
 export async function checkSession(daemonDir: string, url: string): Promise<SessionSnapshot> {
   const manager = new SessionManager({ idleTimeoutMs: 5_000 });
   const { snapshot: opened } = await manager.open({
-    url, engine: 'chromium', snapshot: 'full', maxNodes: 20, blockMedia: true, maxTabs: 2,
+    url, engine: 'chromium', profile: 'browser-profile', snapshot: 'full', maxNodes: 20, blockMedia: true, maxTabs: 2,
   });
   const snapshot = await manager.snapshot({ diff: true, selector: 'main', viewportOnly: true, maxChars: 256 });
-  await manager.click({ target: 'button', snapshot: 'diff', interactive: true });
+  await manager.click({ target: 'button', force: true, snapshot: 'diff', interactive: true });
   const batch = await manager.batch('default', {
-    steps: [{ action: 'wait', target: 10 }, { action: 'reload' }], snapshot: 'diff',
+    steps: [{ action: 'wait', target: 10 }, { action: 'click', target: 'button', force: true }, { action: 'reload' }], snapshot: 'diff',
   });
   await manager.closeAll();
   const initial = formatAriaTree([], { maxNodes: 20 }).lines;

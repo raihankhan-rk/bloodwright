@@ -74,6 +74,10 @@ class DirectContext {
     this.id = id;
   }
 
+  matches(targetInfo) {
+    return targetInfo.type === 'page' && targetInfo.browserContextId === this.discoveryId;
+  }
+
   add(targetId) {
     if (!this.#pages.has(targetId)) this.#pages.set(targetId, new DirectPage(this.client, targetId));
     return this.#pages.get(targetId);
@@ -109,13 +113,19 @@ export async function launchDirectSession(options) {
     browser.emit('disconnected');
   });
   client.on('event', ({ method, params }) => {
-    if (method === 'Target.targetCreated' && context && params.targetInfo.browserContextId === context.id
-        && params.targetInfo.type === 'page') context.add(params.targetInfo.targetId);
+    if (method === 'Target.targetCreated' && context?.matches(params.targetInfo)) context.add(params.targetInfo.targetId);
     if (method === 'Target.targetDestroyed') context?.remove(params.targetId);
   });
   browser.newContext = async () => {
-    const { browserContextId } = await client.send('Target.createBrowserContext', { disposeOnDetach: true });
+    const { browserContextId } = options.profile ? {}
+      : await client.send('Target.createBrowserContext', { disposeOnDetach: true });
     context = new DirectContext(client, browserContextId);
+    context.discoveryId = browserContextId;
+    if (options.profile) {
+      const page = await context.newPage();
+      const { targetInfo } = await client.send('Target.getTargetInfo', { targetId: page.targetId });
+      context.discoveryId = targetInfo.browserContextId;
+    }
     await client.send('Target.setDiscoverTargets', { discover: true });
     return context;
   };
@@ -125,6 +135,7 @@ export async function launchDirectSession(options) {
 
 export class DirectPage extends EventEmitter {
   #session;
+  #childSessions = new Map();
   #frame = {};
   #frameId;
   #url = 'about:blank';
@@ -137,12 +148,39 @@ export class DirectPage extends EventEmitter {
     this.keyboard = { press: key => this.press(key) };
   }
 
+  async #autoAttach(sessionId) {
+    try {
+      await this.client.send('Target.setAutoAttach', {
+        autoAttach: true, waitForDebuggerOnStart: false, flatten: true, filter: [{ type: 'iframe' }],
+      }, sessionId);
+    } catch (error) {
+      if (error.code !== -32601) throw error;
+    }
+  }
+
+  #detachChild(sessionId) {
+    if (!this.#childSessions.delete(sessionId)) return;
+    for (const [id, child] of this.#childSessions) {
+      if (child.parentSessionId === sessionId) this.#detachChild(id);
+    }
+  }
+
   async #attach(commands) {
     const { sessionId } = await this.client.send('Target.attachToTarget', { targetId: this.targetId, flatten: true });
     if (this.isClosed()) throw new Error('Tab is closed');
     const onEvent = message => {
-      if (message.sessionId !== sessionId) return;
+      const parentSessionId = message.sessionId;
+      if (parentSessionId !== sessionId && !this.#childSessions.has(parentSessionId)) return;
       const { method, params } = message;
+      if (method === 'Target.attachedToTarget' && params.targetInfo.type === 'iframe') {
+        const { sessionId: childId, targetInfo: { targetId, url } } = params;
+        const ready = this.#autoAttach(childId).catch(() => {});
+        this.#childSessions.set(childId, {
+          sessionId: childId, targetId, frameId: targetId, url, parentSessionId, ready,
+        });
+      }
+      if (method === 'Target.detachedFromTarget') this.#detachChild(params.sessionId);
+      if (parentSessionId !== sessionId) return;
       if (method === 'Page.javascriptDialogOpening' && params.hasBrowserHandler !== false) {
         void this.client.send('Page.handleJavaScriptDialog', { accept: false }, sessionId).catch(() => {});
       }
@@ -163,6 +201,7 @@ export class DirectPage extends EventEmitter {
       this.client.send('Page.enable', {}, sessionId),
       this.client.send('Page.setLifecycleEventsEnabled', { enabled: true }, sessionId),
       this.client.send('Page.getFrameTree', {}, sessionId),
+      this.#autoAttach(sessionId),
       ...commands.map(([method, params]) => this.client.send(method, params, sessionId)),
     ]);
     this.#frameId = frame.id;
@@ -179,9 +218,32 @@ export class DirectPage extends EventEmitter {
     return this.client.send(method, params, await this.attach());
   }
 
+  async oopifSessions() {
+    const mainSessionId = await this.attach();
+    const seen = new Set();
+    for (;;) {
+      const pending = [...this.#childSessions.values()].filter(child => !seen.has(child));
+      if (!pending.length) break;
+      for (const child of pending) seen.add(child);
+      await Promise.all(pending.map(child => child.ready));
+    }
+    return [...this.#childSessions.values()].map(({ ready, parentSessionId, ...child }) => ({
+      ...child, parentSessionId: parentSessionId === mainSessionId ? undefined : parentSessionId,
+    }));
+  }
+
+  async sendTo(sessionId, method, params) {
+    if (sessionId === undefined) return this.send(method, params);
+    if (!this.#childSessions.has(sessionId)) throw new Error('Ref frame is no longer attached; take a snapshot first');
+    return this.client.send(method, params, sessionId);
+  }
+
   mainFrame() { return this.#frame; }
   isClosed() { return this.#lifetime.signal.aborted; }
-  dispose() { this.#lifetime.abort(new Error('Tab is closed')); }
+  dispose() {
+    this.#childSessions.clear();
+    this.#lifetime.abort(new Error('Tab is closed'));
+  }
   url() { return this.#url; }
 
   async close() {
@@ -323,12 +385,18 @@ export class DirectPage extends EventEmitter {
     return new DirectElement(this, resolveObject, true);
   }
 
-  async withRef(backendNodeId, operation) {
-    const { object: { objectId } } = await this.send('DOM.resolveNode', { backendNodeId });
+  async withRef(backendNodeId, operation, sessionId) {
+    const send = (method, params) => this.sendTo(sessionId, method, params);
+    const { object: { objectId } } = await send('DOM.resolveNode', { backendNodeId });
+    const page = sessionId === undefined ? this : {
+      send,
+      press: chord => this.press(chord, sessionId),
+      typeKeys: keys => this.typeKeys(keys, sessionId),
+    };
     try {
-      return await operation(new DirectElement(this, () => objectId), true);
+      return await operation(new DirectElement(page, () => objectId), true);
     } finally {
-      await this.release(objectId);
+      await send('Runtime.releaseObject', { objectId }).catch(() => {});
     }
   }
 
@@ -336,22 +404,22 @@ export class DirectPage extends EventEmitter {
     return this.send('Runtime.releaseObject', { objectId }).catch(() => {});
   }
 
-  async press(chord) {
-    return this.#dispatchKeys(this.#keyEvents(chord));
+  async press(chord, sessionId) {
+    return this.#dispatchKeys(this.#keyEvents(chord), true, sessionId);
   }
 
   // Sends every key without waiting for the previous one; Chromium dispatches a session's input in order.
-  async typeKeys(keys) {
+  async typeKeys(keys, sessionId) {
     const events = keys.map(key => this.#keyEvents(key));
-    const results = await Promise.allSettled(events.map(event => this.#dispatchKeys(event, false)));
+    const results = await Promise.allSettled(events.map(event => this.#dispatchKeys(event, false, sessionId)));
     const failure = results.find(result => result.status === 'rejected');
     if (failure) throw failure.reason;
   }
 
-  async #dispatchKeys([down, up], sequential = true) {
-    const pressed = this.send('Input.dispatchKeyEvent', down);
+  async #dispatchKeys([down, up], sequential, sessionId) {
+    const pressed = this.sendTo(sessionId, 'Input.dispatchKeyEvent', down);
     if (sequential) await pressed;
-    await Promise.all([pressed, this.send('Input.dispatchKeyEvent', up)]);
+    await Promise.all([pressed, this.sendTo(sessionId, 'Input.dispatchKeyEvent', up)]);
   }
 
   #keyEvents(chord) {
@@ -455,28 +523,33 @@ class DirectElement {
     return { x: (x1 + x2 + x3 + x4) / 4, y: (y1 + y2 + y3 + y4) / 4 };
   }
 
-  click({ timeout } = {}) {
+  click({ timeout, force = false } = {}) {
     return this.#use(async id => {
       const point = await this.#point(id);
       await this.page.send('Input.dispatchMouseEvent', { ...point, type: 'mouseMoved' });
-      const receivesClick = await this.#call(id, function (x, y) {
-        const roots = [];
-        for (let root = this.getRootNode(); root instanceof ShadowRoot; root = root.host.getRootNode()) roots.unshift(root);
-        let hit = this.ownerDocument.elementFromPoint(x, y);
-        for (const root of roots) {
-          if (hit !== root.host) break;
-          // Unlike elementFromPoint, this reports the element that holds slotted text.
-          hit = root.elementsFromPoint(x, y)[0];
-        }
-        for (let node = hit; node; node = node.assignedSlot ?? (node instanceof ShadowRoot ? node.host : node.parentNode)) {
-          if (node === this) return true;
-        }
-        return false;
-      }, point.x, point.y);
-      if (!receivesClick) throw new Error('Cannot click target: another element obscures it');
+      if (!force) {
+        const blocker = await this.#call(id, function (x, y) {
+          const roots = [];
+          for (let root = this.getRootNode(); root instanceof ShadowRoot; root = root.host.getRootNode()) roots.unshift(root);
+          let hit = this.ownerDocument.elementFromPoint(x, y);
+          for (const root of roots) {
+            if (hit !== root.host) break;
+            // Unlike elementFromPoint, this reports the element that holds slotted text.
+            hit = root.elementsFromPoint(x, y)[0];
+          }
+          for (let node = hit; node; node = node.assignedSlot ?? (node instanceof ShadowRoot ? node.host : node.parentNode)) {
+            if (node === this) return null;
+          }
+          if (!hit) return 'unknown element';
+          const role = hit.getAttribute('role');
+          return hit.localName + (hit.id ? '#' + hit.id : '') + [...hit.classList].map(name => '.' + name).join('')
+            + (role ? '[role=' + JSON.stringify(role) + ']' : '');
+        }, point.x, point.y);
+        if (blocker) throw new Error('Cannot click target: obscured by ' + blocker);
+      }
       await Promise.all(['mousePressed', 'mouseReleased'].map(type =>
         this.page.send('Input.dispatchMouseEvent', { ...point, type, button: 'left', clickCount: 1 })));
-    }, timeout, 'enabled');
+    }, timeout, force ? 'visible' : 'enabled');
   }
 
   hover({ timeout } = {}) {

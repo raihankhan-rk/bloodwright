@@ -83,9 +83,10 @@ priv struct Node {
     states: str,
     backend: Option<u64>,
     child_ids: Vec<str>,
+    session_id: str,
 }
 
-priv struct Ref { backend: u64, ref: str }
+priv struct Ref { backend: u64, ref: str, session_id: str }
 
 priv struct Tree { lines: Vec<str>, refs: Vec<Ref>, total: u64 }
 
@@ -124,6 +125,7 @@ priv fn parse_node(json: str) -> Node {
         states: move states,
         backend: get_u64(json, ["backendDOMNodeId"]),
         child_ids: move child_ids,
+        session_id: "",
     }
 }
 
@@ -280,7 +282,7 @@ priv fn format_tree(nodes: [Node], interactive: bool) -> Tree {
                 let number = refs.len() + 1u64
                 let ref = "e$number"
                 line.push(" [ref=$ref]")
-                refs.push(Ref { backend, ref: move ref })
+                refs.push(Ref { backend, ref: move ref, session_id: nodes[i].session_id.clone() })
             }
             line.push(nodes[i].states)
             if nodes[i].value is .Some(value) {
@@ -367,13 +369,170 @@ priv fn diff_lines(before: [str], after: [str]) -> Delta {
 
 // ---- CDP over the debugging pipe ----
 
+priv struct Ring<T> { items: Vec<T>, next: u64 }
+
+priv fn new_ring<T>() -> Ring<T> { Ring { items: Vec.new(), next: 0u64 } }
+
+priv fn ring_push<T>(mut ring: Ring<T>, move item: T) {
+    if ring.items.len() < 1000u64 {
+        ring.items.push(move item)
+    } else {
+        ring.items[ring.next] = move item
+    }
+    ring.next = (ring.next + 1u64) % 1000u64
+}
+
+priv struct RequestRecord {
+    id: str,
+    url: str,
+    method: str,
+    kind: Option<str>,
+    status: Option<str>,
+    failure: Option<str>,
+}
+
+priv struct Capture {
+    enabled: bool,
+    messages: Ring<str>,
+    requests: Ring<RequestRecord>,
+    active: Map<str, u64>,
+    unsupported: Vec<str>,
+}
+
+priv fn new_capture() -> Capture {
+    Capture { enabled: false, messages: new_ring(), requests: new_ring(), active: Map.new(), unsupported: Vec.new() }
+}
+
+priv fn optional_string(name: str, value: Option<str>) -> str {
+    if value is .Some(text) {
+        let encoded = q(text)
+        return ",\"$name\":$encoded"
+    }
+    ""
+}
+
+priv fn optional_raw(name: str, value: Option<str>) -> str {
+    if value is .Some(raw) { return ",\"$name\":$raw" }
+    ""
+}
+
+priv fn message_json(level: str, source: str, text: str, url: Option<str>, line: Option<u64>) -> str {
+    let encoded_level = q(level)
+    let encoded_source = q(source)
+    let encoded_text = q(text)
+    let location = if url == .Some("") { "" } else { optional_string("url", url) }
+    let number = if line is .Some(n) { ",\"line\":$n" } else { "" }
+    "{\"level\":$encoded_level,\"source\":$encoded_source,\"text\":$encoded_text$location$number}"
+}
+
+priv fn console_argument(arg: str) -> str {
+    if at(arg, ["value"]) is .Some(value) { return string_of(value) ?? value.clone() }
+    get_str(arg, ["unserializableValue"]) ?? get_str(arg, ["description"])
+        ?? get_str(arg, ["subtype"]) ?? get_str(arg, ["type"]) ?? ""
+}
+
+priv fn one_based(line: Option<u64>) -> Option<u64> {
+    if line is .Some(n) { .Some(n + 1u64) } else { .None }
+}
+
+priv fn capture_console(mut capture: Capture, method: str, params: str) {
+    let record = if method == "Runtime.consoleAPICalled" {
+        let args: Vec<str> = Vec.new()
+        for arg in elements(at(params, ["args"]) ?? "[]") { args.push(console_argument(arg)) }
+        let frames = elements(at(params, ["stackTrace", "callFrames"]) ?? "[]")
+        let frame = if frames.len() == 0u64 { "{}" } else { frames[0u64].clone() }
+        message_json(get_str(params, ["type"]) ?? "log", "console", std.text.join(args, " "),
+            get_str(frame, ["url"]), one_based(get_u64(frame, ["lineNumber"])))
+    } else if method == "Runtime.exceptionThrown" {
+        let details = at(params, ["exceptionDetails"]) ?? "{}"
+        message_json("error", "exception", get_str(details, ["exception", "description"]) ?? get_str(details, ["text"]) ?? "",
+            get_str(details, ["url"]), one_based(get_u64(details, ["lineNumber"])))
+    } else {
+        let entry = at(params, ["entry"]) ?? "{}"
+        message_json(get_str(entry, ["level"]) ?? "", get_str(entry, ["source"]) ?? "", get_str(entry, ["text"]) ?? "",
+            get_str(entry, ["url"]), get_u64(entry, ["lineNumber"]))
+    }
+    ring_push(mut capture.messages, move record)
+}
+
+priv fn capture_network(mut capture: Capture, method: str, params: str) {
+    let .Some(id) = get_str(params, ["requestId"]) else { return }
+    let active_slot = capture.active.lookup(id.clone())
+    if method == "Network.requestWillBeSent" {
+        let .Some(url) = get_str(params, ["request", "url"]) else { return }
+        let fragment = get_str(params, ["request", "urlFragment"]) ?? ""
+        if active_slot is .Some(i) && at(params, ["redirectResponse", "status"]) is .Some(status) {
+            capture.requests.items[i].status = .Some(status.clone())
+        }
+        let slot = capture.requests.next
+        if capture.requests.items.len() == 1000u64 {
+            let previous = capture.requests.items[slot].id.clone()
+            if capture.active.lookup(previous.clone()) == .Some(slot) { let _ = capture.active.remove(previous) }
+        }
+        ring_push(mut capture.requests, RequestRecord {
+            id: id.clone(), url: "$url$fragment", method: get_str(params, ["request", "method"]) ?? "",
+            kind: get_str(params, ["type"]), status: .None, failure: .None,
+        })
+        capture.active.insert(move id, slot)
+    } else if active_slot is .Some(i) {
+        if method == "Network.responseReceived" {
+            capture.requests.items[i].status = at(params, ["response", "status"])
+            if get_str(params, ["type"]) is .Some(kind) { capture.requests.items[i].kind = .Some(kind.clone()) }
+        } else {
+            if method == "Network.loadingFailed" {
+                let failure = get_str(params, ["blockedReason"]) ?? get_str(params, ["errorText"]) ?? ""
+                capture.requests.items[i].failure = .Some(move failure)
+            }
+            let _ = capture.active.remove(id)
+        }
+    }
+}
+
+priv fn request_json(request: RequestRecord) -> str {
+    let url = q(request.url)
+    let method = q(request.method)
+    let kind = optional_string("type", request.kind.clone())
+    let status = optional_raw("status", request.status.clone())
+    let failure = optional_string("failure", request.failure.clone())
+    "{\"url\":$url,\"method\":$method$kind$status$failure}"
+}
+
+priv fn capture_report(mut capture: Capture, console: bool, clear: bool) -> str {
+    let entries: Vec<str> = Vec.new()
+    if console {
+        let ring = capture.messages
+        let start = if ring.items.len() == 1000u64 { ring.next } else { 0u64 }
+        for i in 0..ring.items.len() { entries.push(ring.items[(start + i) % 1000u64].clone()) }
+        if clear { capture.messages = new_ring() }
+    } else {
+        let ring = capture.requests
+        let start = if ring.items.len() == 1000u64 { ring.next } else { 0u64 }
+        for i in 0..ring.items.len() { entries.push(request_json(ring.items[(start + i) % 1000u64])) }
+        if clear {
+            capture.requests = new_ring()
+            capture.active = Map.new()
+        }
+    }
+    let unsupported_json: Vec<str> = Vec.new()
+    for domain in capture.unsupported { unsupported_json.push(q(domain)) }
+    let unsupported = std.text.join(unsupported_json, ",")
+    let list = std.text.join(entries, ",")
+    let field = if console { "messages" } else { "requests" }
+    "{\"session\":\"default\",\"$field\":[$list],\"unsupported\":[$unsupported]}"
+}
+
+priv struct Oopif { session_id: str, target_id: str, parent_session_id: str }
+
 priv struct Browser {
     chrome: std.sys.IoChild,
     pending: std.bytes.Bytes,
     loads: Vec<str>,
     profile: str,
+    persistent: bool,
+    capture: Capture,
     next: u64,
     tab: str,
+    oopifs: Vec<Oopif>,
     // When the navigation in progress gives up, in clock nanoseconds; zero outside one.
     deadline: u64,
 }
@@ -419,27 +578,105 @@ priv fn next_message(mut browser: Browser) -> Result<str, str> needs { std.sys.C
     }
 }
 
+priv fn auto_attach(mut browser: Browser, session_id: str) -> Result<u64, str> {
+    send_message(mut browser, "Target.setAutoAttach",
+        "{\"autoAttach\":true,\"waitForDebuggerOnStart\":false,\"flatten\":true,\"filter\":[{\"type\":\"iframe\"}]}", session_id)
+}
+
+priv fn has_oopif(browser: Browser, session_id: str) -> bool {
+    for frame in browser.oopifs { if frame.session_id == session_id { return true } }
+    false
+}
+
+priv fn detach_oopif(mut browser: Browser, session_id: str) {
+    if !has_oopif(browser, session_id) { return }
+    let removed: Set<str> = Set.new()
+    let _ = removed.insert(session_id.clone())
+    let kept: Vec<Oopif> = Vec.new()
+    for frame in browser.oopifs {
+        if removed.contains(frame.session_id.clone()) || removed.contains(frame.parent_session_id.clone()) {
+            let _ = removed.insert(frame.session_id.clone())
+        } else {
+            kept.push(frame.clone())
+        }
+    }
+    browser.oopifs = move kept
+}
+
 priv fn handle_event(mut browser: Browser, message: str) {
     let method = get_str(message, ["method"]) ?? ""
+    let session = get_str(message, ["sessionId"]) ?? ""
     if method == "Page.javascriptDialogOpening" {
-        let session = get_str(message, ["sessionId"]) ?? ""
         let _ = send_message(mut browser, "Page.handleJavaScriptDialog", "{\"accept\":false}", session)
     } else if method == "Page.lifecycleEvent" && get_str(message, ["params", "name"]) == .Some("load") {
         browser.loads.push(get_str(message, ["params", "loaderId"]) ?? "")
+    } else if method == "Target.attachedToTarget" && get_str(message, ["params", "targetInfo", "type"]) == .Some("iframe")
+        && (session == browser.tab || has_oopif(browser, session)) {
+        let child = get_str(message, ["params", "sessionId"]) ?? ""
+        let target_id = get_str(message, ["params", "targetInfo", "targetId"]) ?? ""
+        if child != "" && target_id != "" && !has_oopif(browser, child) {
+            let _ = auto_attach(mut browser, child)
+            browser.oopifs.push(Oopif { session_id: move child, target_id: move target_id, parent_session_id: session.clone() })
+        }
+    } else if method == "Target.detachedFromTarget" {
+        let detached = get_str(message, ["params", "sessionId"]) ?? ""
+        if detached == browser.tab { browser.oopifs = Vec.new() }
+        else { detach_oopif(mut browser, detached) }
+    }
+    if !browser.capture.enabled || session != browser.tab { return }
+    if method == "Runtime.consoleAPICalled" || method == "Runtime.exceptionThrown" || method == "Log.entryAdded" {
+        capture_console(mut browser.capture, method, at(message, ["params"]) ?? "{}")
+    } else if method == "Network.requestWillBeSent" || method == "Network.responseReceived"
+        || method == "Network.loadingFailed" || method == "Network.loadingFinished" {
+        capture_network(mut browser.capture, method, at(message, ["params"]) ?? "{}")
     }
 }
 
-priv fn wait_for(mut browser: Browser, id: u64) -> Result<str, str> needs { std.sys.Clock } {
+priv fn wait_for_reply(mut browser: Browser, id: u64) -> Result<str, str> needs { std.sys.Clock } {
     loop {
         let message = next_message(mut browser)?
         // Responses start with their id; events start with their method.
         if message.starts_with("{\"id\":") {
             if get_u64(message, ["id"]) != .Some(id) { continue }
-            if get_str(message, ["error", "message"]) is .Some(error) { return .Err(error.clone()) }
-            return .Ok(at(message, ["result"]) ?? "{}")
+            return .Ok(move message)
         }
         handle_event(mut browser, message)
     }
+}
+
+priv fn wait_for(mut browser: Browser, id: u64) -> Result<str, str> needs { std.sys.Clock } {
+    let reply = wait_for_reply(mut browser, id)?
+    if get_str(reply, ["error", "message"]) is .Some(error) { return .Err(error.clone()) }
+    .Ok(at(reply, ["result"]) ?? "{}")
+}
+
+priv fn enable_capture(mut browser: Browser) -> Result<(), str> needs { std.sys.Clock } {
+    if browser.capture.enabled { return .Ok(()) }
+    browser.capture = new_capture()
+    browser.capture.enabled = true
+    for domain in ["Runtime", "Log", "Network"] {
+        let reply: Result<str, str> = match send_message(mut browser, "$domain.enable", "{}", browser.tab.clone()) {
+            .Ok(id) => wait_for_reply(mut browser, id)
+            .Err(error) => .Err(error.clone())
+        }
+        let reply = match move reply {
+            .Ok(message) => move message
+            .Err(error) => {
+                browser.capture.enabled = false
+                return .Err(move error)
+            }
+        }
+        if get_str(reply, ["error", "message"]) is .Some(error) {
+            let lower = std.text.ascii_lower_str(error.clone())
+            if at(reply, ["error", "code"]) == .Some("-32601") || lower.contains("wasn't found") || lower.contains("not supported") {
+                browser.capture.unsupported.push(domain.clone())
+            } else {
+                browser.capture.enabled = false
+                return .Err(error.clone())
+            }
+        }
+    }
+    .Ok(())
 }
 
 // Waits for all pipelined command ids, draining every response before returning an error.
@@ -475,14 +712,18 @@ priv fn wait_for_all(mut browser: Browser, ids: [u64]) -> Result<Vec<str>, str> 
 
 // The raw `result` of one command.
 priv fn call(mut browser: Browser, method: str, params: str) -> Result<str, str> needs { std.sys.Clock } {
-    let session = browser.tab.clone()
+    call_to(mut browser, "", method, params)
+}
+
+priv fn call_to(mut browser: Browser, session_id: str, method: str, params: str) -> Result<str, str> needs { std.sys.Clock } {
+    let session = if session_id == "" { browser.tab.clone() } else { session_id.clone() }
     let id = send_message(mut browser, method, params, session)?
     wait_for(mut browser, id)
 }
 
 // A `Runtime` result, failing with the page's exception.
-priv fn evaluated(mut browser: Browser, method: str, params: str) -> Result<str, str> needs { std.sys.Clock } {
-    let response = call(mut browser, method, params)?
+priv fn evaluated(mut browser: Browser, session_id: str, method: str, params: str) -> Result<str, str> needs { std.sys.Clock } {
+    let response = call_to(mut browser, session_id, method, params)?
     if at(response, ["exceptionDetails"]) is .Some(details) {
         return .Err(get_str(details, ["exception", "description"]) ?? get_str(details, ["text"]) ?? "Script failed")
     }
@@ -491,28 +732,57 @@ priv fn evaluated(mut browser: Browser, method: str, params: str) -> Result<str,
 
 priv fn evaluate(mut browser: Browser, expression: str) -> Result<str, str> needs { std.sys.Clock } {
     let source = q(expression)
-    evaluated(mut browser, "Runtime.evaluate", "{\"expression\":$source,\"awaitPromise\":true}")
+    evaluated(mut browser, "", "Runtime.evaluate", "{\"expression\":$source,\"awaitPromise\":true}")
 }
 
+priv struct RemoteObject { id: str, session_id: str }
+
 // Calls a function on a remote object with JSON arguments, returning the result by value.
-priv fn call_on(mut browser: Browser, object: str, function: str, arguments: str) -> Result<str, str>
+priv fn call_on(mut browser: Browser, object: RemoteObject, function: str, arguments: str) -> Result<str, str>
     needs { std.sys.Clock }
 {
-    let id = q(object)
+    let id = q(object.id)
     let source = q(function)
-    evaluated(mut browser, "Runtime.callFunctionOn",
+    evaluated(mut browser, object.session_id, "Runtime.callFunctionOn",
         "{\"objectId\":$id,\"functionDeclaration\":$source,\"arguments\":[$arguments],\"returnByValue\":true,\"awaitPromise\":true}")
 }
 
-priv fn release(mut browser: Browser, object: str) needs { std.sys.Clock } {
-    let id = q(object)
-    let _ = call(mut browser, "Runtime.releaseObject", "{\"objectId\":$id}")
+priv fn release(mut browser: Browser, object: RemoteObject) needs { std.sys.Clock } {
+    let id = q(object.id)
+    let _ = call_to(mut browser, object.session_id, "Runtime.releaseObject", "{\"objectId\":$id}")
+}
+
+priv fn shutdown_profile(mut browser: Browser) {
+    if browser.persistent && send_message(mut browser, "Browser.close", "{}", "") is .Ok(_) {
+        let _ = try std.sys.IoChild.wait_within(mut browser.chrome, 4000000000u64)
+    }
 }
 
 priv fn close_browser(move browser: Browser) needs { std.sys.Process, std.sys.Fs } {
-    let Browser { chrome, profile, .. } = browser
+    shutdown_profile(mut browser)
+    let Browser { chrome, profile, persistent, .. } = browser
     std.sys.IoChild.abort(move chrome)
-    let _ = try std.sys.Fs.remove_tree(profile)
+    if !persistent { let _ = try std.sys.Fs.remove_tree(profile) }
+}
+
+test "native network capture updates, evicts, and clears requests" {
+    let capture = new_capture()
+    for i in 0..1002u64 {
+        capture_network(mut capture, "Network.requestWillBeSent", "{\"requestId\":\"$i\",\"request\":{\"url\":\"https://example.test/$i\",\"method\":\"GET\"}}")
+    }
+    capture_network(mut capture, "Network.responseReceived", "{\"requestId\":\"0\",\"response\":{\"status\":400}}")
+    capture_network(mut capture, "Network.responseReceived", "{\"requestId\":\"1001\",\"response\":{\"status\":200},\"type\":\"Fetch\"}")
+    capture_network(mut capture, "Network.loadingFinished", "{\"requestId\":\"1001\"}")
+    capture_network(mut capture, "Network.loadingFailed", "{\"requestId\":\"1000\",\"errorText\":\"failed\"}")
+    let report = capture_report(mut capture, false, true)
+    let requests = elements(at(report, ["requests"]) ?? "[]")
+    assert requests.len() == 1000u64
+    assert get_str(requests[0u64], ["url"]) == .Some("https://example.test/2")
+    assert at(requests[998u64], ["status"]) is .None
+    assert get_str(requests[998u64], ["failure"]) == .Some("failed")
+    assert at(requests[999u64], ["status"]) == .Some("200")
+    assert get_str(requests[999u64], ["type"]) == .Some("Fetch")
+    assert capture_report(mut capture, false, false) == "{\"session\":\"default\",\"requests\":[],\"unsupported\":[]}"
 }
 
 test "native snapshots format and diff like snapshot.js" {

@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { attachDevTools } from './devtools.js';
 import { launchDirectSession } from './direct-session.js';
@@ -54,6 +55,9 @@ function validateBatchStep(action, step) {
   if (action === 'press' && step.target !== undefined && typeof step.target !== 'string') {
     throw new Error('Batch press target must be a string');
   }
+  if (action === 'click' && step.force !== undefined && typeof step.force !== 'boolean') {
+    throw new Error('Batch click force must be a boolean');
+  }
   if (action === 'wait' && typeof step.target !== 'string' && typeof step.target !== 'number') {
     throw new Error('Batch wait requires a string or numeric target');
   }
@@ -91,6 +95,41 @@ async function snapshotNodes(cdp, { selector, viewportOnly }, plain) {
     }
   }
   return nodes.map(node => visible.has(node.backendDOMNodeId) ? node : { ...node, ignored: true });
+}
+
+async function stitchOopifNodes(page, nodes, sessions, viewportOnly) {
+  const children = new Map();
+  for (const child of sessions ?? []) {
+    if (!children.has(child.parentSessionId)) children.set(child.parentSessionId, []);
+    children.get(child.parentSessionId).push(child);
+  }
+  async function stitch(parentNodes, parentSessionId) {
+    const subtrees = await Promise.all((children.get(parentSessionId) ?? []).map(async ({ sessionId, frameId }) => {
+      const send = (method, params) => page.sendTo(sessionId, method, params);
+      try {
+        const { backendNodeId } = await page.sendTo(parentSessionId, 'DOM.getFrameOwner', { frameId });
+        const owner = parentNodes.find(node => node.backendDOMNodeId === backendNodeId);
+        if (!owner || (viewportOnly && owner.ignored)) return [];
+        const subtree = await snapshotNodes({ send }, { viewportOnly });
+        const prefix = id => sessionId + ':' + id;
+        const prefixed = subtree.map(node => ({
+          ...node, sessionId, nodeId: prefix(node.nodeId),
+          parentId: node.parentId === undefined ? undefined : prefix(node.parentId),
+          childIds: node.childIds?.map(prefix),
+        }));
+        const root = prefixed[0];
+        if (!root) return [];
+        root.parentId = owner.nodeId;
+        owner.childIds = [...owner.childIds ?? [], root.nodeId];
+        return stitch(prefixed, sessionId);
+      } catch (error) {
+        if ((await page.oopifSessions()).some(child => child.sessionId === sessionId)) throw error;
+        return [];
+      }
+    }));
+    return parentNodes.concat(...subtrees);
+  }
+  return stitch(nodes);
 }
 
 async function settle(cdp, signal) {
@@ -322,10 +361,11 @@ export class SessionManager {
     return this.#run(name, () => this.#onPage(name, operation), signal);
   }
 
-  async #launchBrowser(options) {
+  async #launchBrowser({ profile, ...options }) {
     if (this.#driver === 'direct') {
-      return { browser: await launchDirectSession({ ...options, [profileParent]: this.#profileDir }) };
+      return { browser: await launchDirectSession({ ...options, profile, [profileParent]: this.#profileDir }) };
     }
+    if (profile !== undefined) throw new Error('Profile requires the direct CDP driver');
     const playwright = loadPeer('playwright');
     if (this.#profileDir && options.cdpUrl === undefined) {
       const { executablePath, engine } = await discoverBrowser(options);
@@ -369,7 +409,7 @@ export class SessionManager {
     const standby = this.#standby;
     if (!standby) return;
     this.#standby = undefined;
-    const matches = options.cdpUrl === undefined
+    const matches = options.cdpUrl === undefined && options.profile === undefined
       && await Promise.all([standby.key, this.#launchKey(options)]).then(([a, b]) => a === b, () => false);
     const launched = await standby.launched.catch(() => {});
     if (!launched) return;
@@ -414,10 +454,19 @@ export class SessionManager {
   }
 
   async #open(session, queue, { url, engine, executablePath, cdpUrl, headless, lowMemory, capture, timeout,
-    blockMedia, maxTabs }, signal) {
-    const options = { engine, executablePath, cdpUrl, headless, lowMemory, timeout };
+    blockMedia, maxTabs, profile }, signal) {
     limit('maxTabs', maxTabs);
     let current = this.#sessions.get(session);
+    if (profile !== undefined) {
+      if (typeof profile !== 'string' || !profile) throw new TypeError('Profile must be a non-empty directory path');
+      profile = resolve(profile);
+      if (current && profile !== current.launchOptions.profile) {
+        throw new Error('Cannot change profile on an open session; close it first');
+      }
+    }
+    profile ??= current?.launchOptions.profile;
+    if (profile !== undefined && cdpUrl !== undefined) throw new Error('Profile requires a locally launched browser; omit cdpUrl');
+    const options = { engine, executablePath, cdpUrl, headless, lowMemory, timeout, profile };
     if (!current || selectionOptions.some(key => options[key] !== undefined && options[key] !== current.launchOptions[key])) {
       const opening = queue.opening = this.#launch(session, queue, current, options, signal);
       try {
@@ -446,10 +495,12 @@ export class SessionManager {
   async #snapshot(session, current, page, options, diff, baseline = current.state(page).lastSnapshot) {
     const state = current.state(page);
     const key = JSON.stringify(options);
+    const oopifs = await page.oopifSessions?.();
     // A page that needed Chrome's tree is not tried again until it navigates.
-    const tryPlain = options.selector === undefined && !options.viewportOnly && state.notPlain !== page.url();
-    const nodes = await snapshotNodes(await current.cdp(page), options, tryPlain
+    const tryPlain = !oopifs?.length && options.selector === undefined && !options.viewportOnly && state.notPlain !== page.url();
+    let nodes = await snapshotNodes(await current.cdp(page), options, tryPlain
       ? () => { state.notPlain = page.url(); } : undefined);
+    if (oopifs?.length) nodes = await stitchOopifNodes(page, nodes, oopifs, options.viewportOnly);
     const { text, lines, refs, truncated, totalNodes } = formatAriaTree(nodes, options);
     const delta = diff && baseline?.key === key ? diffSnapshots(baseline.lines, lines) : undefined;
     const isDiff = Boolean(delta && delta.text.length <= (options.maxChars ?? Infinity)
@@ -472,7 +523,7 @@ export class SessionManager {
     if (!ref) return operation(page.locator(target), false);
     const entry = session.state(page).refs.get(ref);
     if (!entry) throw new Error('Unknown ref: ' + ref + '; take a snapshot first');
-    if (page.withRef) return page.withRef(entry.backendDOMNodeId, operation);
+    if (page.withRef) return page.withRef(entry.backendDOMNodeId, operation, entry.sessionId);
     const cdp = await session.cdp(page);
     const slot = 'bloodwright:' + randomUUID();
     let handle;
@@ -534,10 +585,10 @@ export class SessionManager {
     return { ...(Array.isArray(result) ? { values: result } : result), ...observed };
   }
 
-  async #pageAction(session, current, page, action, { target, timeout, value, text, key }, signal) {
+  async #pageAction(session, current, page, action, { target, timeout, value, text, key, force }, signal) {
     const withTarget = operation => this.#target(current, page, target, operation);
     switch (action) {
-      case 'click': return withTarget(element => element.click({ timeout }));
+      case 'click': return withTarget(element => element.click({ timeout, force }));
       case 'fill': return withTarget(element => element.fill(value, { timeout }));
       case 'type': return withTarget((element, isRef) => isRef ? element.type(text, { timeout })
         : element.pressSequentially(text, { timeout }));

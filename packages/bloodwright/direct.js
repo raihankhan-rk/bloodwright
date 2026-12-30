@@ -187,6 +187,12 @@ export class CDPClient extends EventEmitter {
   }
 
   async close() {
+    if (this.#local?.persistentProfile && !this.#finished) {
+      await Promise.all([
+        this.#local.close(true),
+        this.send('Browser.close').catch(() => {}),
+      ]);
+    }
     this.#finish('CDP client is closed');
     await this.#local?.close();
   }
@@ -222,6 +228,10 @@ export async function connectDirect(endpoint, { timeout } = {}) {
 
 export async function launchDirect(options = {}, signal) {
   const timeout = operationTimeout(options.timeout);
+  if (options.profile !== undefined) {
+    if (typeof options.profile !== 'string' || !options.profile) throw new TypeError('Profile must be a non-empty directory path');
+    if (options.cdpUrl !== undefined) throw new Error('Profile requires a locally launched browser; omit cdpUrl');
+  }
   if (options.cdpUrl !== undefined) return connect(options.cdpUrl, timeout, undefined, signal);
   if (options.transport === 'pipe' || (options.transport !== 'websocket' && process.platform !== 'win32')) {
     return launchPipe(options, timeout, signal);

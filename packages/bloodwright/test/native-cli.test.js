@@ -57,4 +57,8 @@ test('native client prints what cli.js prints', {
   assert.equal(run(resolve(native), ['snapshot', '--diff']).status, 0);
   assert.deepEqual(run(resolve(native), ['close']).stdout, 'Closed default\n');
   assert.equal(same(['close']).stdout, 'default: closed\n');
+  const profile = join(daemonDir, 'profile');
+  assert.equal(run(resolve(native), ['open', 'about:blank', '--profile', profile]).status, 0);
+  assert.equal(run(resolve(native), ['eval', 'document.body.innerHTML = "<button disabled>Off</button>"']).status, 0);
+  assert.equal(same(['click', 'button', '--force']).status, 0);
 });

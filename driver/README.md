@@ -32,28 +32,40 @@ the Chrome sandbox cannot run.
 The npm and PyPI packages neither contain nor need it.
 
 With a daemon already running, the binary itself serves `open`, `snapshot [--diff]`,
-`click`, `fill`, `type`, `press`, `hover`, `select`, `text`, `eval`, `back`, `forward`,
+`click [--force]`, `fill`, `type`, `press`, `hover`, `select`, `text`, `eval`, `back`, `forward`,
 `reload`, `close`, `--session` and `--help`. Every other command or option, and
 the first command that has to start the daemon, runs `node cli.js` with the same
 arguments. A build inside a checkout finds `cli.js` itself on Linux; elsewhere set
 `BLOODWRIGHT_NODE_CLI` to its path. It only talks to a daemon owned by the same
-user. Linux is the only platform tested.
+user. `open --profile <dir>` is forwarded to the Node CLI. Linux is the only platform tested.
 
 ## Native MCP server
 
-`build/bloodwright mcp --native [--warm] [--engine auto|chromium]` serves MCP
+`build/bloodwright mcp --native [--warm] [--profile <dir>] [--engine auto|chromium]` serves MCP
 over stdio and drives the browser itself over `--remote-debugging-pipe`, without
 Node. It is opt-in: plain `mcp` still runs `cli.js`. The browser comes from
 `BLOODWRIGHT_BROWSER_PATH` or PATH, runs headless with its sandbox on, and gets
-a private profile that is removed on close. With `--warm`, a standby browser and
+a private temporary profile by default. Use `--profile <dir>` or the `browser_open`
+`profile` argument to persist cookies and site storage across restarts. Close the
+session before changing profiles. With `--warm`, a standby browser and
 initial tab are pre-launched on startup so the first `browser_open` skips cold
 browser launch. Snapshots use `DOMSnapshot.captureSnapshot` on plain HTML pages
 and automatically fall back to `Accessibility.getFullAXTree` when a page uses
-unsupported DOM, CSS, or ARIA features.
+unsupported DOM, CSS, or ARIA features. Snapshots stitch cross-site out-of-process
+iframe (OOPIF) trees under their owning iframe, including nested frames. Use
+snapshot refs to act on elements inside those frames.
 
 It serves `browser_open`, `browser_snapshot`, `browser_click`, `browser_fill`,
 `browser_type`, `browser_text`, `browser_eval`, `browser_batch` (`open`, `click`,
-`fill` and `type` steps) and `browser_close`. It differs from `cli.js` as follows:
+`fill` and `type` steps), `browser_console`, `browser_network`, and `browser_close`.
+Blocked clicks report the blocker as `tag#id.class`. Set `force: true` on
+`browser_click` or a batch click step to skip disabled and obstruction checks;
+the browser still receives mouse input at the target's coordinates.
+Set `capture: true` on `browser_open` to record diagnostics from navigation,
+or call either diagnostics tool to start capture on demand. Each buffer keeps
+the newest 1,000 entries; pass `clear: true` to read and empty it.
+
+It differs from `cli.js` as follows:
 
 - one session (`default`) and one tab; a popup or new tab is not followed
 - targets are snapshot refs or CSS selectors, not `text=`

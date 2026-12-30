@@ -14,6 +14,64 @@ async function serve(t, handler) {
   return 'http://127.0.0.1:' + server.address().port;
 }
 
+test('stitches cross-site iframe snapshots and routes actions to their refs', live, async (t) => {
+  const nested = await serve(t, (_, response) => response.writeHead(200, { 'Content-Type': 'text/html' })
+    .end('<!doctype html><button onclick="this.textContent = &quot;Nested clicked&quot;">Nested action</button>'));
+  const child = await serve(t, (_, response) => response.writeHead(200, { 'Content-Type': 'text/html' })
+    .end(`<!doctype html><label>SSO code <input></label>
+      <button onclick="document.querySelector('output').textContent = document.querySelector('input').value">Confirm code</button>
+      <output>Waiting for code</output><br><iframe title="Nested frame" src="${nested}"></iframe>`));
+  // Chrome isolates sites rather than origins, so a port change alone would not force an OOPIF.
+  const crossSite = child.replace('127.0.0.1', 'localhost');
+  const url = await serve(t, (_, response) => response.writeHead(200, { 'Content-Type': 'text/html' })
+    .end(`<!doctype html><h1>Outside iframe</h1><main>
+      <iframe title="Sign-in frame" style="margin:45px 0 0 140px;width:550px;height:290px" src="${crossSite}"></iframe>
+    </main>`));
+  const manager = new SessionManager();
+  t.after(() => manager.closeAll());
+  await manager.open({ url, engine: 'chromium', executablePath });
+  const { text } = await manager.snapshot();
+  const lines = text.split('\n');
+  const frame = lines.find(line => line.includes('Iframe "Sign-in frame"'));
+  assert.ok(frame, text);
+  const ref = (role, name) => {
+    const line = lines.find(line => line.includes(`- ${role} "${name}"`));
+    assert.ok(line?.match(/^ +/)[0].length > frame.match(/^ +/)[0].length, text);
+    return '@' + line.match(/\[ref=(e\d+)\]/)[1];
+  };
+  const input = ref('textbox', 'SSO code');
+  const confirm = ref('button', 'Confirm code');
+  const nestedAction = ref('button', 'Nested action');
+  await manager.fill({ target: input, value: 'accepted' });
+  await manager.press({ target: input, key: 'End' });
+  await manager.type({ target: input, text: '!' });
+  await manager.click({ target: confirm });
+  await manager.click({ target: nestedAction });
+  const updated = (await manager.snapshot({ selector: 'main' })).text;
+  assert.match(updated, /status: "accepted!"/);
+  assert.match(updated, /button "Nested clicked"/);
+  assert.doesNotMatch((await manager.snapshot({ selector: 'h1' })).text, /Confirm code|Nested clicked/);
+  await manager.eval({ expression: 'document.querySelector("iframe").remove()' });
+  assert.doesNotMatch((await manager.snapshot()).text, /Confirm code|Nested clicked/);
+  await assert.rejects(manager.click({ target: confirm }), /Unknown ref/);
+});
+
+test('force permits a batch to click a visible disabled target', live, async (t) => {
+  const url = await serve(t, (_, response) => response.writeHead(200, { 'Content-Type': 'text/html' })
+    .end('<button disabled>Disabled</button><button hidden>Hidden</button>'));
+  const manager = new SessionManager();
+  t.after(() => manager.closeAll());
+  await manager.open({ url, engine: 'chromium', executablePath });
+  await assert.rejects(manager.click({ target: 'button[disabled]', timeout: 100 }), /waiting for target to be enabled/);
+  assert.deepEqual(await manager.batch('default', {
+    steps: [{ action: 'click', target: 'button[disabled]', force: true, timeout: 100 }],
+  }), { stepsCompleted: 1, results: [null] });
+  await assert.rejects(manager.click({ target: 'button[hidden]', force: true, timeout: 100 }), /waiting for target to be visible/);
+  assert.match((await manager.batch('default', {
+    steps: [{ action: 'click', target: 'button[disabled]', force: 'true' }],
+  })).error, /Batch click force must be a boolean/);
+});
+
 test('fuses post-action snapshots, scopes by CSS and viewport, and invalidates mismatched baselines', live, async (t) => {
   const url = await serve(t, (request, response) => response.writeHead(200, { 'Content-Type': 'text/html' })
     .end(request.url === '/next' ? '<h1>Next page</h1>' : `<!doctype html><h1>Outside</h1><main id="scope">

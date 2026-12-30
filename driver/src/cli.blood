@@ -39,6 +39,7 @@ priv fn request(args: Vec<str>) -> Option<Request> {
     let words: Vec<str> = Vec.new()
     let session: Option<str> = .None
     let diff = false
+    let force = false
     let i = 0u64
     while i < args.len() {
         let arg = args[i].clone()
@@ -50,6 +51,8 @@ priv fn request(args: Vec<str>) -> Option<Request> {
         }
         if arg == "--diff" || arg == "-d" {
             diff = true
+        } else if arg == "--force" {
+            force = true
         } else if std.text.starts_with(arg, "-") {
             return .None
         } else {
@@ -61,6 +64,7 @@ priv fn request(args: Vec<str>) -> Option<Request> {
     let verb = words[0u64].clone()
     let count = words.len() - 1u64
     if diff && verb != "snapshot" { return .None }
+    if force && verb != "click" { return .None }
     let first = if count >= 1u64 { words[1u64].clone() } else { "" }
     let second = if count >= 2u64 { words[2u64].clone() } else { "" }
     let params = ""
@@ -69,6 +73,7 @@ priv fn request(args: Vec<str>) -> Option<Request> {
         params = member("url", first)
     } else if (verb == "click" || verb == "hover") && count == 1u64 {
         params = member("target", first)
+        if force { params = "$params,\"force\":true" }
     } else if (verb == "fill" || verb == "select") && count == 2u64 {
         let target = member("target", first)
         let value = member("value", second)
@@ -290,6 +295,7 @@ priv fn sent(args: [str]) -> str {
 
 test "commands the client serves build the request cli.js would send" {
     assert sent(["click", "#go", "-s", "a"]) == "{\"id\":\"1\",\"method\":\"click\",\"params\":{\"target\":\"#go\",\"session\":\"a\",\"timeout\":30000},\"timeout\":31000}\n"
+    assert sent(["click", "#go", "--force"]) == "{\"id\":\"1\",\"method\":\"click\",\"params\":{\"target\":\"#go\",\"force\":true,\"timeout\":30000},\"timeout\":31000}\n"
     assert sent(["eval", "\"q\""]) == "{\"id\":\"1\",\"method\":\"eval\",\"params\":{\"expression\":\"\\\"q\\\"\"},\"timeout\":30000}\n"
     assert sent(["snapshot", "--diff"]) == "{\"id\":\"1\",\"method\":\"snapshot\",\"params\":{\"diff\":true},\"timeout\":30000}\n"
 }
@@ -299,6 +305,7 @@ test "other command lines are left to cli.js" {
     assert sent(["click", "a", "b"]) == ""
     assert sent(["click", "a", "--snap"]) == ""
     assert sent(["click", "a", "--diff"]) == ""
+    assert sent(["open", "about:blank", "--profile", "sign-in"]) == ""
     assert sent(["daemon", "stop"]) == ""
     assert sent(["mcp"]) == ""
     assert sent(["--help", "open"]) == ""

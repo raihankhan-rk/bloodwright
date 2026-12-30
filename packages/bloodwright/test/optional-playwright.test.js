@@ -162,7 +162,7 @@ test('packed CLI opens, acts on refs and CSS, navigates, and closes without Play
     overlay.onclick = () => { document.querySelector('output').textContent = 'Wrong target'; };
     document.body.append(overlay);
   }})()`);
-  await assert.rejects(run('click', '@' + ref), /another element obscures it/);
+  await assert.rejects(run('click', '@' + ref), /Cannot click target: obscured by div#overlay/);
   assert.equal(await run('text', 'output'), 'Waiting');
   await run('eval', 'document.querySelector("#overlay").remove()');
   await run('click', '@' + ref);

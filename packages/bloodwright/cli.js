@@ -11,10 +11,10 @@ const { version } = manifest;
 
 const help = `Usage: bloodwright [global options] <command>
 
-  open <url> [--engine auto|blood|chromium] [--headed] [--cdp-url <url>] [--capture] [--block-media] [--max-tabs N]
+  open <url> [--engine auto|blood|chromium] [--headed] [--cdp-url <url>] [--profile <dir>] [--capture] [--block-media] [--max-tabs N]
   snapshot [--diff|-d] [--interactive|-i]
   batch '<json array>' [--snap|--snap-diff]
-  click <target>           fill <target> <value>   type <target> <text>
+  click <target> [--force] fill <target> <value>   type <target> <text>
   press [target] <key>     hover <target>          select <target> <value>
   text [target]            eval <expression>       screenshot [path] [--full-page]
   back | forward | reload
@@ -83,7 +83,8 @@ const fusedOptions = ['snap', 'snap-diff', ...snapshotOptions];
 const fusedCommands = new Set(['open', 'click', 'fill', 'type', 'press', 'hover', 'select', 'back', 'forward', 'reload', 'batch']);
 const commandOptions = {
   ...Object.fromEntries([...fusedCommands].map(command => [command, fusedOptions])),
-  open: [...browserOptions, 'capture', 'block-media', 'max-tabs', ...fusedOptions],
+  open: [...browserOptions, 'profile', 'capture', 'block-media', 'max-tabs', ...fusedOptions],
+  click: ['force', ...fusedOptions],
   console: ['clear'],
   network: ['clear'],
   cookies: ['all', 'clear'],
@@ -125,6 +126,7 @@ function parameters(method, [first, second], options) {
     case 'open':
       return {
         url: first, engine: options.engine, headless: options.headed ? false : undefined, cdpUrl: options['cdp-url'],
+        profile: options.profile ? resolve(options.profile) : options.profile,
         capture: options.capture, blockMedia: options['block-media'], maxTabs: positiveInteger(options['max-tabs'], 'max-tabs'),
       };
     case 'snapshot': return { diff: options.diff };
@@ -133,7 +135,7 @@ function parameters(method, [first, second], options) {
     case 'select': return { target: first, value: second };
     case 'type': return { target: first, text: second };
     case 'press': return second === undefined ? { key: first } : { target: first, key: second };
-    case 'click':
+    case 'click': return { target: first, force: options.force };
     case 'hover':
     case 'text':
     case 'wait': return { target: first };
@@ -226,6 +228,8 @@ async function main() {
       engine: { type: 'string' },
       headed: { type: 'boolean' },
       'cdp-url': { type: 'string' },
+      profile: { type: 'string' },
+      force: { type: 'boolean' },
       diff: { type: 'boolean', short: 'd' },
       snap: { type: 'boolean' },
       'snap-diff': { type: 'boolean' },

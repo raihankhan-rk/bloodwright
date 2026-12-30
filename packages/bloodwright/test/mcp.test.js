@@ -63,10 +63,14 @@ test('negotiates MCP, lists tools, and handles notifications and JSON-RPC errors
   ]);
   assert.deepEqual(result.tools[0].inputSchema.required, ['url']);
   assert.deepEqual(result.tools[0].inputSchema.properties.engine.enum, ['auto', 'blood', 'chromium']);
+  assert.equal(result.tools[0].inputSchema.properties.profile.type, 'string');
+  assert.equal(result.tools[2].inputSchema.properties.force.type, 'boolean');
   assert.equal(result.tools.every(tool => tool.inputSchema.type === 'object' && tool.description), true);
   assert.ok(JSON.stringify(result.tools).length < 13_000);
   const { items } = result.tools.at(-1).inputSchema.properties.steps;
   assert.deepEqual(items.required, ['action']);
+  assert.equal(items.properties.profile.type, 'string');
+  assert.equal(items.properties.force.type, 'boolean');
   assert.deepEqual(items.properties.action.enum, [
     'open', 'click', 'fill', 'type', 'press', 'hover', 'select', 'back', 'forward', 'reload', 'wait',
   ]);

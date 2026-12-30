@@ -94,7 +94,10 @@ export function formatAriaTree(nodes, { interactive = false, maxNodes, maxChars 
       if (inlineText) line += ': ' + JSON.stringify(inlineText);
       const size = line.length + (lines.length ? 1 : 0);
       if (chars + size <= maxChars) {
-        if (ref) refs.set(ref, { ref, backendDOMNodeId: node.backendDOMNodeId, role, name });
+        if (ref) refs.set(ref, {
+          ref, backendDOMNodeId: node.backendDOMNodeId, role, name,
+          ...(node.sessionId !== undefined && { sessionId: node.sessionId }),
+        });
         lines.push(line);
         lineRefs.push(ref);
         chars += size;

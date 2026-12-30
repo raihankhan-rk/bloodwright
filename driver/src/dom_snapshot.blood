@@ -726,6 +726,7 @@ priv fn convert_dom_snapshot(data: DomSnapshotData, focused: Option<u64>, page_f
         states: move root_states,
         backend: .Some(nodes.backend_node_id[0u64]),
         child_ids: Vec.new(),
+        session_id: "",
     })
 
     for i in 1..elems.len() {
@@ -763,6 +764,7 @@ priv fn convert_dom_snapshot(data: DomSnapshotData, focused: Option<u64>, page_f
                     states: "",
                     backend: .Some(nodes.backend_node_id[i]),
                     child_ids: Vec.new(),
+                    session_id: "",
                 })
             }
             continue
@@ -907,6 +909,7 @@ priv fn convert_dom_snapshot(data: DomSnapshotData, focused: Option<u64>, page_f
             states: move states,
             backend: .Some(backend_id),
             child_ids: Vec.new(),
+            session_id: "",
         })
     }
 
@@ -955,7 +958,7 @@ priv fn plain_html_nodes(mut browser: Browser) -> Result<Option<Vec<Node>>, str>
     if get_str(focus_result, ["objectId"]) is .Some(object_id) {
         let encoded_id = q(object_id)
         let described = call(mut browser, "DOM.describeNode", "{\"objectId\":$encoded_id}")
-        release(mut browser, object_id)
+        release(mut browser, RemoteObject { id: object_id.clone(), session_id: "" })
         match described {
             .Ok(desc) => {
                 focused = get_u64(desc, ["node", "backendNodeId"])

@@ -329,13 +329,26 @@ async function launchLocal(options, pipeTransport, signal) {
   const browser = await discoverBrowser(options);
   signal?.throwIfAborted();
   const parent = options[profileParent];
-  const directory = await mkdtemp(parent ? join(parent, 'chromium-' + process.pid + '-') : join(tmpdir(), 'bloodwright-'));
+  const persistentProfile = Boolean(options.profile);
+  const directory = persistentProfile ? undefined
+    : await mkdtemp(parent ? join(parent, 'chromium-' + process.pid + '-') : join(tmpdir(), 'bloodwright-'));
   // The daemon's crash cleanup expects the profile inside its own directory.
-  const profile = parent ? join(directory, 'profile') : directory;
+  const profile = persistentProfile ? resolve(options.profile) : parent ? join(directory, 'profile') : directory;
+  const cleanupProfile = async () => {
+    if (directory !== undefined) await rm(directory, { recursive: true, force: true, maxRetries: 3 });
+  };
+  const readPort = () => readFile(join(profile, 'DevToolsActivePort'), 'utf8').catch(error => {
+    if (!['ENOENT', 'EBUSY'].includes(error.code)) throw error;
+    return '';
+  });
   let child;
   let startupPage;
+  let previousPort;
   try {
-    if (parent) await mkdir(profile, { mode: 0o700 });
+    if (persistentProfile) {
+      await mkdir(profile, { recursive: true, mode: 0o700 });
+      if (!pipeTransport) previousPort = await readPort();
+    } else if (parent) await mkdir(profile, { mode: 0o700 });
     signal?.throwIfAborted();
     // Chromium exits when this pipe closes, so it cannot outlive a killed or crashed parent.
     const lifecyclePipe = browser.engine === 'chromium' && !pipeTransport;
@@ -349,7 +362,7 @@ async function launchLocal(options, pipeTransport, signal) {
       windowsHide: true,
     });
   } catch (error) {
-    await rm(directory, { recursive: true, force: true });
+    await cleanupProfile();
     throw error;
   }
   let spawnError;
@@ -382,9 +395,10 @@ async function launchLocal(options, pipeTransport, signal) {
     if (advertised) announce();
   });
   let cleanup;
-  function close() {
+  function close(graceful = false) {
     return cleanup ??= (async () => {
       try {
+        if (graceful) await exitsWithin(exited, 4000);
         if (pipeTransport) for (const stream of pipes) stream.destroy();
         if (child.pid && !windows) {
           let grace = 4000;
@@ -408,7 +422,7 @@ async function launchLocal(options, pipeTransport, signal) {
         }
         if (!await exitsWithin(exited, 4000)) throw new Error('Browser did not exit');
       } finally {
-        await rm(directory, { recursive: true, force: true, maxRetries: 3 });
+        await cleanupProfile();
       }
     })();
   }
@@ -418,7 +432,7 @@ async function launchLocal(options, pipeTransport, signal) {
       await once(child, 'spawn');
       signal?.throwIfAborted();
       const [pipeIn, pipeOut] = pipes;
-      return { pid: child.pid, pipeIn, pipeOut, close, startupPage };
+      return { pid: child.pid, pipeIn, pipeOut, close, startupPage, persistentProfile };
     }
     while (performance.now() < deadline) {
       signal?.throwIfAborted();
@@ -426,13 +440,10 @@ async function launchLocal(options, pipeTransport, signal) {
       if (child.exitCode !== null || child.signalCode !== null) {
         throw new Error('Browser exited before its DevTools endpoint was ready');
       }
-      const activePort = await readFile(join(profile, 'DevToolsActivePort'), 'utf8').catch(error => {
-        if (!['ENOENT', 'EBUSY'].includes(error.code)) throw error;
-        return '';
-      });
+      const activePort = await readPort();
       const [port, path = ''] = activePort.trim().split(/\r?\n/);
-      const endpoint = localEndpoint(port, path) ?? advertised;
-      if (endpoint) return { endpoint, pid: child.pid, close, startupPage };
+      const endpoint = (activePort !== previousPort ? localEndpoint(port, path) : undefined) ?? advertised;
+      if (endpoint) return { endpoint, pid: child.pid, close, startupPage, persistentProfile };
       const poll = new AbortController();
       await Promise.race([
         announced,

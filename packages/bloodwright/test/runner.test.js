@@ -377,7 +377,7 @@ test('runner pipelines independent session setup only after creating and attachi
   await Promise.resolve();
   const commands = calls.slice(2);
   assert.deepEqual(commands.map(call => call.method), [
-    'Page.enable', 'Page.setLifecycleEventsEnabled', 'Page.getFrameTree', 'Runtime.enable',
+    'Page.enable', 'Page.setLifecycleEventsEnabled', 'Page.getFrameTree', 'Target.setAutoAttach', 'Runtime.enable',
     'Emulation.setDeviceMetricsOverride', 'Emulation.setEmulatedMedia',
   ]);
   assert(commands.every(call => call.sessionId === 'session'));

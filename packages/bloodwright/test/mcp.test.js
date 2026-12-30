@@ -9,8 +9,10 @@ import { createInterface } from 'node:readline';
 import { PassThrough } from 'node:stream';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { connectDirect } from 'bloodwright-core';
 import { createMcpServer } from 'bloodwright-core/mcp';
 import manifest from 'bloodwright-core/package.json' with { type: 'json' };
+import { launchBrowser } from '../launcher.js';
 
 const cliPath = fileURLToPath(new URL('../cli.js', import.meta.url));
 const executablePath = process.env.BLOODWRIGHT_TEST_CHROME;
@@ -353,6 +355,59 @@ test('caps in-flight JSON-RPC requests across standalone lines and batches', { t
   assert.deepEqual(responses[16], { ...overloaded, id: 16 });
   assert.equal((await rpc.call('browser_tabs')).isError, undefined);
   assert.equal(calls, 17);
+});
+
+test('MCP attaches via HTTP CDP discovery without closing the external browser', {
+  skip: !executablePath && 'Set BLOODWRIGHT_TEST_CHROME for live Chrome tests',
+  timeout: 30_000,
+}, async (t) => {
+  const external = await launchBrowser({ executablePath, timeout: 10_000 });
+  t.after(() => external.close());
+  const cdpUrl = 'http://' + new URL(external.endpoint).host;
+  const dir = await mkdtemp(join(tmpdir(), 'bw-mcp-remote-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const fixture = createServer((_, response) => response
+    .writeHead(200, { 'Content-Type': 'text/html' })
+    .end('<!doctype html><title>Remote MCP</title><h1>External browser</h1>'));
+  t.after(() => fixture.close());
+  await new Promise(resolve => fixture.listen(0, '127.0.0.1', resolve));
+
+  const child = spawn(process.execPath, [cliPath, 'mcp', '--timeout', '10000'], {
+    env: { ...process.env, BLOODWRIGHT_DAEMON_DIR: join(dir, 'daemon'), BLOODWRIGHT_DRIVER: 'direct',
+      BLOODWRIGHT_BROWSER_PATH: join(dir, 'no-local-browser') },
+    stdio: ['pipe', 'pipe', 'pipe'],
+  });
+  const exited = once(child, 'close');
+  let stderr = '';
+  child.stderr.on('data', chunk => { stderr += chunk; });
+  try {
+    const rpc = client(child.stdin, child.stdout);
+    await rpc.request('initialize', { protocolVersion: '2024-11-05' });
+    rpc.notify('notifications/initialized');
+    const opened = await rpc.call('browser_open', { url: 'http://127.0.0.1:' + fixture.address().port, cdpUrl });
+    assert.equal(opened.isError, undefined, opened.content[0].text);
+    assert.equal(JSON.parse(opened.content[0].text).title, 'Remote MCP');
+    const snapshot = await rpc.call('browser_snapshot');
+    assert.equal(snapshot.isError, undefined, snapshot.content[0].text);
+    assert.match(snapshot.content[0].text, /heading "External browser"/);
+    const closed = await rpc.call('browser_close');
+    assert.equal(JSON.parse(closed.content[0].text).closed, true);
+    assert.equal((await rpc.call('browser_snapshot')).isError, true);
+    child.stdin.end();
+    assert.deepEqual(await exited, [0, null], stderr);
+
+    const browser = await connectDirect(cdpUrl, { timeout: 5_000 });
+    try {
+      assert.ok((await browser.send('Browser.getVersion')).product);
+    } finally {
+      await browser.close();
+    }
+  } finally {
+    if (child.exitCode === null && child.signalCode === null) {
+      child.kill();
+      await exited;
+    }
+  }
 });
 
 test('runs real Chrome MCP tools over CLI stdio and exits cleanly', {

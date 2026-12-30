@@ -51,13 +51,14 @@ const collapse = text => text.replace(/[ \t\n\r]+/g, ' ');
 const trim = text => collapse(text).replace(/^ | $/g, '');
 
 export async function plainHtmlNodes(cdp) {
-  const [snapshot, focus] = await Promise.all([
+  const [snapshot, focus, page] = await Promise.all([
     cdp.send('DOMSnapshot.captureSnapshot', { computedStyles: styles }),
     // Neither an indeterminate checkbox nor design mode shows up in a DOM snapshot.
     cdp.send('Runtime.evaluate', {
       expression: `document.designMode === 'on' || document.querySelector('input[type=checkbox]:indeterminate') ? 0
         : document.activeElement === document.body ? null : document.activeElement`,
     }),
+    cdp.send('Runtime.evaluate', { expression: 'document.hasFocus()' }),
   ]).catch(() => []);
   const result = focus?.result;
   if (!result || result.type !== 'object') return null;
@@ -70,10 +71,10 @@ export async function plainHtmlNodes(cdp) {
       return null;
     }
   }
-  return convert(snapshot, focused);
+  return convert(snapshot, focused, page.result.value);
 }
 
-function convert({ documents, strings }, focused) {
+function convert({ documents, strings }, focused, pageFocused) {
   if (documents?.length !== 1) return null;
   const [{ nodes, layout, textBoxes, title }] = documents;
   if (nodes.shadowRootType?.index.length || nodes.pseudoType?.index.length) return null;
@@ -256,7 +257,7 @@ function convert({ documents, strings }, focused) {
   };
   const property = (name, value) => ({ name, value: { value } });
   emit(elements[0], 'RootWebArea', {
-    name: { value: text(title) }, properties: [property('focusable', true), property('focused', true)],
+    name: { value: text(title) }, properties: [property('focusable', true), property('focused', pageFocused)],
   });
 
   for (const node of elements) {

@@ -73,8 +73,10 @@ const other = [
 async function open(t) {
   const browser = await launchDirectSession({ executablePath, engine: 'chromium' });
   t.after(() => browser.close());
-  const page = await (await browser.newContext()).newPage();
+  const context = await browser.newContext();
+  const page = await context.newPage();
   return {
+    context,
     page,
     load: (body, script) => page.goto('data:text/html;charset=utf-8,' + encodeURIComponent('<title> Fixture  page </title><body>' + body), {})
       .then(() => script && page.evaluate(script)),
@@ -114,6 +116,14 @@ test('the DOM snapshot path follows focus, typed values and toggles', options, a
     await page.evaluate(script);
     await compare(page, script);
   }
+});
+
+test('the DOM snapshot path does not mark a background tab as focused', options, async (t) => {
+  const { page, context, load } = await open(t);
+  await load('<input autofocus><button>b</button>');
+  await (await context.newPage()).goto('data:text/html,other', {});
+  assert.equal(await page.evaluate('document.hasFocus()'), false);
+  await compare(page, 'background tab');
 });
 
 test('the DOM snapshot path leaves everything else to Chrome', options, async (t) => {

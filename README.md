@@ -73,7 +73,7 @@ The interactive snapshot finds the controls. The full snapshot includes **Pendin
   "mcpServers": {
     "bloodwright": {
       "command": "npx",
-      "args": ["-y", "--package=bloodwright-core@0.5.1", "bloodwright", "mcp", "--warm"],
+      "args": ["-y", "--package=bloodwright-core@0.6.1", "bloodwright", "mcp", "--warm"],
       "env": { "BLOODWRIGHT_BROWSER_PATH": "google-chrome" }
     }
   }

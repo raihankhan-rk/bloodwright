@@ -377,13 +377,12 @@ priv fn eval_value(mut browser: Browser, expression: str) -> Result<str, str> ne
     }
     if get_str(result, ["type"]) == .Some("function") {
         let object = get_str(result, ["objectId"]) ?? ""
-        let called = call_on(mut browser, object, "function () { return this(); }", "")
+        let id = q(object)
+        // Returned as a handle, so its result is converted like any other value below.
+        let called = evaluated(mut browser, "Runtime.callFunctionOn",
+            "{\"objectId\":$id,\"functionDeclaration\":\"function () { return this(); }\",\"awaitPromise\":true}")
         release(mut browser, object)
-        let value = called?
-        return .Ok(match at(value, ["value"]) {
-            .Some(raw) => "{\"value\":$raw}"
-            .None => "{}"
-        })
+        result = called?
     }
     if get_str(result, ["objectId"]) is .Some(object) {
         let json = call_on(mut browser, object,

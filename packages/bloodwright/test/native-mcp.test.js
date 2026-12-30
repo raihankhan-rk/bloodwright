@@ -99,6 +99,8 @@ test('native MCP server answers like mcp.js', { skip }, async t => {
   await same('browser_click', { target: '@e999' });
   await same('browser_click', { target: 'button' });
   for (const expression of [
+    '() => 10n', '() => -0', '() => NaN', '() => -Infinity', 'async () => 11n', '() => ({ big: 12n, not: NaN })',
+    '() => [1, "two", null]', '() => "text"', '() => null', '() => {}', '() => () => 1',
     'document.title', '({ b: 1.5, a: [null, "é\\n", 1e21] })', 'undefined', 'null', '() => 7', '10n', '-0',
     'function () { return 1; }', ' function named() { return 2; };\n', 'async function () { return 3; }',
     'function f() { return 4; } f() + 1', 'function g() {} 6', 'functional => 8', 'var functions = 9; functions',

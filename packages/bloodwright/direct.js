@@ -169,7 +169,7 @@ export class CDPClient extends EventEmitter {
     }
   }
 
-  async send(method, params = {}, sessionId) {
+  async send(method, params = {}, sessionId, onDispatch) {
     if (this.#finished || !this.#transport.isOpen()) throw new Error('CDP client is closed');
     const id = ++this.#id;
     const payload = JSON.stringify({ id, method, params, sessionId });
@@ -180,6 +180,7 @@ export class CDPClient extends EventEmitter {
       }, this.#timeout) : undefined;
       this.#pending.set(id, { resolve, reject, timer });
       try {
+        onDispatch?.();
         this.#transport.send(payload);
       } catch (error) {
         this.#pending.delete(id);

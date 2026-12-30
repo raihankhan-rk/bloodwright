@@ -74,7 +74,13 @@ test('native MCP server answers like mcp.js', { skip }, async t => {
   const same = async (name, args) => {
     const expected = await answer(node, name, args);
     const actual = await answer(server, name, args);
-    assert.deepEqual(actual, expected, `${name} ${JSON.stringify(args)}`);
+    const json = result => {
+      const text = result.content[0].text;
+      if (!text.startsWith('{')) return result;
+      const parsed = JSON.parse(text, (_, value) => typeof value === 'string' ? value.replace(/\n\s+at [^\n]+/g, '') : value);
+      return { ...result, content: [{ ...result.content[0], text: parsed }] };
+    };
+    assert.deepEqual(json(actual), json(expected), `${name} ${JSON.stringify(args)}`);
     return expected.content[0].text;
   };
 
@@ -94,10 +100,17 @@ test('native MCP server answers like mcp.js', { skip }, async t => {
   await same('browser_fill', { target: '#day', value: '2026-01-02' });
   await same('browser_fill', { target: '#day', value: 'soon' });
   await same('browser_fill', { target: 'textarea', value: 'a\nb' });
+  await same('browser_press', { target: '#name', key: 'End' });
+  await same('browser_press', { key: 'Bogus+X' });
+  await same('browser_hover', { target: '#name' });
+  await same('browser_select', { target: 'select', value: 'Pro' });
+  await same('browser_select', { target: 'select', value: 'missing' });
+  await same('browser_wait', { target: 0 });
   await same('browser_click', { target: ref('Save'), snapshot: 'diff' });
   await same('browser_snapshot', { diff: true });
   await same('browser_text', { target: '#out' });
-  assert.equal(await same('browser_click', { target: '#under' }), 'Cannot click target: obscured by div#cookie-banner.modal-overlay');
+  assert.equal(JSON.parse(await same('browser_click', { target: '#under' })).error,
+    'Cannot click target: obscured by div#cookie-banner.modal-overlay');
   await same('browser_click', { target: '#under', force: true });
   await same('browser_batch', { steps: [{ action: 'click', target: 'button:disabled', force: true }] });
   await same('browser_click', { target: '@e999' });
@@ -126,6 +139,9 @@ test('native MCP server answers like mcp.js', { skip }, async t => {
   await same('browser_batch', { steps: [{ action: 'open', url: 'file:///etc/passwd' }] });
   await same('browser_click', { target: ref('Next'), snapshot: 'full' });
   await same('browser_open', { url: `${url}next` });
+  await same('browser_back');
+  await same('browser_forward');
+  await same('browser_reload');
   await same('browser_click', { target: 'button', snapshot: 'full' });
   for (const engine of ['auto', 'chromium']) {
     await same('browser_eval', { expression: 'localStorage.setItem("kept", "yes")' });
@@ -164,7 +180,8 @@ test('native MCP server speaks JSON-RPC and exits with its input', { skip }, asy
   assert.deepEqual((await server.request('ping')).result, {});
   const { tools } = (await server.request('tools/list')).result;
   assert.deepEqual(tools.map(tool => tool.name),
-    ['open', 'snapshot', 'click', 'fill', 'type', 'text', 'eval', 'console', 'network', 'batch', 'close'].map(name => `browser_${name}`));
+    ['open', 'snapshot', 'click', 'fill', 'type', 'press', 'hover', 'select', 'back', 'forward', 'reload', 'wait',
+      'text', 'eval', 'console', 'network', 'batch', 'close'].map(name => `browser_${name}`));
   const properties = name => tools.find(tool => tool.name === `browser_${name}`).inputSchema.properties;
   assert.equal(properties('open').profile.type, 'string');
   assert.equal(properties('open').capture.type, 'boolean');
@@ -252,7 +269,7 @@ test('native MCP keeps cookies and local storage in its persistent profile', { s
   await call('eval', { expression: 'localStorage.setItem("kept", "yes"); document.cookie = "kept=yes; Max-Age=3600"' });
   const changed = await server.call('browser_open', { url, profile: join(root, 'another') });
   assert.equal(changed.isError, true);
-  assert.equal(changed.content[0].text, 'Cannot change profile on an open session; close it first');
+  assert.equal(JSON.parse(changed.content[0].text).error, 'Cannot change profile on an open session; close it first');
   await call('close');
   assert.equal((await stat(profile)).isDirectory(), true);
   await call('open', { url, profile });
@@ -312,6 +329,9 @@ test('native navigation gives up at the caller\'s timeout', { skip }, async t =>
     const started = Date.now();
     const result = await server.call('browser_open', { url: url + path, timeout: 500 });
     assert.match(result.content[0].text, /Timeout 500ms exceeded/);
+    const { outcome } = JSON.parse(result.content[0].text);
+    assert.equal(outcome.status, 'uncertain');
+    assert.equal(outcome.retrySafe, false);
     assert.ok(Date.now() - started < 5_000);
   }
   assert.equal((await server.call('browser_open', { url })).isError, undefined);

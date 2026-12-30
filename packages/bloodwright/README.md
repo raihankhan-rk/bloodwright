@@ -55,6 +55,12 @@ bloodwright snapshot --max-nodes 80 --max-chars 4000 --selector main --viewport-
 
 MCP equivalents are `browser_open` with `blockMedia` and `maxTabs`, `browser_snapshot` with `maxNodes`, `maxChars`, `selector`, and `viewportOnly`, and the mutating tools with `snapshot: "full"` or `"diff"` plus the same snapshot options. `browser_batch` takes `steps` (up to 64), the same snapshot options, and optional `stopOnError: false` to continue and record errors per step.
 
+### Action outcomes
+
+The CLI (`--json`), Node and native MCP servers, and Node `SessionManager` expose the same `outcome` contract for browser actions. An outcome contains `status` (`succeeded`, `failed` or `uncertain`), `retrySafe` and `evidence` with the action, dispatch status, target and URLs when available, and the failure reason when applicable. A plain `select` returns `{ values, outcome }`. Node errors throw `ActionError` with `.outcome`; CLI JSON and MCP action errors return `{ error, outcome }`.
+
+Only a confirmed pre-dispatch failure is safe to retry. Never automatically repeat a completed action or one whose result was lost after dispatch. A successful browser action is not proof of a site's business result: verify a submission or payment by observing the resulting state. Batches report outcomes for the batch and each attempted step. With the optional Playwright driver, failures after delegation are conservatively uncertain because Playwright does not expose the exact command dispatch boundary.
+
 The CLI and MCP drive the browser over direct CDP. For other Playwright selectors (`role=`, `>>`, `:has-text()`, XPath) or Playwright's actionability waits, install the optional `playwright` package and set `BLOODWRIGHT_DRIVER=playwright`. The direct driver matches CSS in the main document only, does not wait for a moving element to stop, and rejects an obscured click at once. `text=Sign in` matches case-insensitive substrings, `text="Sign in"` the exact text, and `text=/sign\s+in/i` a regular expression. The CLI daemon reads it when the daemon starts. `bloodwright mcp --warm` launches the default browser at startup, so the first `browser_open` with the same launch options does not wait for it; the browser closes with the server.
 
 ```ts

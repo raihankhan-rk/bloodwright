@@ -535,6 +535,10 @@ priv struct Browser {
     oopifs: Vec<Oopif>,
     // When the navigation in progress gives up, in clock nanoseconds; zero outside one.
     deadline: u64,
+    dispatched: bool,
+    url: str,
+    frame: str,
+    same_document: bool,
 }
 
 priv fn send_message(mut browser: Browser, method: str, params: str, session: str) -> Result<u64, str> {
@@ -608,7 +612,16 @@ priv fn handle_event(mut browser: Browser, message: str) {
     let session = get_str(message, ["sessionId"]) ?? ""
     if method == "Page.javascriptDialogOpening" {
         let _ = send_message(mut browser, "Page.handleJavaScriptDialog", "{\"accept\":false}", session)
-    } else if method == "Page.lifecycleEvent" && get_str(message, ["params", "name"]) == .Some("load") {
+    } else if session == browser.tab && method == "Page.frameNavigated" && at(message, ["params", "frame", "parentId"]) is .None {
+        browser.frame = get_str(message, ["params", "frame", "id"]) ?? ""
+        let url = get_str(message, ["params", "frame", "url"]) ?? ""
+        let fragment = get_str(message, ["params", "frame", "urlFragment"]) ?? ""
+        browser.url = "$url$fragment"
+        if get_str(message, ["params", "type"]) == .Some("BackForwardCacheRestore") { browser.same_document = true }
+    } else if session == browser.tab && method == "Page.navigatedWithinDocument" && get_str(message, ["params", "frameId"]) == .Some(browser.frame.clone()) {
+        browser.url = get_str(message, ["params", "url"]) ?? ""
+        browser.same_document = true
+    } else if session == browser.tab && method == "Page.lifecycleEvent" && get_str(message, ["params", "frameId"]) == .Some(browser.frame.clone()) && get_str(message, ["params", "name"]) == .Some("load") {
         browser.loads.push(get_str(message, ["params", "loaderId"]) ?? "")
     } else if method == "Target.attachedToTarget" && get_str(message, ["params", "targetInfo", "type"]) == .Some("iframe")
         && (session == browser.tab || has_oopif(browser, session)) {

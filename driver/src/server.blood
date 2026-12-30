@@ -104,6 +104,7 @@ priv fn spawn_chrome(executable: str, requested: Option<str>) -> Result<Browser,
     .Ok(Browser {
         chrome: move chrome, pending: std.bytes.Bytes.new(), loads: Vec.new(), profile: move profile,
         persistent, capture: new_capture(), next: 0u64, tab: "", oopifs: Vec.new(), deadline: 0u64,
+        dispatched: false, url: "about:blank", frame: "", same_document: false,
     })
 }
 
@@ -141,6 +142,8 @@ priv fn attach_with_create(mut browser: Browser, create_id: u64) -> Result<(), s
     let p2 = send_message(mut browser, "Page.setLifecycleEventsEnabled", "{\"enabled\":true}", tab.clone())?
     let p3 = auto_attach(mut browser, tab)?
     let _ = wait_for_all(mut browser, [p1, p2, p3])?
+    let tree = call(mut browser, "Page.getFrameTree", "{}")?
+    browser.frame = get_str(tree, ["frameTree", "frame", "id"]) ?? ""
     .Ok(())
 }
 
@@ -405,7 +408,7 @@ priv fn mouse(mut browser: Browser, session_id: str, point: str, rest: str) -> R
     .Ok(())
 }
 
-priv fn click_object(mut browser: Browser, object: RemoteObject, force: bool) -> Result<(), str> needs { std.sys.Clock } {
+priv fn point_on(mut browser: Browser, object: RemoteObject) -> Result<(f64, f64), str> needs { std.sys.Clock } {
     let id = q(object.id)
     let session = object.session_id.clone()
     let _ = call_to(mut browser, session, "DOM.scrollIntoViewIfNeeded", "{\"objectId\":$id}")?
@@ -419,6 +422,12 @@ priv fn click_object(mut browser: Browser, object: RemoteObject, force: bool) ->
         let .Ok(value) = try std.num.parse_f64(corners[i]) else { return .Err("Target has no visible content") }
         if i % 2u64 == 0u64 { x = x + value / 4.0 } else { y = y + value / 4.0 }
     }
+    .Ok((x, y))
+}
+
+priv fn click_object(mut browser: Browser, object: RemoteObject, force: bool) -> Result<(), str> needs { std.sys.Clock } {
+    let (x, y) = point_on(mut browser, object)?
+    let session = object.session_id.clone()
     let point = "\"x\":$x,\"y\":$y"
     mouse(mut browser, session, point, "\"type\":\"mouseMoved\"")?
     if !force {
@@ -427,6 +436,7 @@ priv fn click_object(mut browser: Browser, object: RemoteObject, force: bool) ->
             "{\"value\":$x},{\"value\":$y}")?
         if get_str(hit, ["value"]) is .Some(blocker) { return .Err("Cannot click target: obscured by $blocker") }
     }
+    browser.dispatched = true
     mouse(mut browser, session, point, "\"type\":\"mousePressed\",\"button\":\"left\",\"clickCount\":1")?
     mouse(mut browser, session, point, "\"type\":\"mouseReleased\",\"button\":\"left\",\"clickCount\":1")
 }
@@ -434,9 +444,15 @@ priv fn click_object(mut browser: Browser, object: RemoteObject, force: bool) ->
 priv fn fill_object(mut browser: Browser, object: RemoteObject, value: str) -> Result<(), str> needs { std.sys.Clock } {
     let encoded = q(value)
     let result = call_on(mut browser, object,
-        "function (value) { if (!this.readOnly && this.matches('input:is([type=color], [type=date], [type=datetime-local], [type=month], [type=range], [type=time], [type=week])')) { this.focus(); const previous = this.value; this.value = value; if (this.value !== value) { this.value = previous; throw new Error('Invalid value for ' + this.type + ' input: ' + value); } this.dispatchEvent(new Event('input', { bubbles: true, composed: true })); this.dispatchEvent(new Event('change', { bubbles: true })); return true; } if (this.readOnly || !(this.isContentEditable || this.matches('textarea, input:not([type]), input:is([type=text], [type=search], [type=url], [type=tel], [type=email], [type=password], [type=number])'))) { throw new Error('Target is not an editable text field'); } this.focus(); if (this.isContentEditable) { const range = document.createRange(); range.selectNodeContents(this); getSelection().removeAllRanges(); getSelection().addRange(range); } else this.select(); }",
+        "function (value) { if (!this.readOnly && this.matches('input:is([type=color], [type=date], [type=datetime-local], [type=month], [type=range], [type=time], [type=week])')) { const input = this.cloneNode(); input.value = value; if (input.value !== value) { throw new Error('Invalid value for ' + this.type + ' input: ' + value); } return true; } if (this.readOnly || !(this.isContentEditable || this.matches('textarea, input:not([type]), input:is([type=text], [type=search], [type=url], [type=tel], [type=email], [type=password], [type=number])'))) { throw new Error('Target is not an editable text field'); } this.focus(); if (this.isContentEditable) { const range = document.createRange(); range.selectNodeContents(this); getSelection().removeAllRanges(); getSelection().addRange(range); } else this.select(); }",
         "{\"value\":$encoded}")?
-    if at(result, ["value"]) == .Some("true") { return .Ok(()) }
+    browser.dispatched = true
+    if at(result, ["value"]) == .Some("true") {
+        let _ = call_on(mut browser, object,
+            "function (value) { this.focus(); this.value = value; this.dispatchEvent(new Event('input', { bubbles: true, composed: true })); this.dispatchEvent(new Event('change', { bubbles: true })); }",
+            "{\"value\":$encoded}")?
+        return .Ok(())
+    }
     if value != "" {
         let _ = call_to(mut browser, object.session_id, "Input.insertText", "{\"text\":$encoded}")?
     } else {
@@ -504,34 +520,124 @@ priv fn type_object(mut browser: Browser, object: RemoteObject, text: str) -> Re
             let identity = key_identity(c)
             params = "\"key\":$encoded,\"text\":$encoded,$identity"
         }
+        browser.dispatched = true
         let _ = call_to(mut browser, object.session_id, "Input.dispatchKeyEvent", "{$params,\"type\":\"$kind\"}")?
         let _ = call_to(mut browser, object.session_id, "Input.dispatchKeyEvent", "{$params,\"type\":\"keyUp\"}")?
     }
     .Ok(())
 }
 
+priv fn press_params(chord: str) -> Result<(str, str), str> {
+    if chord == "" { return .Err("Unknown key: ") }
+    let parts: Vec<str> = Vec.new()
+    let source = if chord == "+" { "PLUS" } else if chord.ends_with("++") {
+        let prefix = chord[0u64..(chord.len - 1u64)].clone()
+        "${prefix}PLUS"
+    } else { chord.clone() }
+    for part in source.split("+") { parts.push(part.clone()) }
+    let last = parts.len() - 1u64
+    let mask = 0u64
+    for i in 0..last {
+        let part = parts[i].clone()
+        mask = mask | match part {
+            "Alt" => 1u64, "Control" => 2u64, "ControlOrMeta" => 2u64,
+            "Meta" => 4u64, "Shift" => 8u64,
+            _ => return .Err("Unknown key modifier: $part")
+        }
+    }
+    let key = parts[last].clone()
+    let key = if key == "PLUS" { "+" } else if key == "Space" { " " } else { key }
+    let code = match key {
+        "Backspace" => 8u64, "Tab" => 9u64, "Enter" => 13u64, "Shift" => 16u64, "Control" => 17u64,
+        "Alt" => 18u64, "Escape" => 27u64, "PageUp" => 33u64, "PageDown" => 34u64, "End" => 35u64,
+        "Home" => 36u64, "ArrowLeft" => 37u64, "ArrowUp" => 38u64, "ArrowRight" => 39u64, "ArrowDown" => 40u64,
+        "Insert" => 45u64, "Delete" => 46u64, "Meta" => 91u64,
+        "F1" => 112u64, "F2" => 113u64, "F3" => 114u64, "F4" => 115u64, "F5" => 116u64, "F6" => 117u64,
+        "F7" => 118u64, "F8" => 119u64, "F9" => 120u64, "F10" => 121u64, "F11" => 122u64, "F12" => 123u64,
+        _ => 0u64
+    }
+    let value = key.clone()
+    let identity = ""
+    if code != 0u64 {
+        let physical = if key == "Alt" || key == "Control" || key == "Meta" || key == "Shift" { "${key}Left" } else { key.clone() }
+        identity = "\"code\":\"$physical\",\"windowsVirtualKeyCode\":$code"
+    } else {
+        let count = 0u64
+        for c in key.chars() {
+            identity = key_identity(c)
+            if (mask & 8u64) != 0u64 && c >= 97u32 && c <= 122u32 {
+                value = ""
+                std.text.push_char(mut value, std.text.Char(c - 32u32))
+            }
+            count = count + 1u64
+        }
+        if count != 1u64 { return .Err("Unknown key: $key") }
+    }
+    let encoded = q(value)
+    let base = "\"key\":$encoded,\"modifiers\":$mask,$identity"
+    let text = if (mask & 7u64) != 0u64 { "" } else if key == "Enter" { "\r" } else if code == 0u64 { value.clone() } else { "" }
+    let down = if text == "" { "{$base,\"type\":\"rawKeyDown\"}" } else {
+        let printable = q(text)
+        "{$base,\"type\":\"keyDown\",\"text\":$printable}"
+    }
+    .Ok((down, "{$base,\"type\":\"keyUp\"}"))
+}
+
+priv fn press_key(mut browser: Browser, session: str, down: str, up: str) -> Result<(), str> needs { std.sys.Clock } {
+    browser.dispatched = true
+    let _ = call_to(mut browser, session, "Input.dispatchKeyEvent", down)?
+    let _ = call_to(mut browser, session, "Input.dispatchKeyEvent", up)?
+    .Ok(())
+}
+
+priv fn select_object(mut browser: Browser, object: RemoteObject, value: str) -> Result<str, str> needs { std.sys.Clock } {
+    let encoded = q(value)
+    browser.dispatched = true
+    let selected = call_on(mut browser, object,
+        "function (value) { if (this.localName !== 'select') return 'Target is not a select element'; const enabled = [...this.options].filter(option => !option.disabled && !option.closest('optgroup')?.disabled); const option = enabled.find(option => option.value === value) ?? enabled.find(option => option.label === value); if (!option) return 'No enabled option with value: ' + value; this.selectedIndex = option.index; this.dispatchEvent(new Event('input', { bubbles: true, composed: true })); this.dispatchEvent(new Event('change', { bubbles: true })); return [this.value]; }",
+        "{\"value\":$encoded}")?
+    if get_str(selected, ["value"]) is .Some(message) {
+        browser.dispatched = false
+        return .Err(message.clone())
+    }
+    let values = at(selected, ["value"]) ?? "[]"
+    .Ok("{\"values\":$values}")
+}
+
 // `timeout` covers the whole navigation in milliseconds; zero waits up to a day.
-priv fn navigate(mut server: Server, mut browser: Browser, url: str, timeout: u64) -> Result<(), str> needs { std.sys.Clock } {
+priv fn navigate(mut server: Server, mut browser: Browser, method: str, params: str, timeout: u64) -> Result<(), str> needs { std.sys.Clock } {
     let limit = if timeout == 0u64 { 86400000u64 } else { std.num.min(timeout, 86400000u64) }
     browser.deadline = std.sys.Clock.now() + limit * 1000000u64
-    let loaded = load(mut server, mut browser, url)
+    let loaded = load(mut server, mut browser, method, params)
     let expired = std.sys.Clock.now() >= browser.deadline
     browser.deadline = 0u64
     if loaded is .Err(_) && expired { return .Err("Timeout ${timeout}ms exceeded") }
     loaded
 }
 
-priv fn load(mut server: Server, mut browser: Browser, url: str) -> Result<(), str> needs { std.sys.Clock } {
-    let encoded = q(url)
+priv fn load(mut server: Server, mut browser: Browser, method: str, params: str) -> Result<(), str> needs { std.sys.Clock } {
     browser.loads = Vec.new()
-    let response = call(mut browser, "Page.navigate", "{\"url\":$encoded}")?
+    browser.same_document = false
+    browser.dispatched = true
+    let response = call(mut browser, method, params)?
     if get_str(response, ["errorText"]) is .Some(error) {
-        if error != "" { return .Err(error.clone()) }
+        if error != "" {
+            browser.dispatched = false
+            return .Err(error.clone())
+        }
     }
+    if at(response, ["isDownload"]) == .Some("true") { return .Err("Navigation started a download") }
     server.refs = Vec.new()
     server.baseline = .None
     server.plain_snapshot = true
-    if get_str(response, ["loaderId"]) is .Some(loader) { wait_for_load(mut browser, loader)? }
+    if get_str(response, ["loaderId"]) is .Some(loader) {
+        wait_for_load(mut browser, loader)?
+    } else {
+        while !browser.same_document && (method == "Page.navigate" || browser.loads.len() == 0u64) {
+            let message = next_message(mut browser)?
+            handle_event(mut browser, message)
+        }
+    }
     .Ok(())
 }
 
@@ -639,19 +745,79 @@ priv fn act(mut server: Server, mut browser: Browser, action: str, args: str) ->
             server.baseline = .None
         }
         if at(args, ["capture"]) == .Some("true") { enable_capture(mut browser)? }
-        navigate(mut server, mut browser, url, get_u64(args, ["timeout"]) ?? 30000u64)?
+        let encoded = q(url)
+        navigate(mut server, mut browser, "Page.navigate", "{\"url\":$encoded}", get_u64(args, ["timeout"]) ?? 30000u64)?
         let info = page_info(mut browser)?
         return .Ok(.Some("{$info}"))
     }
     let target = get_str(args, ["target"]) ?? ""
     let timeout = get_u64(args, ["timeout"]) ?? 30000u64
+    if action == "reload" || action == "back" || action == "forward" {
+        if action == "reload" {
+            navigate(mut server, mut browser, "Page.reload", "{}", timeout)?
+        } else {
+            let history = call(mut browser, "Page.getNavigationHistory", "{}")?
+            let index = get_u64(history, ["currentIndex"]) ?? 0u64
+            let entries = elements(at(history, ["entries"]) ?? "[]")
+            let next = if action == "forward" { index + 1u64 } else if index == 0u64 { entries.len() } else { index - 1u64 }
+            if next < entries.len() {
+                let id = at(entries[next], ["id"]) ?? "0"
+                navigate(mut server, mut browser, "Page.navigateToHistoryEntry", "{\"entryId\":$id}", timeout)?
+            }
+        }
+        let info = page_info(mut browser)?
+        return .Ok(.Some("{$info}"))
+    }
+    if action == "wait" {
+        let raw = get_str(args, ["target"]) ?? at(args, ["target"]) ?? ""
+        let parsed: Option<u64> = try std.num.parse_u64(raw)
+        if parsed is .Some(milliseconds) {
+            if milliseconds > 2147483647u64 { return .Err("Timeout must be an integer from 0 to 2147483647 milliseconds") }
+            std.time.sleep(std.time.millis(milliseconds.to_i64()))
+        } else {
+            let object = ready(server, mut browser, target, "visible", timeout)?
+            release(mut browser, object)
+        }
+        return .Ok(.None)
+    }
+    if action == "press" {
+        let (down, up) = press_params(get_str(args, ["key"]) ?? "")?
+        if target == "" {
+            press_key(mut browser, "", down, up)?
+        } else {
+            let object = ready(server, mut browser, target, "enabled", timeout)?
+            let id = q(object.id)
+            let focused = call_to(mut browser, object.session_id, "DOM.focus", "{\"objectId\":$id}")
+            let sent: Result<(), str> = match focused {
+                .Ok(_) => press_key(mut browser, object.session_id, down, up)
+                .Err(message) => .Err(message.clone())
+            }
+            release(mut browser, object)
+            sent?
+        }
+        return .Ok(.None)
+    }
     let force = action == "click" && at(args, ["force"]) == .Some("true")
     let state = if force || action == "hover" || action == "text" { "visible" } else { "enabled" }
     let object = ready(server, mut browser, target, state, timeout)?
+    if action == "select" {
+        let selected = select_object(mut browser, object, get_str(args, ["value"]) ?? "")
+        release(mut browser, object)
+        return .Ok(.Some(selected?))
+    }
     let done: Result<(), str> = if action == "click" {
         click_object(mut browser, object, force)
     } else if action == "fill" {
         fill_object(mut browser, object, get_str(args, ["value"]) ?? "")
+    } else if action == "hover" {
+        match point_on(mut browser, object) {
+            .Ok(point) => {
+                let (x, y) = point
+                browser.dispatched = true
+                mouse(mut browser, object.session_id, "\"x\":$x,\"y\":$y", "\"type\":\"mouseMoved\"")
+            }
+            .Err(message) => .Err(message.clone())
+        }
     } else {
         type_object(mut browser, object, get_str(args, ["text"]) ?? "")
     }
@@ -660,17 +826,26 @@ priv fn act(mut server: Server, mut browser: Browser, action: str, args: str) ->
     .Ok(.None)
 }
 
+priv fn action_arguments(action: str) -> Option<(str, str)> {
+    match action {
+        "open" => .Some(("url engine profile capture", "url")),
+        "click" => .Some(("target force", "target")),
+        "fill" | "select" => .Some(("target value", "target value")),
+        "type" => .Some(("target text", "target text")),
+        "press" => .Some(("target key", "key")),
+        "hover" | "wait" => .Some(("target", "target")),
+        "back" | "forward" | "reload" => .Some(("", "")),
+        _ => .None
+    }
+}
+
 // Batch steps are all checked before the first one runs.
 priv fn check_steps(server: Server, steps: str) -> Result<(), str> {
     for step in elements(steps) {
         let action = get_str(step, ["action"]) ?? ""
-        let allowed = if action == "open" { "action url engine profile capture timeout snapshot interactive" }
-            else if action == "click" { "action target force timeout snapshot interactive" }
-            else if action == "fill" { "action target value timeout snapshot interactive" }
-            else if action == "type" { "action target text timeout snapshot interactive" }
-            else { return .Err("Unsupported batch action: $action") }
-        let needed = if action == "open" { "url" } else if action == "click" { "target" }
-            else if action == "fill" { "target value" } else { "target text" }
+        let .Some(fields) = action_arguments(action) else { return .Err("Unsupported batch action: $action") }
+        let (extra, needed) = fields
+        let allowed = "action $extra timeout snapshot interactive"
         check_arguments(step, allowed, needed, "steps")?
         if action == "open" { allowed_url(server, get_str(step, ["url"]) ?? "")? }
     }
@@ -689,7 +864,9 @@ priv fn check_arguments(args: str, allowed: str, needed: str, blame: str) -> Res
     for name in allowed.split(" ") { names.push(name.clone()) }
     for key in keys(args) {
         let raw = at(args, [key.clone()]) ?? ""
-        let valid = if key == "timeout" {
+        let valid = if key == "target" && ((get_str(args, ["action"]) ?? "") == "wait" || blame == "wait") {
+            raw.starts_with("\"") || get_u64(args, ["target"]) is .Some(_)
+        } else if key == "timeout" {
             get_u64(args, ["timeout"]) is .Some(_)
         } else if key == "diff" || key == "interactive" || key == "stopOnError" || key == "force" || key == "capture" || key == "clear" {
             raw == "true" || raw == "false"
@@ -713,12 +890,17 @@ priv fn check_arguments(args: str, allowed: str, needed: str, blame: str) -> Res
 }
 
 priv fn validate(tool: str, args: str) -> Result<(), str> {
+    if !args.starts_with("{") { return .Err("Tool arguments must be an object") }
+    if tool.starts_with("browser_") {
+        let action = tool[8u64..tool.len].clone()
+        if action_arguments(action) is .Some(fields) {
+            let (extra, needed) = fields
+            let allowed = "$extra timeout snapshot interactive session"
+            return check_arguments(args, allowed, needed, if action == "wait" { "wait" } else { "" })
+        }
+    }
     let allowed = match tool {
-        "browser_open" => "url engine profile capture timeout snapshot interactive session"
         "browser_snapshot" => "diff interactive session"
-        "browser_click" => "target force snapshot interactive session"
-        "browser_fill" => "target value snapshot interactive session"
-        "browser_type" => "target text snapshot interactive session"
         "browser_text" => "target session"
         "browser_eval" => "expression session"
         "browser_console" => "clear session"
@@ -727,10 +909,7 @@ priv fn validate(tool: str, args: str) -> Result<(), str> {
         "browser_close" => "session"
         _ => return .Err("Unknown tool: $tool")
     }
-    if !args.starts_with("{") { return .Err("Tool arguments must be an object") }
-    let needed = if tool == "browser_open" { "url" } else if tool == "browser_click" { "target" }
-        else if tool == "browser_fill" { "target value" } else if tool == "browser_type" { "target text" }
-        else if tool == "browser_eval" { "expression" } else if tool == "browser_batch" { "steps" } else { "" }
+    let needed = if tool == "browser_eval" { "expression" } else if tool == "browser_batch" { "steps" } else { "" }
     check_arguments(args, allowed, needed, "")
 }
 
@@ -757,49 +936,103 @@ priv fn observe(mut server: Server, mut browser: Browser, args: str, baseline: O
 
 priv struct Answer { text: str, failed: bool }
 
-priv fn run_batch(mut server: Server, mut browser: Browser, args: str) -> Result<Answer, str> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock } {
+priv fn outcome(action: str, args: str, before: str, url: str, dispatched: bool, reason: Option<str>) -> str {
+    let name = q(action)
+    let evidence = "\"action\":$name"
+    let field = if action == "open" { "url" } else { "target" }
+    let target = get_str(args, [field.clone()]) ?? at(args, [field]) ?? ""
+    if target != "" || at(args, [if action == "open" { "url" } else { "target" }]) is .Some(_) {
+        let value = q(target)
+        evidence.push(",\"target\":$value")
+    }
+    if before != "" {
+        let prior = q(before)
+        evidence.push(",\"urlBefore\":$prior")
+    }
+    if reason is .Some(message) {
+        let error = q(message)
+        let status = if dispatched { "uncertain" } else { "failed" }
+        let retry = !dispatched
+        return "{\"status\":\"$status\",\"retrySafe\":$retry,\"evidence\":{$evidence,\"dispatched\":$dispatched,\"reason\":$error}}"
+    }
+    evidence.push(",\"dispatched\":true")
+    if url != "" {
+        let after = q(url)
+        evidence.push(",\"url\":$after")
+        if before != "" {
+            let navigated = before != url
+            evidence.push(",\"navigated\":$navigated")
+        }
+    }
+    "{\"status\":\"succeeded\",\"retrySafe\":false,\"evidence\":{$evidence}}"
+}
+
+priv fn add_outcome(result: str, outcome: str) -> str {
+    if result == "{}" { return "{\"outcome\":$outcome}" }
+    let head = result[0u64..(result.len - 1u64)].clone()
+    "$head,\"outcome\":$outcome}"
+}
+
+priv fn run_action(mut server: Server, mut browser: Browser, action: str, args: str, before: str) -> Answer
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock }
+{
+    browser.dispatched = false
+    let baseline = server.baseline.clone()
+    match act(mut server, mut browser, action, args) {
+        .Ok(value) => {
+            let status = outcome(action, args, before, browser.url.clone(), true, .None)
+            let result = add_outcome(value ?? "{}", status)
+            Answer { text: observe(mut server, mut browser, args, baseline, result), failed: false }
+        }
+        .Err(message) => {
+            let status = outcome(action, args, before, "", browser.dispatched, .Some(message.clone()))
+            let error = q(message)
+            Answer { text: "{\"error\":$error,\"outcome\":$status}", failed: true }
+        }
+    }
+}
+
+priv fn run_batch(mut server: Server, mut browser: Browser, args: str, before: str) -> Result<Answer, str> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock } {
     let baseline = server.baseline.clone()
     let stop = at(args, ["stopOnError"]) != .Some("false")
     let results: Vec<str> = Vec.new()
     let completed = 0u64
+    let dispatched = false
+    let first_error: Option<str> = .None
+    let page_before = before.clone()
     let steps = elements(at(args, ["steps"]) ?? "[]")
     for i in 0..steps.len() {
         let step = steps[i].clone()
         let action = get_str(step, ["action"]) ?? ""
-        let observed = server.baseline.clone()
-        let outcome: Result<Option<str>, str> = match act(mut server, mut browser, action, step) {
-            .Ok(value) => {
-                if get_str(step, ["snapshot"]) is .Some(_) {
-                    .Ok(.Some(observe(mut server, mut browser, step, observed, value ?? "{}")))
-                } else {
-                    .Ok(move value)
-                }
-            }
-            .Err(message) => .Err(message.clone())
-        }
-        match outcome {
-            .Ok(value) => {
-                results.push(value ?? "null")
-                completed = completed + 1u64
-            }
-            .Err(message) => {
-                let name = q(action)
-                let error = q(message)
-                let failure = "\"stepIndex\":$i,\"action\":$name,\"error\":$error"
-                if stop {
-                    let list = std.text.join(results, ",")
-                    return .Ok(Answer { text: "{\"stepsCompleted\":$completed,\"results\":[$list],$failure}", failed: true })
-                }
-                results.push("{$failure}")
+        let answer = run_action(mut server, mut browser, action, step, page_before)
+        page_before = browser.url.clone()
+        if !answer.failed {
+            results.push(answer.text.clone())
+            completed = completed + 1u64
+            dispatched = dispatched || browser.dispatched
+        } else {
+            dispatched = dispatched || browser.dispatched
+            let message = get_str(answer.text, ["error"]) ?? ""
+            if first_error is .None { first_error = .Some(message.clone()) }
+            let name = q(action)
+            let error = q(message)
+            let failure = "\"stepIndex\":$i,\"action\":$name,\"error\":$error"
+            let step_outcome = at(answer.text, ["outcome"]) ?? "{}"
+            results.push("{$failure,\"outcome\":$step_outcome}")
+            if stop {
+                let list = std.text.join(results, ",")
+                let status = outcome("batch", args, before, "", dispatched, .Some(message.clone()))
+                return .Ok(Answer { text: "{\"stepsCompleted\":$completed,\"results\":[$list],$failure,\"outcome\":$status}", failed: true })
             }
         }
     }
     let list = std.text.join(results, ",")
-    let result = "{\"stepsCompleted\":$completed,\"results\":[$list]}"
+    let status = outcome("batch", args, before, browser.url.clone(), dispatched, first_error)
+    let result = "{\"stepsCompleted\":$completed,\"results\":[$list],\"outcome\":$status}"
     .Ok(Answer { text: observe(mut server, mut browser, args, baseline, result), failed: false })
 }
 
-priv fn run_tool(mut server: Server, mut browser: Browser, tool: str, args: str) -> Result<Answer, str>
+priv fn run_tool(mut server: Server, mut browser: Browser, tool: str, args: str, before: str) -> Result<Answer, str>
     needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock }
 {
     if tool == "browser_snapshot" {
@@ -809,7 +1042,7 @@ priv fn run_tool(mut server: Server, mut browser: Browser, tool: str, args: str)
         let snapshot = take_snapshot(mut server, mut browser, interactive, diff, baseline, false)?
         return .Ok(Answer { text: snapshot.text.clone(), failed: false })
     }
-    if tool == "browser_batch" { return run_batch(mut server, mut browser, args) }
+    if tool == "browser_batch" { return run_batch(mut server, mut browser, args, before) }
     if tool == "browser_console" || tool == "browser_network" {
         enable_capture(mut browser)?
         let _ = call(mut browser, "Page.getFrameTree", "{}")?
@@ -829,12 +1062,7 @@ priv fn run_tool(mut server: Server, mut browser: Browser, tool: str, args: str)
         return .Ok(Answer { text: get_str(result, ["value"]) ?? "", failed: false })
     }
     let action = tool[8u64..tool.len].clone()
-    let baseline = server.baseline.clone()
-    let value = act(mut server, mut browser, action, args)?
-    if get_str(args, ["snapshot"]) is .Some(_) {
-        return .Ok(Answer { text: observe(mut server, mut browser, args, baseline, value ?? "{}"), failed: false })
-    }
-    .Ok(Answer { text: value ?? "OK", failed: false })
+    .Ok(run_action(mut server, mut browser, action, args, before))
 }
 
 priv fn close_session(mut server: Server) -> bool needs { std.sys.Process, std.sys.Fs } {
@@ -859,7 +1087,12 @@ priv fn tool_call(mut server: Server, params: str) -> Result<Answer, str>
         return .Ok(Answer { text: "{\"session\":\"default\",\"closed\":$closed}", failed: false })
     }
     if tool == "browser_open" { allowed_url(server, get_str(args, ["url"]) ?? "")? }
+    if tool == "browser_batch" && elements(at(args, ["steps"]) ?? "[]").len() == 0u64 && server.browser is .None {
+        let status = outcome("batch", args, "", "", false, .None)
+        return .Ok(Answer { text: "{\"stepsCompleted\":0,\"results\":[],\"outcome\":$status}", failed: false })
+    }
     let taken = std.mem.take(mut server.browser)
+    let before = if taken is .Some(open) { open.url.clone() } else { "" }
     let browser = match move taken {
         .Some(open) => move open
         .None => {
@@ -883,14 +1116,16 @@ priv fn tool_call(mut server: Server, params: str) -> Result<Answer, str>
             }
         }
     }
-    let answer = run_tool(mut server, mut browser, tool, args)
-    if answer is .Err(message) {
-        if message == "Browser disconnected" {
-            close_browser(move browser)
-            server.refs = Vec.new()
-            server.baseline = .None
-            return .Err("Browser disconnected")
-        }
+    let answer = run_tool(mut server, mut browser, tool, args, before)
+    let disconnected = match answer {
+        .Err(message) => message == "Browser disconnected",
+        .Ok(reply) => get_str(reply.text, ["error"]) == .Some("Browser disconnected"),
+    }
+    if disconnected {
+        close_browser(move browser)
+        server.refs = Vec.new()
+        server.baseline = .None
+        return answer
     }
     let previous = std.mem.replace(mut server.browser, .Some(move browser))
     if (move previous) is .Some(stale) { close_browser(move stale) }
@@ -906,18 +1141,26 @@ priv fn tool_list() -> str {
     let text = "{\"type\":\"string\"}"
     let flag = "{\"type\":\"boolean\"}"
     let observe = "\"snapshot\":{\"type\":\"string\",\"enum\":[\"full\",\"diff\"]},\"interactive\":$flag"
+    let timed = "\"timeout\":{\"type\":\"integer\",\"minimum\":0},$observe"
     let target = "\"target\":{\"type\":\"string\",\"description\":\"A snapshot ref such as @e1 or a CSS selector.\"}"
     std.text.join([
         schema("open", "Open a URL.", "\"url\":$text,\"engine\":{\"type\":\"string\",\"enum\":[\"auto\",\"chromium\"]},\"profile\":$text,\"capture\":$flag,\"timeout\":{\"type\":\"integer\",\"minimum\":0},$observe", "\"url\""),
         schema("snapshot", "Read an ARIA snapshot. Use refs such as @e1 in later actions.", "\"diff\":$flag,\"interactive\":$flag", ""),
-        schema("click", "Click an element.", "$target,\"force\":$flag,$observe", "\"target\""),
-        schema("fill", "Replace the value of an input.", "$target,\"value\":$text,$observe", "\"target\",\"value\""),
-        schema("type", "Type text into an element one key at a time.", "$target,\"text\":$text,$observe", "\"target\",\"text\""),
+        schema("click", "Click an element.", "$target,\"force\":$flag,$timed", "\"target\""),
+        schema("fill", "Replace the value of an input.", "$target,\"value\":$text,$timed", "\"target\",\"value\""),
+        schema("type", "Type text into an element one key at a time.", "$target,\"text\":$text,$timed", "\"target\",\"text\""),
+        schema("press", "Press a key or chord.", "$target,\"key\":$text,$timed", "\"key\""),
+        schema("hover", "Hover over an element.", "$target,$timed", "\"target\""),
+        schema("select", "Choose an option.", "$target,\"value\":$text,$timed", "\"target\",\"value\""),
+        schema("back", "Go back in history.", timed, ""),
+        schema("forward", "Go forward in history.", timed, ""),
+        schema("reload", "Reload the current page.", timed, ""),
+        schema("wait", "Wait for a target or for milliseconds.", "\"target\":{\"type\":[\"string\",\"integer\"]},$timed", "\"target\""),
         schema("text", "Read visible text from an element or the page.", target, ""),
         schema("eval", "Evaluate a JavaScript expression in the page.", "\"expression\":$text", "\"expression\""),
         schema("console", "Read captured browser console messages.", "\"clear\":$flag", ""),
         schema("network", "Read captured browser network requests.", "\"clear\":$flag", ""),
-        schema("batch", "Run open, click, fill and type steps in order.", "\"steps\":{\"type\":\"array\",\"maxItems\":64,\"items\":{\"type\":\"object\",\"properties\":{\"action\":{\"type\":\"string\",\"enum\":[\"open\",\"click\",\"fill\",\"type\"]},\"force\":$flag,\"profile\":$text,\"capture\":$flag},\"required\":[\"action\"]}},\"stopOnError\":$flag,$observe", "\"steps\""),
+        schema("batch", "Run browser actions in order.", "\"steps\":{\"type\":\"array\",\"maxItems\":64,\"items\":{\"type\":\"object\",\"properties\":{\"action\":{\"type\":\"string\",\"enum\":[\"open\",\"click\",\"fill\",\"type\",\"press\",\"hover\",\"select\",\"back\",\"forward\",\"reload\",\"wait\"]},\"force\":$flag,\"profile\":$text,\"capture\":$flag},\"required\":[\"action\"]}},\"stopOnError\":$flag,$observe", "\"steps\""),
         schema("close", "Close the browser.", "", ""),
     ], ",")
 }
@@ -967,9 +1210,20 @@ priv fn respond(mut server: Server, line: str) -> str
         let tools = tool_list()
         result = "{\"tools\":[$tools]}"
     } else if method == "tools/call" {
-        let answer = match tool_call(mut server, at(line, ["params"]) ?? "{}") {
+        let params = at(line, ["params"]) ?? "{}"
+        let answer = match tool_call(mut server, params) {
             .Ok(answer) => move answer
-            .Err(message) => Answer { text: message.clone(), failed: true }
+            .Err(message) => {
+                let tool = get_str(params, ["name"]) ?? ""
+                let action = if tool.starts_with("browser_") { tool[8u64..tool.len].clone() } else { "" }
+                let text = if action == "batch" || action_arguments(action) is .Some(_) {
+                    let args = at(params, ["arguments"]) ?? "{}"
+                    let status = outcome(action, args, "", "", false, .Some(message.clone()))
+                    let error = q(message)
+                    "{\"error\":$error,\"outcome\":$status}"
+                } else { message.clone() }
+                Answer { text: move text, failed: true }
+            }
         }
         let text = q(answer.text)
         let error = if answer.failed { ",\"isError\":true" } else { "" }

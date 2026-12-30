@@ -15,6 +15,41 @@ const batchArguments = {
   press: ['key'], hover: ['target'], select: ['target', 'value'], back: [], forward: [], reload: [], wait: [],
 };
 const navigationMethods = { back: 'goBack', forward: 'goForward', reload: 'reload' };
+export const isAction = action => action === 'batch' || Object.hasOwn(batchArguments, action);
+
+function evidence(action, params, urlBefore) {
+  const target = action === 'open' ? params?.url : params?.target;
+  return { action, ...(target !== undefined && { target: String(target) }),
+    ...(urlBefore !== undefined && { urlBefore }) };
+}
+
+export class ActionError extends Error {
+  constructor(message, outcome, options) {
+    super(message, options);
+    this.name = 'ActionError';
+    this.outcome = outcome;
+  }
+}
+
+export function actionError(action, params, cause, { dispatched = false, urlBefore } = {}) {
+  if (cause instanceof ActionError) return cause;
+  const message = cause instanceof Error ? cause.message : String(cause);
+  return new ActionError(message, {
+    status: dispatched ? 'uncertain' : 'failed',
+    retrySafe: !dispatched,
+    evidence: { ...evidence(action, params, urlBefore), dispatched, reason: message },
+  }, { cause });
+}
+
+function successOutcome(action, params, urlBefore, url) {
+  return {
+    status: 'succeeded', retrySafe: false,
+    evidence: { ...evidence(action, params, urlBefore), dispatched: true,
+      ...(url !== undefined && { url }),
+      ...(urlBefore !== undefined && url !== undefined && { navigated: url !== urlBefore }) },
+  };
+}
+
 const mediaTypes = new Set(['Image', 'Media', 'Font']);
 const settleExpression = `new Promise(resolve => {
   const timer = setTimeout(resolve, 100);
@@ -47,7 +82,7 @@ function snapshotMode(mode) {
   return mode;
 }
 
-function validateBatchStep(action, step) {
+function validateAction(action, step) {
   if (!Object.hasOwn(batchArguments, action)) throw new Error('Unknown batch action: ' + action);
   for (const field of batchArguments[action]) {
     if (typeof step[field] !== 'string') throw new Error('Batch ' + action + ' requires a string ' + field);
@@ -61,6 +96,7 @@ function validateBatchStep(action, step) {
   if (action === 'wait' && typeof step.target !== 'string' && typeof step.target !== 'number') {
     throw new Error('Batch wait requires a string or numeric target');
   }
+  if (step.timeout !== undefined) operationTimeout(step.timeout);
 }
 
 async function snapshotNodes(cdp, { selector, viewportOnly }, plain) {
@@ -454,7 +490,7 @@ export class SessionManager {
   }
 
   async #open(session, queue, { url, engine, executablePath, cdpUrl, headless, lowMemory, capture, timeout,
-    blockMedia, maxTabs, profile }, signal) {
+    blockMedia, maxTabs, profile }, signal, tracking) {
     limit('maxTabs', maxTabs);
     let current = this.#sessions.get(session);
     if (profile !== undefined) {
@@ -488,7 +524,8 @@ export class SessionManager {
       current.capturing = true;
       await current.devtools(page);
     }
-    await page.goto(url, { timeout });
+    if (this.#driver !== 'direct') tracking.onDispatch();
+    await page.goto(url, { timeout, ...tracking });
     return { session, ...await current.info(page) };
   }
 
@@ -551,8 +588,10 @@ export class SessionManager {
   }
 
   #runAction(action, { session = 'default', signal, ...options } = {}) {
-    return this.#run(session, queue => this.#action(session, queue, action, options, signal), signal, action === 'wait'
-      && (typeof options.target === 'number' || /^\d+$/.test(options.target)));
+    const tracker = {};
+    return this.#run(session, queue => this.#action(session, queue, action, options, signal, tracker), signal, action === 'wait'
+      && (typeof options.target === 'number' || /^\d+$/.test(options.target)))
+      .catch(cause => { throw actionError(action, options, cause, tracker); });
   }
 
   #observation(session, mode, options) {
@@ -576,25 +615,47 @@ export class SessionManager {
     }
   }
 
-  async #action(session, queue, action, params, signal) {
-    const observation = this.#observation(session, params.snapshot, params);
-    const result = action === 'open' ? await this.#open(session, queue, params, signal)
-      : await this.#onPage(session, (current, page) => this.#pageAction(session, current, page, action, params, signal));
-    if (!observation) return result;
-    const observed = await this.#observe(session, observation, signal);
-    return { ...(Array.isArray(result) ? { values: result } : result), ...observed };
+  async #action(session, queue, action, params, signal, tracker = {}) {
+    tracker.urlBefore = this.#sessions.get(session)?.page()?.url();
+    const tracking = {
+      onDispatch: () => {
+        signal?.throwIfAborted();
+        tracker.dispatched = true;
+      },
+      onRejected: () => { tracker.dispatched = false; },
+    };
+    try {
+      validateAction(action, params);
+      const observation = this.#observation(session, params.snapshot, params);
+      const result = action === 'open' ? await this.#open(session, queue, params, signal, tracking)
+        : await this.#onPage(session, (current, page) => this.#pageAction(session, current, page, action, params, signal, tracking));
+      const url = this.#sessions.get(session)?.page()?.url();
+      const outcome = successOutcome(action, params, tracker.urlBefore, url);
+      const observed = observation && await this.#observe(session, observation, signal);
+      return { ...(Array.isArray(result) ? { values: result } : result), outcome, ...observed };
+    } catch (cause) {
+      throw actionError(action, params, cause, tracker);
+    }
   }
 
-  async #pageAction(session, current, page, action, { target, timeout, value, text, key, force }, signal) {
-    const withTarget = operation => this.#target(current, page, target, operation);
+  async #pageAction(session, current, page, action, { target, timeout, value, text, key, force }, signal, tracking) {
+    const options = { timeout, ...tracking };
+    const dispatch = operation => {
+      // Playwright does not expose its dispatch boundary; never assume an error after delegation is safe to retry.
+      if (this.#driver !== 'direct') tracking.onDispatch();
+      return operation();
+    };
+    const withTarget = (operation, readOnly = false) => this.#target(current, page, target,
+      (...args) => readOnly ? operation(...args) : dispatch(() => operation(...args)));
     switch (action) {
-      case 'click': return withTarget(element => element.click({ timeout, force }));
-      case 'fill': return withTarget(element => element.fill(value, { timeout }));
-      case 'type': return withTarget((element, isRef) => isRef ? element.type(text, { timeout })
-        : element.pressSequentially(text, { timeout }));
-      case 'press': return target ? withTarget(element => element.press(key, { timeout })) : page.keyboard.press(key);
-      case 'hover': return withTarget(element => element.hover({ timeout }));
-      case 'select': return withTarget(element => element.selectOption(value, { timeout }));
+      case 'click': return withTarget(element => element.click({ ...options, force }));
+      case 'fill': return withTarget(element => element.fill(value, options));
+      case 'type': return withTarget((element, isRef) => isRef ? element.type(text, options)
+        : element.pressSequentially(text, options));
+      case 'press': return target ? withTarget(element => element.press(key, options))
+        : dispatch(() => page.keyboard.press(key, this.#driver === 'direct' ? tracking.onDispatch : undefined));
+      case 'hover': return withTarget(element => element.hover(options));
+      case 'select': return withTarget(element => element.selectOption(value, options));
       case 'wait': {
         if (typeof target === 'number' || /^\d+$/.test(target)) {
           const lifetime = current.lifetime.signal;
@@ -603,10 +664,10 @@ export class SessionManager {
           });
         }
         return withTarget((element, isRef) => isRef ? element.waitForElementState('visible', { timeout })
-          : element.waitFor({ state: 'visible', timeout }));
+          : element.waitFor({ state: 'visible', timeout }), true);
       }
       default:
-        await page[navigationMethods[action]]({ timeout });
+        await dispatch(() => page[navigationMethods[action]](options));
         return { session, ...await current.info(page) };
     }
   }
@@ -623,32 +684,47 @@ export class SessionManager {
   reload(options) { return this.#runAction('reload', options); }
   wait(options) { return this.#runAction('wait', options); }
 
-  batch(session = 'default', { steps, snapshot, stopOnError = true, timeout, ...options }, signal) {
-    if (!Array.isArray(steps)) return Promise.reject(new Error('Batch steps must be an array'));
+  batch(session = 'default', { steps, snapshot, stopOnError = true, timeout, ...options } = {}, signal) {
+    if (!Array.isArray(steps)) return Promise.reject(actionError('batch', {}, new Error('Batch steps must be an array')));
+    const progress = {};
     return this.#run(session, async queue => {
+      const urlBefore = progress.urlBefore = this.#sessions.get(session)?.page()?.url();
       const observation = this.#observation(session, snapshot, options);
       const results = [];
       let stepsCompleted = 0;
+      let firstError;
       for (const [stepIndex, step] of steps.entries()) {
         signal?.throwIfAborted();
         if (queue.closed) throw new Error('Session closed: ' + session);
         const action = typeof step?.action === 'string' ? step.action : '';
+        const tracker = progress.step = {};
         try {
-          validateBatchStep(action, step);
-          const result = await this.#action(session, queue, action, { timeout, ...step }, signal);
-          results.push(result ?? null);
+          const result = await this.#action(session, queue, action, { timeout, ...step }, signal, tracker);
+          results.push(result);
           stepsCompleted++;
+          progress.dispatched ||= tracker.dispatched;
         } catch (cause) {
           signal?.throwIfAborted();
-          if (queue.closed) throw cause;
-          const failure = { stepIndex, action, error: cause instanceof Error ? cause.message : String(cause) };
-          if (stopOnError) return { stepsCompleted, results, ...failure };
+          if (queue.closed) throw new Error(cause.message, { cause });
+          const error = actionError(action, step, cause, tracker);
+          const failure = { stepIndex, action, error: error.message, outcome: error.outcome };
+          progress.dispatched ||= tracker.dispatched;
+          firstError ??= error.message;
           results.push(failure);
+          if (stopOnError) {
+            return { stepsCompleted, results, ...failure,
+              outcome: actionError('batch', {}, error.message, progress).outcome };
+          }
         }
       }
-      const result = { stepsCompleted, results };
+      const url = this.#sessions.get(session)?.page()?.url();
+      const outcome = firstError === undefined ? successOutcome('batch', {}, urlBefore, url)
+        : actionError('batch', {}, firstError, progress).outcome;
+      const result = { stepsCompleted, results, outcome };
       return observation ? { ...result, ...await this.#observe(session, observation, signal) } : result;
-    }, signal);
+    }, signal).catch(cause => {
+      throw actionError('batch', {}, cause, { ...progress, dispatched: progress.dispatched || progress.step?.dispatched });
+    });
   }
 
   text({ session = 'default', target = 'body', timeout, signal } = {}) {

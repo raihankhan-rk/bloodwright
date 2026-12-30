@@ -52,6 +52,26 @@ export interface SessionSnapshot {
 }
 
 type SessionPage = PageInfo & { session: string };
+export type ActionStatus = 'succeeded' | 'failed' | 'uncertain';
+export interface ActionEvidence {
+  action: string;
+  target?: string;
+  dispatched: boolean;
+  url?: string;
+  urlBefore?: string;
+  navigated?: boolean;
+  reason?: string;
+}
+export interface ActionOutcome {
+  status: ActionStatus;
+  retrySafe: boolean;
+  evidence: ActionEvidence;
+}
+export class ActionError extends Error {
+  constructor(message: string, outcome: ActionOutcome, options?: ErrorOptions);
+  outcome: ActionOutcome;
+}
+type ActionResult = { outcome: ActionOutcome };
 type Observation = { snapshot: SessionSnapshot; snapshotError?: undefined }
   | { snapshot?: undefined; snapshotError: string };
 type PressOptions = TimedOptions & { target?: string; key: string };
@@ -59,16 +79,16 @@ type FillOptions = TargetOptions & { value: string };
 type ClickOptions = TargetOptions & { force?: boolean };
 type TypeOptions = TargetOptions & { text: string };
 type WaitOptions = TimedOptions & { target: number | string };
-type SelectObservation = Observation & { values: string[] };
+type SelectResult = { values: string[] };
 
-interface Mutation<Options, Plain = void, Fused = Observation> {
-  (options: Options & FusedSnapshotOptions & Required<Pick<FusedSnapshotOptions, 'snapshot'>>): Promise<Fused>;
-  (options: Options & FusedSnapshotOptions & { snapshot?: undefined }): Promise<Plain>;
-  (options: Options & FusedSnapshotOptions): Promise<Plain | Fused>;
+interface Mutation<Options, Plain = object, Fused = Observation> {
+  (options: Options & FusedSnapshotOptions & Required<Pick<FusedSnapshotOptions, 'snapshot'>>): Promise<ActionResult & Fused>;
+  (options: Options & FusedSnapshotOptions & { snapshot?: undefined }): Promise<ActionResult & Plain>;
+  (options: Options & FusedSnapshotOptions): Promise<ActionResult & (Plain | Fused)>;
 }
 
 type Navigation = Mutation<TimedOptions, SessionPage, SessionPage & Observation>
-  & ((options?: undefined) => Promise<SessionPage>);
+  & ((options?: undefined) => Promise<ActionResult & SessionPage>);
 
 type Step<Action, Options> = { action: Action } & Omit<Options, keyof SessionOptions>;
 export type BatchStep =
@@ -91,11 +111,12 @@ export interface BatchError {
   stepIndex: number;
   action: string;
   error: string;
+  outcome: ActionOutcome;
 }
 
-interface BatchSuccess {
+interface BatchSuccess extends ActionResult {
   stepsCompleted: number;
-  results: (SessionPage | Observation | string[] | BatchError | null)[];
+  results: (ActionResult & (Partial<SessionPage> & Partial<Observation> & Partial<SelectResult> | BatchError))[];
   snapshot?: SessionSnapshot;
   snapshotError?: string;
 }
@@ -113,7 +134,7 @@ export class SessionManager {
   type: Mutation<TypeOptions>;
   press: Mutation<PressOptions>;
   hover: Mutation<TargetOptions>;
-  select: Mutation<FillOptions, string[], SelectObservation>;
+  select: Mutation<FillOptions, SelectResult, SelectResult & Observation>;
   batch(session: string | undefined, options: BatchOptions, signal?: AbortSignal): Promise<BatchResult>;
   text(options?: TimedOptions & { target?: string }): Promise<{ text: string }>;
   eval(options: SessionOptions & { expression: string }): Promise<{ value: unknown }>;
@@ -125,7 +146,7 @@ export class SessionManager {
   newTab(options?: TimedOptions & { url?: string }): Promise<SessionPage>;
   switchTab(options: SessionOptions & { index: number }): Promise<SessionPage>;
   closeTab(options?: SessionOptions & { index?: number }): Promise<{ session: string; tabIndex: number }>;
-  wait(options: WaitOptions): Promise<void>;
+  wait: Mutation<WaitOptions>;
   console(options?: SessionOptions & { clear?: boolean }): Promise<ConsoleReport & { session: string }>;
   network(options?: SessionOptions & { clear?: boolean }): Promise<NetworkReport & { session: string }>;
   cookies(options?: SessionOptions & { all?: boolean; clear?: boolean }): Promise<{ session: string; cookies: Cookie[] }>;

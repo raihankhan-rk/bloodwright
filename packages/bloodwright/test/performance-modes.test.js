@@ -80,7 +80,7 @@ test('the default direct driver handles text selectors, typed inputs, labels, an
 
   await manager.fill({ target: 'input[type=date]', value: '2030-01-02' });
   await assert.rejects(manager.fill({ target: 'input[type=date]', value: 'soon' }), /Invalid value for date input/);
-  assert.deepEqual((await manager.select({ target: 'select', value: 'Second' })), ['b']);
+  assert.deepEqual((await manager.select({ target: 'select', value: 'Second' })).values, ['b']);
   const { value } = await manager.eval({ expression: '() => document.querySelector("input").value' });
   assert.equal(value, '2030-01-02');
   for (const [expression, expected] of [

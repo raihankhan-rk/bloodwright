@@ -471,10 +471,12 @@ test('keeps CLI sessions alive across subprocesses and stops the daemon', {
     await assert.rejects(cli('batch', '[{"action":"wait","target":200},{"action":"click","target":"#missing"}]',
       '--timeout', '100', '-s', 'fixture', '--json'), error => {
       assert.equal(error.code, 1);
-      const { stepIndex, stepsCompleted, error: message } = JSON.parse(error.stdout);
+      const { stepIndex, stepsCompleted, error: message, outcome, results } = JSON.parse(error.stdout);
       assert.equal(stepIndex, 1);
       assert.equal(stepsCompleted, 1);
       assert.match(message, /Timeout 100ms exceeded/);
+      assert.equal(outcome.status, 'failed');
+      assert.equal(results[1].outcome.evidence.dispatched, false);
       return true;
     });
     assert.equal(JSON.parse(await cli('status', '-s', 'fixture', '--json')).open, true);

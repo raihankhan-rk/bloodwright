@@ -8,7 +8,10 @@ namespace bloodwright
 priv struct Failure { priv message: str }
 
 @derive(std.Json)
-priv struct Reply { priv id: str, priv error: Option<Failure> }
+priv struct ActionStatus { priv status: str, priv retrySafe: bool }
+
+@derive(std.Json)
+priv struct Reply { priv id: str, priv error: Option<Failure>, priv outcome: Option<ActionStatus> }
 
 @derive(std.Json)
 priv struct Outcome {
@@ -128,7 +131,13 @@ priv fn render(verb: str, reply: str) -> Result<str, str> {
     if head.error is .Some(failure) {
         let message = failure.message.clone()
         let end = std.text.find(message, "\n") ?? message.len
-        return .Err(message[0..end].clone())
+        let line = message[0..end].clone()
+        if head.outcome is .Some(outcome) {
+            let status = outcome.status.clone()
+            let retry = if outcome.retrySafe { "retry-safe" } else { "do-not-retry" }
+            return .Err("$line [$status, $retry]")
+        }
+        return .Err(move line)
     }
     if verb == "eval" {
         // Printed from the raw reply so numbers and key order stay as the daemon wrote them.
@@ -139,7 +148,6 @@ priv fn render(verb: str, reply: str) -> Result<str, str> {
         let .Ok(value) = try std.json.decode<str>(raw) else { return .Err("Invalid daemon response") }
         return .Ok(move value)
     }
-    // Results that are not objects, such as the values `select` picked, print as "ok".
     let .Ok(success) = try std.json.decode<Success>(reply) else { return .Ok("ok") }
     let .Some(outcome) = success.result else { return .Ok("ok") }
     if verb == "snapshot" || verb == "text" {
@@ -150,6 +158,13 @@ priv fn render(verb: str, reply: str) -> Result<str, str> {
         return .Ok(if outcome.closed ?? false { "Closed $session" } else { "$session: closed" })
     }
     .Ok(outcome.url.clone() ?? "ok")
+}
+
+priv fn lost_reply(verb: str, message: str) -> str {
+    if action_arguments(verb) is .Some(_) {
+        return "$message [uncertain, do-not-retry]"
+    }
+    message.clone()
 }
 
 priv fn env_or(name: str, fallback: str) -> str needs { std.sys.Env } {
@@ -184,7 +199,7 @@ priv fn send(request: Request) -> Option<Result<str, str>>
 priv fn exchange(socket: std.os.Fd, request: Request) -> Result<str, str>
     needs { std.sys.Net, std.sys.Poll }
 {
-    let lost = "Daemon disconnected before responding"
+    let lost = lost_reply(request.verb, "Daemon disconnected before responding")
     let line = payload(request)
     let .Ok(_) = try std.sys.Net.send(socket, std.bytes.of_str(line).view_of()) else { return .Err(lost.clone()) }
     let .Ok(_) = try std.sys.Net.set_nonblocking(socket, true) else { return .Err(lost.clone()) }
@@ -205,7 +220,7 @@ priv fn exchange(socket: std.os.Fd, request: Request) -> Result<str, str>
                 while scanned < bytes.len() {
                     if bytes.view_of()[scanned] == 10u8 {
                         let .Ok(text) = try std.bytes.to_str(bytes.view_of()[0..scanned]) else {
-                            return .Err("Invalid daemon response")
+                            return .Err(lost_reply(request.verb, "Invalid daemon response"))
                         }
                         return render(request.verb, text)
                     }
@@ -217,7 +232,7 @@ priv fn exchange(socket: std.os.Fd, request: Request) -> Result<str, str>
                 let .Ok(ready) = try std.sys.Poll.wait(mut poller, mut events, wait) else { return .Err(lost.clone()) }
                 if ready == 0u64 {
                     let verb = request.verb.clone()
-                    return .Err("Daemon request timed out: $verb")
+                    return .Err(lost_reply(verb, "Daemon request timed out: $verb"))
                 }
             }
             .Err(_) => return .Err(lost.clone())

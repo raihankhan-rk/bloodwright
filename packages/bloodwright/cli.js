@@ -5,6 +5,7 @@ import { batchRequestTimeout } from './cli-timeout.js';
 import { ensureDaemon, getDaemonStatus, sendDaemonRequest, stopDaemon } from './daemon.js';
 import { operationTimeout } from './launcher.js';
 import { startMcpServer } from './mcp.js';
+import { actionError, isAction } from './session.js';
 import manifest from './package.json' with { type: 'json' };
 
 const { version } = manifest;
@@ -222,6 +223,8 @@ function humanOutput(method, result) {
   }
 }
 
+let errorContext;
+
 async function main() {
   const { values, positionals } = parseArgs({
     allowPositionals: true,
@@ -272,6 +275,7 @@ async function main() {
 
   const [verb, ...args] = positionals;
   const command = ['tab', 'daemon', 'trace'].includes(verb) ? verb + ' ' + (args.shift() ?? '') : verb;
+  errorContext = { json: values.json, action: command };
   if (!Object.hasOwn(commands, command)) throw new Error('Unknown command: ' + command.trim());
   const [min, max, method = command] = commands[command];
   if (args.length < min || args.length > max) throw new Error('Incorrect number of arguments for ' + command);
@@ -348,6 +352,9 @@ async function main() {
 try {
   await main();
 } catch (error) {
-  process.stderr.write('bloodwright: ' + error.message.split('\n')[0] + '\n');
+  const outcome = error.outcome ?? (isAction(errorContext?.action) && actionError(errorContext.action, {}, error).outcome);
+  const label = outcome ? ` [${outcome.status}, ${outcome.retrySafe ? 'retry-safe' : 'do-not-retry'}]` : '';
+  if (errorContext?.json && outcome) process.stdout.write(JSON.stringify({ error: error.message, outcome }) + '\n');
+  else process.stderr.write('bloodwright: ' + error.message.split('\n')[0] + label + '\n');
   process.exitCode = 1;
 }

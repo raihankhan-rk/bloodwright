@@ -46,6 +46,8 @@ npx bloodwright close
 
 The first snapshot identifies **Mark done** as `e2`; the diff shows the label changing to **Done**. Read refs from the latest snapshot rather than assuming `e2` for other pages. Keep `bloodwright-core` installed locally: the unscoped `bloodwright` npm package is unrelated.
 
+Use `--json` to read the action's `outcome`: `succeeded`, `failed` or `uncertain`, with browser evidence and a `retrySafe` flag. If the browser stops responding after a submit or payment, do not repeat it blindly. Check the resulting state first. See [action outcomes](docs/AGENTS.md#action-outcomes).
+
 **MCP setup.** Add this configuration to your MCP client to expose Bloodwright's `browser_open`, `browser_snapshot`, and `browser_click` tools. `--warm` starts a standby browser ahead of the first request. Use an HTTP or HTTPS page with MCP; it does not accept the CLI demo's `data:` URL by default. See the [agent guide](docs/AGENTS.md) for the agent skill and more MCP options.
 
 ```json

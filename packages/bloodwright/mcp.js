@@ -1,7 +1,7 @@
 import { lstatSync, realpathSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import manifest from './package.json' with { type: 'json' };
-import { SessionManager } from './session.js';
+import { actionError, isAction, SessionManager } from './session.js';
 
 const protocolVersions = ['2024-11-05', '2025-03-26', '2025-11-25'];
 const maxLineBytes = 1_048_576;
@@ -232,8 +232,9 @@ function validateUrls(args, policy) {
 }
 
 async function callTool(manager, defaults, policy, params) {
+  const entry = toolsByName.get(params?.name);
+  let delegated = false;
   try {
-    const entry = toolsByName.get(params?.name);
     if (!entry) throw new Error('Unknown tool: ' + (typeof params?.name === 'string' ? params.name : '(missing name)'));
     const { method, definition } = entry;
     const args = params.arguments === undefined ? {} : params.arguments;
@@ -247,9 +248,11 @@ async function callTool(manager, defaults, policy, params) {
         validateUrls(step, policy);
         return step.action === 'open' ? openDefaults(step, defaults) : step;
       });
+      delegated = true;
       const result = await manager.batch(session, batch);
       return { ...textResult(serialize(result)), ...(result.error && { isError: true }) };
     }
+    delegated = true;
     const result = await manager[method](method === 'open' ? openDefaults(options, defaults) : options);
     if (method === 'snapshot' || method === 'text') return textResult(result.text);
     if (method === 'screenshot') {
@@ -260,7 +263,10 @@ async function callTool(manager, defaults, policy, params) {
     }
     return textResult(result === undefined ? 'OK' : serialize(result));
   } catch (error) {
-    return { ...textResult(error instanceof Error ? error.message : String(error)), isError: true };
+    const message = error instanceof Error ? error.message : String(error);
+    const outcome = error?.outcome ?? (isAction(entry?.method) &&
+      actionError(entry.method, params?.arguments, error, { dispatched: delegated }).outcome);
+    return { ...textResult(outcome ? serialize({ error: message, outcome }) : message), isError: true };
   }
 }
 

@@ -6,7 +6,7 @@ import { ensureDaemon, getDaemonStatus, sendDaemonRequest, startDaemonServer, st
 import * as directAlias from 'bloodwright-core/direct';
 import { createMcpServer, startMcpServer, type McpOptions } from 'bloodwright-core/mcp';
 import { expect as fastExpect, runTests, test as fastTest, type Page, type TestInfo } from 'bloodwright-core/runner';
-import { SessionManager, type SessionSnapshot } from 'bloodwright-core/session';
+import { ActionError, SessionManager, type ActionStatus, type SessionSnapshot } from 'bloodwright-core/session';
 import { diffSnapshots, formatAriaTree, parseRef } from 'bloodwright-core/snapshot';
 
 export async function check(endpoint: string): Promise<Browser> {
@@ -31,7 +31,9 @@ export async function checkSession(daemonDir: string, url: string): Promise<Sess
     url, engine: 'chromium', profile: 'browser-profile', snapshot: 'full', maxNodes: 20, blockMedia: true, maxTabs: 2,
   });
   const snapshot = await manager.snapshot({ diff: true, selector: 'main', viewportOnly: true, maxChars: 256 });
-  await manager.click({ target: 'button', force: true, snapshot: 'diff', interactive: true });
+  const { outcome } = await manager.click({ target: 'button', force: true, snapshot: 'diff', interactive: true });
+  const status: ActionStatus = outcome.status;
+  if (status !== 'succeeded') throw new ActionError(outcome.evidence.reason ?? status, outcome);
   const batch = await manager.batch('default', {
     steps: [{ action: 'wait', target: 10 }, { action: 'click', target: 'button', force: true }, { action: 'reload' }], snapshot: 'diff',
   });

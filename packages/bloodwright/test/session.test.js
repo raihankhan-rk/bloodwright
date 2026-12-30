@@ -63,9 +63,11 @@ test('force permits a batch to click a visible disabled target', live, async (t)
   t.after(() => manager.closeAll());
   await manager.open({ url, engine: 'chromium', executablePath });
   await assert.rejects(manager.click({ target: 'button[disabled]', timeout: 100 }), /waiting for target to be enabled/);
-  assert.deepEqual(await manager.batch('default', {
+  const forced = await manager.batch('default', {
     steps: [{ action: 'click', target: 'button[disabled]', force: true, timeout: 100 }],
-  }), { stepsCompleted: 1, results: [null] });
+  });
+  assert.equal(forced.stepsCompleted, 1);
+  assert.deepEqual(forced.results.map(step => step.outcome.status), ['succeeded']);
   await assert.rejects(manager.click({ target: 'button[hidden]', force: true, timeout: 100 }), /waiting for target to be visible/);
   assert.match((await manager.batch('default', {
     steps: [{ action: 'click', target: 'button[disabled]', force: 'true' }],
@@ -112,7 +114,10 @@ test('batches work atomically, with ordered results and explicit failure policy'
   const manager = new SessionManager();
   t.after(() => manager.closeAll());
   const url = 'data:text/html,<label>Input <input></label>';
-  assert.deepEqual(await manager.batch(undefined, { steps: [] }), { stepsCompleted: 0, results: [] });
+  const empty = await manager.batch(undefined, { steps: [] });
+  assert.deepEqual(empty, { stepsCompleted: 0, results: [], outcome: {
+    status: 'succeeded', retrySafe: false, evidence: { action: 'batch', dispatched: true },
+  } });
   await assert.rejects(manager.batch(undefined, { steps: 'invalid' }), /must be an array/);
   const { snapshot } = await manager.open({ url, engine: 'chromium', executablePath, snapshot: 'full' });
   const [, input] = snapshot.text.match(/textbox "Input" \[ref=(e\d+)\]/);
@@ -124,21 +129,25 @@ test('batches work atomically, with ordered results and explicit failure policy'
   const queued = manager.fill({ target: 'input', value: 'later' });
   const result = await work;
   assert.equal(result.stepsCompleted, 3, JSON.stringify(result));
-  assert.deepEqual(result.results, [null, null, null]);
+  assert.deepEqual(result.results.map(step => step.outcome.status), ['succeeded', 'succeeded', 'succeeded']);
   assert.equal(result.snapshot.isDiff, true);
   assert.match(result.snapshot.text, /\+ .*value="onetwo"/);
   await queued;
 
   const steps = [{ action: 'click', target: '@e99' }, { action: 'fill', target: 'input', value: 'continued' }];
   const failed = await manager.batch('default', { steps, snapshot: 'full' });
-  assert.deepEqual(failed, {
-    stepsCompleted: 0, results: [], stepIndex: 0, action: 'click', error: 'Unknown ref: e99; take a snapshot first',
+  const { outcome: failedOutcome, results: failedSteps, ...failure } = failed;
+  assert.deepEqual(failure, {
+    stepsCompleted: 0, stepIndex: 0, action: 'click', error: 'Unknown ref: e99; take a snapshot first',
   });
+  assert.equal(failedOutcome.retrySafe, true);
+  assert.equal(failedSteps[0].outcome.status, 'failed');
   assert.equal((await manager.eval({ expression: 'document.querySelector("input").value' })).value, 'later');
   const continued = await manager.batch('default', { steps, stopOnError: false, snapshot: 'full' });
   assert.equal(continued.stepsCompleted, 1);
   assert.equal(continued.results[0].stepIndex, 0);
-  assert.equal(continued.results[1], null);
+  assert.equal(continued.results[1].outcome.status, 'succeeded');
+  assert.equal(continued.outcome.retrySafe, false);
   assert.match(continued.snapshot.text, /value="continued"/);
   const rejected = await manager.batch('default', { steps: [{ action: 'eval' }] });
   assert.match(rejected.error, /Unknown batch action/);
@@ -163,11 +172,14 @@ test('preserves completed action and batch results when a click removes its snap
     .end('<div id="scope"><button onclick="this.parentElement.remove()">Remove</button></div>'));
   const selector = '#scope';
   await manager.open({ url, engine: 'chromium', executablePath, snapshot: 'full', selector });
-  assert.deepEqual(await manager.click({ target: 'button', snapshot: 'diff', selector }),
-    { snapshotError: 'Snapshot selector did not match: #scope' });
+  const clicked = await manager.click({ target: 'button', snapshot: 'diff', selector });
+  assert.equal(clicked.outcome.status, 'succeeded');
+  assert.equal(clicked.snapshotError, 'Snapshot selector did not match: #scope');
   await manager.open({ url, snapshot: 'full', selector });
-  assert.deepEqual(await manager.batch('default', { steps: [{ action: 'click', target: 'button' }], snapshot: 'diff', selector }),
-    { stepsCompleted: 1, results: [null], snapshotError: 'Snapshot selector did not match: #scope' });
+  const batched = await manager.batch('default', { steps: [{ action: 'click', target: 'button' }], snapshot: 'diff', selector });
+  assert.equal(batched.stepsCompleted, 1);
+  assert.deepEqual(batched.results.map(step => step.outcome.status), ['succeeded']);
+  assert.equal(batched.snapshotError, 'Snapshot selector did not match: #scope');
   await assert.rejects(manager.snapshot({ selector }), /Snapshot selector did not match/);
 });
 
@@ -239,7 +251,8 @@ test('skips pre-aborted and queued session requests', async () => {
   const queued = manager.eval({ expression: 'document.title', signal: controller.signal });
   controller.abort(reason);
   await assert.rejects(queued, error => error === reason);
-  await assert.rejects(manager.open({ url: 'about:blank', signal: controller.signal }), error => error === reason);
+  await assert.rejects(manager.open({ url: 'about:blank', signal: controller.signal }),
+    error => error.cause === reason && error.outcome.status === 'failed' && error.outcome.retrySafe);
   assert.equal((await first).open, false);
   assert.equal((await manager.status()).open, false);
 });
@@ -265,8 +278,9 @@ test('uses per-tab refs and snapshots for real browser actions', {
   assert.deepEqual(manager.listSessions(), []);
   assert.equal((await manager.status()).open, false);
   await assert.rejects(manager.snapshot(), /No open session/);
-  assert.deepEqual(await manager.open({ url, executablePath, engine: 'chromium', timeout: 10_000 }),
-    { session: 'default', url: url + '/', title: 'Session fixture', tabIndex: 0 });
+  const { outcome, ...opened } = await manager.open({ url, executablePath, engine: 'chromium', timeout: 10_000 });
+  assert.equal(outcome.status, 'succeeded');
+  assert.deepEqual(opened, { session: 'default', url: url + '/', title: 'Session fixture', tabIndex: 0 });
 
   const initial = await manager.snapshot({ diff: true });
   assert.equal(initial.isDiff, false);
@@ -282,7 +296,7 @@ test('uses per-tab refs and snapshots for real browser actions', {
   await manager.type({ target: input, text: '!' });
   await manager.press({ target: input, key: 'Backspace' });
   assert.equal((await manager.text({ target: button })).text, 'Add');
-  assert.deepEqual(await manager.select({ target: select, value: 'blue' }), ['blue']);
+  assert.deepEqual((await manager.select({ target: select, value: 'blue' })).values, ['blue']);
   assert.equal((await manager.text({ target: 'output' })).text, 'Clicked');
   await manager.wait({ target: '@' + button, timeout: 1_000 });
   await manager.wait({ target: 'output', timeout: 1_000 });

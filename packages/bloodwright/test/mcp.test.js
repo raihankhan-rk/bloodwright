@@ -89,7 +89,11 @@ test('negotiates MCP, lists tools, and handles notifications and JSON-RPC errors
   assert.deepEqual(await rpc.read(), [{ jsonrpc: '2.0', id: 'batch', result: {} }]);
 
   assert.deepEqual(await rpc.call('browser_click', {}), {
-    isError: true, content: [{ type: 'text', text: 'Missing required tool argument: target' }],
+    isError: true, content: [{ type: 'text', text: JSON.stringify({
+      error: 'Missing required tool argument: target',
+      outcome: { status: 'failed', retrySafe: true,
+        evidence: { action: 'click', dispatched: false, reason: 'Missing required tool argument: target' } },
+    }) }],
   });
   assert.deepEqual(await rpc.call('browser_snapshot'), {
     isError: true, content: [{ type: 'text', text: 'No open session: default' }],

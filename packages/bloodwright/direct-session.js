@@ -145,7 +145,7 @@ export class DirectPage extends EventEmitter {
     super();
     this.client = client;
     this.targetId = targetId;
-    this.keyboard = { press: key => this.press(key) };
+    this.keyboard = { press: (key, onDispatch) => this.press(key, undefined, onDispatch) };
   }
 
   async #autoAttach(sessionId) {
@@ -214,8 +214,8 @@ export class DirectPage extends EventEmitter {
     return this.#session ??= this.#attach(commands);
   }
 
-  async send(method, params) {
-    return this.client.send(method, params, await this.attach());
+  async send(method, params, onDispatch) {
+    return this.client.send(method, params, await this.attach(), onDispatch);
   }
 
   async oopifSessions() {
@@ -232,10 +232,10 @@ export class DirectPage extends EventEmitter {
     }));
   }
 
-  async sendTo(sessionId, method, params) {
-    if (sessionId === undefined) return this.send(method, params);
+  async sendTo(sessionId, method, params, onDispatch) {
+    if (sessionId === undefined) return this.send(method, params, onDispatch);
     if (!this.#childSessions.has(sessionId)) throw new Error('Ref frame is no longer attached; take a snapshot first');
-    return this.client.send(method, params, sessionId);
+    return this.client.send(method, params, sessionId, onDispatch);
   }
 
   mainFrame() { return this.#frame; }
@@ -314,6 +314,8 @@ export class DirectPage extends EventEmitter {
     const events = [];
     const { promise, resolve, reject } = Promise.withResolvers();
     void promise.catch(() => {});
+    const cancelled = Promise.withResolvers();
+    void cancelled.promise.catch(() => {});
     const onProtocol = (method, params) => {
       if ((params?.frameId ?? params?.frame?.id) !== this.#frameId) return;
       if (method !== 'Page.navigatedWithinDocument'
@@ -322,12 +324,15 @@ export class DirectPage extends EventEmitter {
       if (matches(method, params)) resolve();
       else events.push([method, params]);
     };
-    const onAbort = () => reject(signal.reason);
+    const onAbort = () => {
+      reject(signal.reason);
+      cancelled.reject(signal.reason);
+    };
     this.on('protocol', onProtocol);
     signal.addEventListener('abort', onAbort, { once: true });
     try {
       signal.throwIfAborted();
-      const navigation = await action();
+      const navigation = await Promise.race([action(), cancelled.promise]);
       if (navigation?.errorText) throw new Error(navigation.errorText);
       if (navigation?.isDownload) throw new Error('Navigation started a download');
       matches = navigation === undefined
@@ -342,24 +347,28 @@ export class DirectPage extends EventEmitter {
     }
   }
 
-  goto(url, { timeout } = {}) {
-    return this.#navigate(() => this.send('Page.navigate', { url }), timeout);
-  }
-
-  reload({ timeout } = {}) {
-    return this.#navigate(async () => { await this.send('Page.reload'); }, timeout);
-  }
-
-  async #history(offset, timeout) {
-    const { currentIndex, entries } = await this.send('Page.getNavigationHistory');
-    const entry = entries[currentIndex + offset];
-    if (entry) await this.#navigate(async () => {
-      await this.send('Page.navigateToHistoryEntry', { entryId: entry.id });
+  goto(url, { timeout, onDispatch, onRejected } = {}) {
+    return this.#navigate(async () => {
+      const navigation = await this.send('Page.navigate', { url }, onDispatch);
+      if (navigation.errorText) onRejected?.();
+      return navigation;
     }, timeout);
   }
 
-  goBack({ timeout } = {}) { return this.#history(-1, timeout); }
-  goForward({ timeout } = {}) { return this.#history(1, timeout); }
+  reload({ timeout, onDispatch } = {}) {
+    return this.#navigate(async () => { await this.send('Page.reload', undefined, onDispatch); }, timeout);
+  }
+
+  async #history(offset, timeout, onDispatch) {
+    const { currentIndex, entries } = await this.send('Page.getNavigationHistory');
+    const entry = entries[currentIndex + offset];
+    if (entry) await this.#navigate(async () => {
+      await this.send('Page.navigateToHistoryEntry', { entryId: entry.id }, onDispatch);
+    }, timeout);
+  }
+
+  goBack({ timeout, onDispatch } = {}) { return this.#history(-1, timeout, onDispatch); }
+  goForward({ timeout, onDispatch } = {}) { return this.#history(1, timeout, onDispatch); }
 
   async screenshot({ path, fullPage }) {
     const params = { format: 'png' };
@@ -386,12 +395,12 @@ export class DirectPage extends EventEmitter {
   }
 
   async withRef(backendNodeId, operation, sessionId) {
-    const send = (method, params) => this.sendTo(sessionId, method, params);
+    const send = (method, params, onDispatch) => this.sendTo(sessionId, method, params, onDispatch);
     const { object: { objectId } } = await send('DOM.resolveNode', { backendNodeId });
     const page = sessionId === undefined ? this : {
       send,
-      press: chord => this.press(chord, sessionId),
-      typeKeys: keys => this.typeKeys(keys, sessionId),
+      press: (chord, _, onDispatch) => this.press(chord, sessionId, onDispatch),
+      typeKeys: (keys, _, onDispatch) => this.typeKeys(keys, sessionId, onDispatch),
     };
     try {
       return await operation(new DirectElement(page, () => objectId), true);
@@ -404,22 +413,22 @@ export class DirectPage extends EventEmitter {
     return this.send('Runtime.releaseObject', { objectId }).catch(() => {});
   }
 
-  async press(chord, sessionId) {
-    return this.#dispatchKeys(this.#keyEvents(chord), true, sessionId);
+  async press(chord, sessionId, onDispatch) {
+    return this.#dispatchKeys(this.#keyEvents(chord), true, sessionId, onDispatch);
   }
 
   // Sends every key without waiting for the previous one; Chromium dispatches a session's input in order.
-  async typeKeys(keys, sessionId) {
+  async typeKeys(keys, sessionId, onDispatch) {
     const events = keys.map(key => this.#keyEvents(key));
-    const results = await Promise.allSettled(events.map(event => this.#dispatchKeys(event, false, sessionId)));
+    const results = await Promise.allSettled(events.map(event => this.#dispatchKeys(event, false, sessionId, onDispatch)));
     const failure = results.find(result => result.status === 'rejected');
     if (failure) throw failure.reason;
   }
 
-  async #dispatchKeys([down, up], sequential, sessionId) {
-    const pressed = this.sendTo(sessionId, 'Input.dispatchKeyEvent', down);
+  async #dispatchKeys([down, up], sequential, sessionId, onDispatch) {
+    const pressed = this.sendTo(sessionId, 'Input.dispatchKeyEvent', down, onDispatch);
     if (sequential) await pressed;
-    await Promise.all([pressed, this.sendTo(sessionId, 'Input.dispatchKeyEvent', up)]);
+    await Promise.all([pressed, this.sendTo(sessionId, 'Input.dispatchKeyEvent', up, onDispatch)]);
   }
 
   #keyEvents(chord) {
@@ -484,9 +493,13 @@ class DirectElement {
   }
 
   async #call(objectId, fn, ...args) {
+    return this.#invoke(objectId, fn, args);
+  }
+
+  async #invoke(objectId, fn, args, onDispatch) {
     return evaluated(await this.page.send('Runtime.callFunctionOn', {
       objectId, functionDeclaration: fn.toString(), arguments: args.map(value => ({ value })), returnByValue: true,
-    }));
+    }, onDispatch));
   }
 
   async #use(action, timeout, state = 'visible') {
@@ -523,7 +536,7 @@ class DirectElement {
     return { x: (x1 + x2 + x3 + x4) / 4, y: (y1 + y2 + y3 + y4) / 4 };
   }
 
-  click({ timeout, force = false } = {}) {
+  click({ timeout, force = false, onDispatch } = {}) {
     return this.#use(async id => {
       const point = await this.#point(id);
       await this.page.send('Input.dispatchMouseEvent', { ...point, type: 'mouseMoved' });
@@ -548,30 +561,26 @@ class DirectElement {
         if (blocker) throw new Error('Cannot click target: obscured by ' + blocker);
       }
       await Promise.all(['mousePressed', 'mouseReleased'].map(type =>
-        this.page.send('Input.dispatchMouseEvent', { ...point, type, button: 'left', clickCount: 1 })));
+        this.page.send('Input.dispatchMouseEvent', { ...point, type, button: 'left', clickCount: 1 }, onDispatch)));
     }, timeout, force ? 'visible' : 'enabled');
   }
 
-  hover({ timeout } = {}) {
+  hover({ timeout, onDispatch } = {}) {
     return this.#use(async id => {
-      await this.page.send('Input.dispatchMouseEvent', { ...await this.#point(id), type: 'mouseMoved' });
+      await this.page.send('Input.dispatchMouseEvent', { ...await this.#point(id), type: 'mouseMoved' }, onDispatch);
     }, timeout);
   }
 
-  fill(value, { timeout } = {}) {
+  fill(value, { timeout, onDispatch } = {}) {
     return this.#use(async id => {
-      const assigned = await this.#call(id, function (value) {
+      const mode = await this.#call(id, function (value) {
         if (!this.readOnly && this.matches('input:is([type=color], [type=date], [type=datetime-local], [type=month], [type=range], [type=time], [type=week])')) {
-          this.focus();
-          const previous = this.value;
-          this.value = value;
-          if (this.value !== value) {
-            this.value = previous;
+          const input = this.cloneNode();
+          input.value = value;
+          if (input.value !== value) {
             throw new Error('Invalid value for ' + this.type + ' input: ' + value);
           }
-          this.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
-          this.dispatchEvent(new Event('change', { bubbles: true }));
-          return true;
+          return 'assign';
         }
         if (this.readOnly || !(this.isContentEditable || this.matches('textarea, input:not([type]), input:is([type=text], [type=search], [type=url], [type=tel], [type=email], [type=password], [type=number])'))) {
           throw new Error('Target is not an editable text field');
@@ -584,42 +593,55 @@ class DirectElement {
           getSelection().addRange(range);
         } else this.select();
       }, value);
-      if (assigned) return;
-      if (value) await this.page.send('Input.insertText', { text: value });
-      else await this.page.press('Backspace');
+      if (mode === 'assign') {
+        await this.#invoke(id, function (value) {
+          this.focus();
+          this.value = value;
+          this.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
+          this.dispatchEvent(new Event('change', { bubbles: true }));
+        }, [value], onDispatch);
+      } else if (value) await this.page.send('Input.insertText', { text: value }, onDispatch);
+      else await this.page.press('Backspace', undefined, onDispatch);
     }, timeout, 'enabled');
   }
 
-  pressSequentially(text, { timeout } = {}) {
+  pressSequentially(text, { timeout, onDispatch } = {}) {
     return this.#use(async id => {
       await this.page.send('DOM.focus', { objectId: id });
       const keys = Array.from(text, char => char === '\n' ? 'Enter' : char === '\t' ? 'Tab' : char);
       for (let start = 0; start < keys.length; start += typingBatch) {
-        await this.page.typeKeys(keys.slice(start, start + typingBatch));
+        await this.page.typeKeys(keys.slice(start, start + typingBatch), undefined, onDispatch);
       }
     }, timeout, 'enabled');
   }
 
   type(text, options) { return this.pressSequentially(text, options); }
 
-  press(key, { timeout } = {}) {
+  press(key, { timeout, onDispatch } = {}) {
     return this.#use(async id => {
       await this.page.send('DOM.focus', { objectId: id });
-      await this.page.press(key);
+      await this.page.press(key, undefined, onDispatch);
     }, timeout, 'enabled');
   }
 
-  selectOption(value, { timeout } = {}) {
-    return this.#use(id => this.#call(id, function (value) {
-      if (this.localName !== 'select') throw new Error('Target is not a select element');
-      const enabled = [...this.options].filter(option => !option.disabled && !option.closest('optgroup')?.disabled);
-      const option = enabled.find(option => option.value === value) ?? enabled.find(option => option.label === value);
-      if (!option) throw new Error('No enabled option with value: ' + value);
-      this.selectedIndex = option.index;
-      this.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
-      this.dispatchEvent(new Event('change', { bubbles: true }));
-      return [this.value];
-    }, value), timeout, 'enabled');
+  selectOption(value, { timeout, onDispatch, onRejected } = {}) {
+    return this.#use(async id => {
+      const result = await this.#invoke(id, function (value) {
+        if (this.localName !== 'select') return 'Target is not a select element';
+        const enabled = [...this.options].filter(option => !option.disabled && !option.closest('optgroup')?.disabled);
+        const option = enabled.find(option => option.value === value) ?? enabled.find(option => option.label === value);
+        if (!option) return 'No enabled option with value: ' + value;
+        this.selectedIndex = option.index;
+        this.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
+        this.dispatchEvent(new Event('change', { bubbles: true }));
+        return [this.value];
+      }, [value], onDispatch);
+      if (typeof result === 'string') {
+        onRejected?.();
+        throw new Error(result);
+      }
+      return result;
+    }, timeout, 'enabled');
   }
 
   innerText({ timeout } = {}) {

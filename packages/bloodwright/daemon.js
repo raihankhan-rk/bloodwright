@@ -8,7 +8,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { operationTimeout } from './launcher.js';
-import { SessionManager } from './session.js';
+import { actionError, isAction, SessionManager } from './session.js';
 
 const windows = process.platform === 'win32';
 const exec = promisify(execFile);
@@ -327,7 +327,7 @@ export async function startDaemonServer({ daemonDir, idleTimeoutMs } = {}) {
       }
       if (!socket.destroyed) socket.write(serializeResponse({ id, result: result ?? null }) + '\n');
     } catch (error) {
-      if (!socket.destroyed) socket.write(JSON.stringify({ id, error: { message: error.message } }) + '\n');
+      if (!socket.destroyed) socket.write(JSON.stringify({ id, error: { message: error.message }, outcome: error.outcome }) + '\n');
     } finally {
       active--;
       if (stopRequested) {
@@ -411,15 +411,20 @@ async function request(dir, method, params, timeout) {
   return new Promise((done, reject) => {
     const socket = createConnection(options);
     const timer = timeout && setTimeout(() => finish(new Error('Daemon request timed out: ' + method)), timeout);
+    let sent = false;
     function finish(error, result) {
       clearTimeout(timer);
       socket.destroy();
-      if (error) reject(error);
+      if (error) reject(sent && isAction(method) && !error.outcome
+        ? actionError(method, params, error, { dispatched: true }) : error);
       else done(result);
     }
     let buffer = '';
     socket.setEncoding('utf8');
-    socket.once('connect', () => socket.write(payload));
+    socket.once('connect', () => {
+      sent = true;
+      socket.write(payload);
+    });
     socket.on('error', finish);
     socket.on('close', () => finish(new Error('Daemon disconnected before responding')));
     socket.on('data', (chunk) => {
@@ -429,7 +434,7 @@ async function request(dir, method, params, timeout) {
       try {
         const response = JSON.parse(buffer.slice(0, newline));
         if (response.id !== id) throw new Error('Mismatched daemon response');
-        if (response.error) throw new Error(response.error.message);
+        if (response.error) throw Object.assign(new Error(response.error.message), { outcome: response.outcome });
         finish(null, response.result);
       } catch (error) {
         finish(error);
@@ -474,10 +479,16 @@ export async function sendDaemonRequest(method, params = {}, { daemonDir, autoSt
   try {
     return await request(dir, method, params, timeout);
   } catch (error) {
-    if (!autoStart || !unavailable(error)) throw error;
+    if (!autoStart || !unavailable(error)) {
+      throw error.outcome || !isAction(method) ? error : actionError(method, params, error);
+    }
   }
-  await ensureDaemon({ daemonDir: dir });
-  return request(dir, method, params, timeout);
+  try {
+    await ensureDaemon({ daemonDir: dir });
+    return await request(dir, method, params, timeout);
+  } catch (error) {
+    throw error.outcome || !isAction(method) ? error : actionError(method, params, error);
+  }
 }
 
 export async function stopDaemon({ daemonDir } = {}) {

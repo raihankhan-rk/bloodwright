@@ -165,6 +165,10 @@ pub fn main() -> u8
     if (verb == "--help" || verb == "-h") && std.sys.Env.arg(1) is .None {
         return print_line(help_text())
     }
+    // Without --native, `mcp` goes to cli.js, which has every tool.
+    if verb == "mcp" && std.sys.Env.arg(1) == .Some("--native") && std.sys.Env.arg(2) is .None {
+        return serve()
+    }
     if verb != "probe" {
         let args: Vec<str> = Vec.new()
         let i = 0u64

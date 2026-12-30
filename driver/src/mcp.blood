@@ -1,0 +1,497 @@
+namespace bloodwright
+
+// An opt-in MCP server that drives Chromium itself over `--remote-debugging-pipe`. It serves a
+// subset of packages/bloodwright/mcp.js with one session and one tab. Snapshot text and page
+// scripts must match snapshot.js and direct-session.js.
+
+priv fn q(value: str) -> str { std.json.encode(value) }
+
+// ---- JSON reading ----
+
+priv fn dig(cursor: std.json.Cursor, path: [str]) -> Option<str> {
+    if path.len() == 0u64 {
+        let .Ok(raw) = try std.json.Cursor.raw(cursor) else { return .None }
+        let .Ok(text) = try std.bytes.to_str(raw) else { return .None }
+        return .Some(text.clone())
+    }
+    let .Ok(found) = try std.json.Cursor.get_field(cursor, path[0u64]) else { return .None }
+    let .Some(next) = found else { return .None }
+    dig(next, path[1u64..path.len()])
+}
+
+// The raw JSON text of the value at `path`.
+priv fn at(json: str, path: [str]) -> Option<str> {
+    let bytes = std.bytes.of_str(json)
+    dig(std.json.Cursor.new(bytes.view_of()), path)
+}
+
+// The decoded string held by raw JSON text, if it is a string.
+priv fn string_of(raw: str) -> Option<str> {
+    if !raw.starts_with("\"") { return .None }
+    let .Ok(value) = try std.json.decode<str>(raw) else { return .None }
+    .Some(move value)
+}
+
+priv fn get_str(json: str, path: [str]) -> Option<str> {
+    let .Some(raw) = at(json, path) else { return .None }
+    string_of(raw)
+}
+
+priv fn get_u64(json: str, path: [str]) -> Option<u64> {
+    let .Some(raw) = at(json, path) else { return .None }
+    let number: Option<u64> = try std.num.parse_u64(raw)
+    number
+}
+
+priv fn elements(json: str) -> Vec<str> {
+    let list: Vec<str> = Vec.new()
+    let bytes = std.bytes.of_str(json)
+    let cursor = std.json.Cursor.new(bytes.view_of())
+    loop {
+        let .Ok(step) = try std.json.Cursor.next_elem(mut cursor) else { break }
+        let .Some(element) = step else { break }
+        let .Ok(raw) = try std.json.Cursor.raw(element) else { break }
+        let .Ok(text) = try std.bytes.to_str(raw) else { break }
+        list.push(text.clone())
+    }
+    list
+}
+
+priv fn keys(json: str) -> Vec<str> {
+    let list: Vec<str> = Vec.new()
+    let bytes = std.bytes.of_str(json)
+    let cursor = std.json.Cursor.new(bytes.view_of())
+    loop {
+        let .Ok(step) = try std.json.Cursor.next_field(mut cursor) else { break }
+        let .Some(field) = step else { break }
+        let .Ok(key) = try std.bytes.to_str(field.key_raw) else { break }
+        list.push(key.clone())
+    }
+    list
+}
+
+// ---- Snapshot text, as snapshot.js formats it ----
+
+priv struct Node {
+    id: str,
+    parent: str,
+    role: str,
+    name: str,
+    value: Option<str>,
+    ignored: bool,
+    focusable: bool,
+    states: str,
+    backend: Option<u64>,
+    child_ids: Vec<str>,
+}
+
+priv struct Ref { backend: u64, ref: str }
+
+priv struct Tree { lines: Vec<str>, refs: Vec<Ref>, total: u64 }
+
+priv fn parse_node(json: str) -> Node {
+    let focusable = false
+    let flags: Map<str, str> = Map.new()
+    for property in elements(at(json, ["properties"]) ?? "[]") {
+        let name = get_str(property, ["name"]) ?? ""
+        let value = at(property, ["value", "value"]) ?? ""
+        if name == "focusable" { focusable = value == "true" }
+        flags.insert(move name, move value)
+    }
+    let states = ""
+    for state in ["focused", "checked", "disabled", "expanded", "selected", "pressed"] {
+        let flag = flags.lookup(state.clone()) ?? ""
+        if flag == "true" || flag == "\"true\"" {
+            states.push(" [$state]")
+        } else if flag == "\"mixed\"" {
+            states.push(" [$state=mixed]")
+        }
+    }
+    let value: Option<str> = .None
+    if at(json, ["value", "value"]) is .Some(raw) {
+        if raw != "null" { value = .Some(string_of(raw) ?? raw.clone()) }
+    }
+    let child_ids: Vec<str> = Vec.new()
+    for child in elements(at(json, ["childIds"]) ?? "[]") { child_ids.push(string_of(child) ?? "") }
+    Node {
+        id: get_str(json, ["nodeId"]) ?? "",
+        parent: get_str(json, ["parentId"]) ?? "",
+        role: get_str(json, ["role", "value"]) ?? "none",
+        name: get_str(json, ["name", "value"]) ?? "",
+        value: move value,
+        ignored: (at(json, ["ignored"]) ?? "") == "true",
+        focusable,
+        states: move states,
+        backend: get_u64(json, ["backendDOMNodeId"]),
+        child_ids: move child_ids,
+    }
+}
+
+priv fn interactive_role(role: str) -> bool {
+    let roles = [
+        "button", "link", "textbox", "searchbox", "checkbox", "radio", "combobox", "listbox",
+        "option", "menuitem", "menuitemcheckbox", "menuitemradio", "tab", "switch", "slider",
+        "spinbutton", "treeitem",
+    ]
+    for candidate in roles {
+        if candidate == role { return true }
+    }
+    false
+}
+
+priv fn structural(role: str) -> bool { role == "none" || role == "presentation" || role == "InlineTextBox" }
+
+priv fn is_space(c: u32) -> bool {
+    c == 32u32 || (c >= 9u32 && c <= 13u32) || c == 160u32 || c == 5760u32 || (c >= 8192u32 && c <= 8202u32)
+        || c == 8232u32 || c == 8233u32 || c == 8239u32 || c == 8287u32 || c == 12288u32 || c == 65279u32
+}
+
+priv fn normalize(text: str) -> str {
+    let out = ""
+    let gap = false
+    for c in text.chars() {
+        if is_space(c) {
+            gap = out.len() > 0u64
+        } else {
+            if gap { out.push(" ") }
+            gap = false
+            std.text.push_char(mut out, c)
+        }
+    }
+    out
+}
+
+priv fn visible(text: str) -> bool {
+    for c in text.chars() {
+        if c == 10u32 || !is_space(c) { return true }
+    }
+    false
+}
+
+// The static text below a node, or `None` when something else there gets its own line.
+priv fn text_children(nodes: [Node], children: [Vec<u64>], node: u64) -> Option<Vec<u64>> {
+    let texts: Vec<u64> = Vec.new()
+    let pending: Vec<u64> = Vec.new()
+    let i = children[node].len()
+    while i > 0u64 {
+        i = i - 1u64
+        pending.push(children[node][i])
+    }
+    while pending.len() > 0u64 {
+        let .Ok(child) = try pending.pop() else { break }
+        let role = nodes[child].role.clone()
+        if role == "StaticText" && !nodes[child].ignored {
+            texts.push(child)
+            continue
+        }
+        if !nodes[child].ignored && !structural(role) && (role != "generic" || nodes[child].name != "") {
+            return .None
+        }
+        let j = children[child].len()
+        while j > 0u64 {
+            j = j - 1u64
+            pending.push(children[child][j])
+        }
+    }
+    .Some(move texts)
+}
+
+priv struct Visit { node: u64, depth: u64 }
+
+priv fn format_tree(nodes: [Node], interactive: bool) -> Tree {
+    let index: Map<str, u64> = Map.new()
+    for i in 0..nodes.len() { index.insert(nodes[i].id.clone(), i) }
+    let children: Vec<Vec<u64>> = Vec.new()
+    let listed: Vec<bool> = Vec.filled(nodes.len(), false)
+    let linked: Vec<Set<u64>> = Vec.new()
+    for i in 0..nodes.len() {
+        let list: Vec<u64> = Vec.new()
+        let seen: Set<u64> = Set.new()
+        for id in nodes[i].child_ids {
+            if index.lookup(id.clone()) is .Some(child) {
+                if seen.insert(child) { list.push(child) }
+            }
+        }
+        children.push(move list)
+        linked.push(move seen)
+    }
+    for i in 0..nodes.len() {
+        if index.lookup(nodes[i].parent.clone()) is .Some(parent) {
+            if linked[parent].insert(i) { children[parent].push(i) }
+        }
+    }
+    for list in children {
+        for child in list { listed[child] = true }
+    }
+
+    let lines: Vec<str> = Vec.new()
+    let refs: Vec<Ref> = Vec.new()
+    let total = 0u64
+    let visited: Vec<bool> = Vec.filled(nodes.len(), false)
+    let pending: Vec<Visit> = Vec.new()
+    let r = nodes.len()
+    while r > 0u64 {
+        r = r - 1u64
+        if !listed[r] { pending.push(Visit { node: r, depth: 0u64 }) }
+    }
+    while pending.len() > 0u64 {
+        let .Ok(visit) = try pending.pop() else { break }
+        let i = visit.node
+        if visited[i] { continue }
+        visited[i] = true
+        let role = nodes[i].role.clone()
+        let name = nodes[i].name.clone()
+        let actionable = interactive_role(role) || nodes[i].focusable
+        let identifiable = actionable || role == "heading" || role == "img" || role == "cell"
+        let referable = identifiable && nodes[i].backend is .Some(_)
+        let emit = !nodes[i].ignored && !structural(role) && (role != "generic" || name != "")
+            && (role != "StaticText" || visible(name)) && (!interactive || (actionable && referable))
+
+        let inline = ""
+        if emit && !interactive && role != "StaticText" {
+            if text_children(nodes, children, i) is .Some(texts) {
+                let raw = ""
+                let direct = true
+                for child in texts {
+                    raw.push(nodes[child].name)
+                    if !children[i].contains(child) { direct = false }
+                }
+                let text = normalize(raw)
+                let has_value = nodes[i].value is .Some(_)
+                if name == "" && !has_value && text != "" && direct { inline = raw.clone() }
+                if texts.len() > 0u64 && (inline != "" || text == normalize(name)
+                    || text == normalize(nodes[i].value.clone() ?? "")) {
+                    for child in texts { visited[child] = true }
+                }
+            }
+        }
+
+        if emit {
+            total = total + 1u64
+            let line = ""
+            for _ in 0..visit.depth { line.push("  ") }
+            line.push("- $role")
+            if name != "" {
+                line.push(" ")
+                line.push(q(name))
+            }
+            if referable {
+                let backend = nodes[i].backend ?? 0u64
+                let number = refs.len() + 1u64
+                let ref = "e$number"
+                line.push(" [ref=$ref]")
+                refs.push(Ref { backend, ref: move ref })
+            }
+            line.push(nodes[i].states)
+            if nodes[i].value is .Some(value) {
+                line.push(" value=")
+                line.push(q(value))
+            }
+            if inline != "" {
+                line.push(": ")
+                line.push(q(inline))
+            }
+            lines.push(move line)
+        }
+
+        let deeper = if !interactive && emit { visit.depth + 1u64 } else { visit.depth }
+        let c = children[i].len()
+        while c > 0u64 {
+            c = c - 1u64
+            pending.push(Visit { node: children[i][c], depth: deeper })
+        }
+    }
+    Tree { lines: move lines, refs: move refs, total }
+}
+
+priv struct Delta { text: str, changed: bool }
+
+priv fn diff_lines(before: [str], after: [str]) -> Delta {
+    let start = 0u64
+    let before_end = before.len()
+    let after_end = after.len()
+    while start < before_end && start < after_end && before[start] == after[start] { start = start + 1u64 }
+    if start == before_end && start == after_end { return Delta { text: "(no changes)", changed: false } }
+    while before_end > start && after_end > start && before[before_end - 1u64] == after[after_end - 1u64] {
+        before_end = before_end - 1u64
+        after_end = after_end - 1u64
+    }
+    let n = before_end - start
+    let m = after_end - start
+    let width = m + 1u64
+    let size = (n + 1u64) * width
+    let usable = n > 0u64 && m > 0u64 && size <= 4000000u64
+    let lcs: Vec<u64> = Vec.filled(if usable { size } else { 0u64 }, 0u64)
+    if usable {
+        let i = n
+        while i > 0u64 {
+            i = i - 1u64
+            let j = m
+            while j > 0u64 {
+                j = j - 1u64
+                let cell = i * width + j
+                lcs[cell] = if before[start + i] == after[start + j] {
+                    1u64 + lcs[cell + width + 1u64]
+                } else {
+                    std.num.max(lcs[cell + width], lcs[cell + 1u64])
+                }
+            }
+        }
+    }
+    let out: Vec<str> = Vec.new()
+    let separator = false
+    let i = 0u64
+    let j = 0u64
+    while i < n || j < m {
+        if i < n && j < m && before[start + i] == after[start + j] {
+            i = i + 1u64
+            j = j + 1u64
+            separator = true
+            continue
+        }
+        if separator && out.len() > 0u64 { out.push("...") }
+        separator = false
+        let cell = i * width + j
+        if i < n && (j == m || !usable || lcs[cell + width] >= lcs[cell + 1u64]) {
+            let line = before[start + i].clone()
+            out.push("- $line")
+            i = i + 1u64
+        } else {
+            let line = after[start + j].clone()
+            out.push("+ $line")
+            j = j + 1u64
+        }
+    }
+    Delta { text: std.text.join(out, "\n"), changed: true }
+}
+
+// ---- CDP over the debugging pipe ----
+
+priv struct Browser {
+    chrome: std.sys.IoChild,
+    pending: std.bytes.Bytes,
+    loads: Vec<str>,
+    profile: str,
+    next: u64,
+    tab: str,
+}
+
+priv fn send_message(mut browser: Browser, method: str, params: str, session: str) -> Result<u64, str> {
+    browser.next = browser.next + 1u64
+    let id = browser.next
+    let name = q(method)
+    let target = if session == "" { "" } else {
+        let encoded = q(session)
+        ",\"sessionId\":$encoded"
+    }
+    let message = std.bytes.of_str("{\"id\":$id,\"method\":$name,\"params\":$params$target}")
+    message.push(0u8)
+    let .Ok(_) = try std.sys.IoChild.write_all(mut browser.chrome, message) else {
+        return .Err("Browser disconnected")
+    }
+    .Ok(id)
+}
+
+priv fn next_message(mut browser: Browser) -> Result<str, str> needs { std.sys.Clock } {
+    let scanned = 0u64
+    loop {
+        let size = browser.pending.len()
+        while scanned < size && browser.pending.view_of()[scanned] != 0u8 { scanned = scanned + 1u64 }
+        if scanned < size {
+            let .Ok(text) = try std.bytes.to_str(browser.pending.view_of()[0..scanned]) else {
+                return .Err("Invalid browser message")
+            }
+            let message = text.clone()
+            let rest = std.bytes.Bytes.new()
+            rest.push_bytes(browser.pending.view_of()[(scanned + 1u64)..size])
+            browser.pending = move rest
+            return .Ok(move message)
+        }
+        let .Ok(n) = try std.sys.IoChild.read_stdout_within(mut browser.chrome, mut browser.pending, 30000000000u64) else {
+            return .Err("Timed out waiting for the browser")
+        }
+        if n == 0u64 { return .Err("Browser disconnected") }
+    }
+}
+
+priv fn handle_event(mut browser: Browser, message: str) {
+    let method = get_str(message, ["method"]) ?? ""
+    if method == "Page.javascriptDialogOpening" {
+        let session = get_str(message, ["sessionId"]) ?? ""
+        let _ = send_message(mut browser, "Page.handleJavaScriptDialog", "{\"accept\":false}", session)
+    } else if method == "Page.lifecycleEvent" && get_str(message, ["params", "name"]) == .Some("load") {
+        browser.loads.push(get_str(message, ["params", "loaderId"]) ?? "")
+    }
+}
+
+// The raw `result` of one command.
+priv fn call(mut browser: Browser, method: str, params: str) -> Result<str, str> needs { std.sys.Clock } {
+    let session = browser.tab.clone()
+    let id = send_message(mut browser, method, params, session)?
+    loop {
+        let message = next_message(mut browser)?
+        // Responses start with their id; events start with their method.
+        if message.starts_with("{\"id\":") {
+            if get_u64(message, ["id"]) != .Some(id) { continue }
+            if get_str(message, ["error", "message"]) is .Some(error) { return .Err(error.clone()) }
+            return .Ok(at(message, ["result"]) ?? "{}")
+        }
+        handle_event(mut browser, message)
+    }
+}
+
+// A `Runtime` result, failing with the page's exception.
+priv fn evaluated(mut browser: Browser, method: str, params: str) -> Result<str, str> needs { std.sys.Clock } {
+    let response = call(mut browser, method, params)?
+    if at(response, ["exceptionDetails"]) is .Some(details) {
+        return .Err(get_str(details, ["exception", "description"]) ?? get_str(details, ["text"]) ?? "Script failed")
+    }
+    .Ok(at(response, ["result"]) ?? "{}")
+}
+
+priv fn evaluate(mut browser: Browser, expression: str) -> Result<str, str> needs { std.sys.Clock } {
+    let source = q(expression)
+    evaluated(mut browser, "Runtime.evaluate", "{\"expression\":$source,\"awaitPromise\":true}")
+}
+
+// Calls a function on a remote object with JSON arguments, returning the result by value.
+priv fn call_on(mut browser: Browser, object: str, function: str, arguments: str) -> Result<str, str>
+    needs { std.sys.Clock }
+{
+    let id = q(object)
+    let source = q(function)
+    evaluated(mut browser, "Runtime.callFunctionOn",
+        "{\"objectId\":$id,\"functionDeclaration\":$source,\"arguments\":[$arguments],\"returnByValue\":true,\"awaitPromise\":true}")
+}
+
+priv fn release(mut browser: Browser, object: str) needs { std.sys.Clock } {
+    let id = q(object)
+    let _ = call(mut browser, "Runtime.releaseObject", "{\"objectId\":$id}")
+}
+
+priv fn close_browser(move browser: Browser) needs { std.sys.Process, std.sys.Fs } {
+    let Browser { chrome, profile, .. } = browser
+    std.sys.IoChild.abort(move chrome)
+    let _ = try std.sys.Fs.remove_tree(profile)
+}
+
+test "native snapshots format and diff like snapshot.js" {
+    let nodes = [
+        parse_node(r#"{"nodeId":"1","role":{"value":"RootWebArea"},"name":{"value":"T"},"childIds":["2"]}"#),
+        parse_node(r#"{"nodeId":"2","parentId":"1","role":{"value":"button"},"name":{"value":"Go \"now\""},"backendDOMNodeId":9,"childIds":["3"]}"#),
+        parse_node(r#"{"nodeId":"3","parentId":"2","role":{"value":"StaticText"},"name":{"value":"Go \"now\""}}"#),
+    ]
+    let tree = format_tree(nodes, false)
+    assert std.text.join(tree.lines.clone(), "\n") == "- RootWebArea \"T\"\n  - button \"Go \\\"now\\\"\" [ref=e1]"
+    assert tree.total == 2u64
+    assert diff_lines(["a", "b", "c"], ["a", "x", "c"]).text == "- b\n+ x"
+    assert diff_lines(["a"], ["a"]).text == "(no changes)"
+}
+
+test "native tool arguments are checked" {
+    assert validate("browser_open", r#"{"url":"about:blank"}"#).is_ok()
+    assert validate("browser_open", "{}").is_err()
+    assert validate("browser_click", r#"{"target":1}"#).is_err()
+    assert validate("browser_close", r#"{"extra":true}"#).is_err()
+    assert validate("browser_press", "{}").is_err()
+}

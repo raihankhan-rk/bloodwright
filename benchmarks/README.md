@@ -64,6 +64,96 @@ browser versions, runtime, CPU/memory constraints and trial spread. Trial order
 reverses on alternate runs. Three runs are a baseline, not enough on their own for
 a comparative performance claim under pstack's five-alternating-run checklist.
 
+## Agent-task cost on stock Chrome
+
+The [harness](agent-task-cost.mjs) runs five loopback-only tasks: Dashboard
+CRUD, E-commerce Cart, Settings Wizard, Modal Confirmation, and Multi-page
+Handoff. It compares Bloodwright MCP, Bloodwright's stateful CLI, and
+Playwright MCP (Playwright's own agent tools). All three run headless against
+the same stock Chrome executable, with each tool's own launch defaults.
+Each attempt starts with a fresh profile and process tree. Arms run serially
+and rotate their starting order each round. No model, API key, or network
+service is required.
+
+From the repo root on Linux with Node 22.4+, Python 3, and stock Chrome:
+
+```sh
+npm ci --ignore-scripts --prefix packages/bloodwright
+npm install --prefix /tmp/bw-bench-deps --no-audit --no-fund --save-exact \
+  @playwright/mcp@0.0.88 gpt-tokenizer@4.1.2
+node benchmarks/agent-task-cost.mjs --smoke
+node benchmarks/agent-task-cost.mjs --runs 5 --output benchmarks/agent-task-cost-results.json
+```
+
+Use `--chrome /path/to/chrome` to select a specific binary instead of
+`google-chrome` on PATH, or `--deps` to select another npm prefix. Smoke mode
+runs Dashboard CRUD and Multi-page Handoff once per arm and exits nonzero if
+any attempt fails.
+
+The fixed driver finds each action target by its accessible name and role in
+the returned accessibility snapshot, and submits the actual tool ref. It
+also reads the handoff code from the second page's snapshot. Bloodwright
+requests a fresh full snapshot on initial navigation and after following
+links to new pages, then requests diffs for same-page updates. Playwright
+uses the snapshot returned with an action when available, otherwise it asks
+for one. A trial succeeds only if the fixture HTTP server receives and
+validates the completion payload and the expected page visits. A missing
+ref, tool error, timeout, or failed verification scores as a failure without
+a retry.
+
+- **Time** is wall-clock time from cold tool startup through server
+  verification or failure. It excludes profile/fixture setup, post-run
+  tokenization, and teardown.
+- **Memory** is independently sampled peak PSS and summed RSS for the
+  tool and its browser process tree, including reparented children but
+  excluding the harness and fixture server. There is a 20 ms delay between
+  samples, so short peaks can be missed. Memory-time uses peak PSS times
+  wall-clock seconds (MiB·s), not integrated memory.
+- **Page tokens** count what the driver sees: each MCP text block or CLI
+  stdout/stderr stream, including generated code, metadata and error text
+  when returned. Each is tokenized separately with `o200k_base`; requests,
+  tool schemas, initialization, transport framing, and cleanup are excluded.
+- **Cost** applies illustrative rates of $2.50 per million page tokens and
+  $0.05 per GiB-hour: `pageTokens / 1e6 × $2.50 + MiB·s / (1024 × 3600) × $0.05`.
+  Cost per 1,000 successes is the sum of all attempt costs divided by the
+  success count, then multiplied by 1,000. Effective time, memory-time and
+  tokens use the same denominator. Failures count toward all of the sums and
+  medians; with no successes the effective values are null. The rates are a
+  scoring model, not actual spend or a claim about model billing.
+
+### Measured results
+
+Five rounds on an Ubuntu 22.04.5 x64 VM (Linux `6.8.0-1060-aws`, 4 logical
+Intel Xeon CPUs, 15,984 MiB RAM) with Node `22.12.0` and Python `3.10.12`.
+The run passed the Chrome for Testing `156.0.8078.47` binary directly with
+`--chrome`, bypassing the host's PATH wrapper. Bloodwright ran from source
+at `7a91c7c` (`0.5.1`); Playwright MCP `0.0.88` used Playwright
+`1.67.0-alpha-2026-12-17`. The [raw JSON](agent-task-cost-results.json)
+contains exact versions, rates, summaries and all 75 trial rows.
+
+| Arm | Successes | Median ms | Median peak PSS (MiB) | Median peak RSS (MiB) | Median MiB·s | Median page tokens | USD / 1,000 successes |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Bloodwright MCP | 25/25 (100%) | 403 | 203.7 | 777.1 | 81.8 | 909 | $2.113 |
+| Bloodwright CLI | 25/25 (100%) | 942 | 220.8 | 833.1 | 205.4 | 899 | $2.085 |
+| Playwright MCP | 25/25 (100%) | 3,004 | 348.9 | 1,125.6 | 1,045.5 | 3,104 | $6.608 |
+
+| Arm | Effective ms / success | Effective MiB·s / success | Effective tokens / success |
+| --- | ---: | ---: | ---: |
+| Bloodwright MCP | 418.9 | 84.8 | 844.8 |
+| Bloodwright CLI | 1,095.7 | 241.5 | 832.6 |
+| Playwright MCP | 3,408.9 | 1,185.2 | 2,636.8 |
+
+Neither Bloodwright arm lost to Playwright MCP on the aggregate metrics or
+per-task medians in this run; all three tied on completion. The Bloodwright
+CLI lost to Bloodwright MCP on time, peak PSS, peak RSS, and memory-time,
+but MCP returned more tokens and scored slightly higher in modeled cost.
+Tokens account for most of the score at these rates. Playwright includes
+generated code and other metadata alongside its snapshots, so the token
+gap measures whole responses, not just the accessibility trees. These
+results cover short, cold, scripted tasks on stock Chrome only. They do
+not establish model accuracy, general-purpose savings, or performance on
+Blood Browser.
+
 ## Stateful CLI and MCP comparison
 
 On Linux, use Node 22.4+, Python 3 (for a Linux child subreaper), and a headless

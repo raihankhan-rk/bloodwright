@@ -189,6 +189,23 @@ The [migration guide](docs/MIGRATION.md) also covers Python async, stock Java an
 
 **`bloodwright test` was 3.19× faster and used 52% less memory than stock Playwright `1.66.1` on an 80-spec suite with 4 workers.** The `0.2.0` runner finished in 4.93 s and used 723 MiB PSS on Chrome 156. On the same stock Chrome or Chromium binary, the JS/TS direct CDP path was also faster and used less memory than stock Playwright in all three Linux library workloads. The default Playwright-compatible adapter used **8–17% less memory** across those rows (16–17% on Chrome, 8–12% on Chromium), but it was faster in some workloads and slower in others.
 
+### Agent-task cost on stock Chrome
+
+Five local browser tasks, five rounds, one stock Chrome for Testing 156 binary.
+A deterministic driver acted on snapshot refs; no model was used. The cost
+score combines page tokens, time, and peak memory, and includes all attempts
+in the numerator. Every attempt in this run passed.
+
+| Tool | Successes | Median time | Median peak PSS | Median page tokens | Modeled USD / 1,000 successes |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Bloodwright MCP | 25/25 | 403 ms | 203.7 MiB | 909 | $2.113 |
+| Bloodwright CLI | 25/25 | 942 ms | 220.8 MiB | 899 | $2.085 |
+| Playwright MCP | 25/25 | 3,004 ms | 348.9 MiB | 3,104 | $6.608 |
+
+Bloodwright CLI was slower and used more memory than Bloodwright MCP, but
+returned fewer tokens and scored slightly lower in modeled cost. See the
+[method, reproduction commands, and raw data](benchmarks/README.md#agent-task-cost-on-stock-chrome).
+
 ### Test runner: `bloodwright test` (`0.2.0`)
 
 ![bloodwright test 0.2.0: 80 specs with 4 workers in 4.93 s and 723 MiB PSS, vs. 8.56 s / 1,409 MiB for the Bloodwright adapter and 15.74 s / 1,519 MiB for Playwright 1.66.1](docs/assets/benchmarks.png)

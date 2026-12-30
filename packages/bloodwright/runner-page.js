@@ -356,6 +356,7 @@ function mediaParams({ media, colorScheme, reducedMotion }) {
 export class Page extends DirectPage {
   #clock;
   #inspector;
+  #viewport;
 
   constructor(client, targetId, options, getScope) {
     super(client, targetId);
@@ -400,6 +401,7 @@ export class Page extends DirectPage {
     const page = new Page(client, targetId, options, getScope);
     try {
       const viewport = options.viewport === undefined ? { width: 1280, height: 720 } : options.viewport;
+      page.#viewport = viewport && { width: viewport.width, height: viewport.height };
       const commands = [['Runtime.enable', {}]];
       if (viewport) commands.push(['Emulation.setDeviceMetricsOverride', {
         ...viewport, deviceScaleFactor: 1, mobile: false,
@@ -464,7 +466,13 @@ export class Page extends DirectPage {
     await this.send('Emulation.setEmulatedMedia', mediaParams(this.media));
   }
 
+  viewportSize() {
+    if (arguments.length) throw new TypeError('page.viewportSize() takes no arguments');
+    return this.#viewport && { ...this.#viewport };
+  }
+
   async setViewportSize({ width, height }) {
+    this.#viewport = { width, height };
     await this.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
   }
 

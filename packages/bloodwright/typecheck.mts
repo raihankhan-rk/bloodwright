@@ -100,6 +100,8 @@ fastTest.describe('lightweight runner types', () => {
     await page.reload({ timeout: 1_000 });
     await page.emulateMedia({ colorScheme: 'dark', reducedMotion: null });
     await page.setViewportSize({ width: 1, height: 1 });
+    const viewport: { width: number; height: number } | null = page.viewportSize();
+    fastExpect(viewport?.width).toBe(1);
     await page.addInitScript((name: string) => name, 'x');
     const clock: Clock = page.clock;
     await clock.install({ time: new Date() });

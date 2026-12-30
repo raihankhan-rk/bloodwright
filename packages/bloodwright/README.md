@@ -108,11 +108,13 @@ With multiple workers, independent tests are assigned to the next available work
 
 The supported subset includes:
 
-- Page: `emulateMedia` (`colorScheme`, `reducedMotion`, `media`), `setViewportSize`, `addInitScript`, `waitForFunction`, `mouse`, `keyboard.press`, `down`, `up`, `type`, and `insertText`.
+- Page: `emulateMedia` (`colorScheme`, `reducedMotion`, `media`), `viewportSize`, `setViewportSize`, `addInitScript`, `waitForFunction`, `mouse`, and `keyboard.press`, `down`, `up`, `type`, and `insertText`.
 - Clock: `page.clock.install`, `fastForward`, `runFor`, `pauseAt`, `resume`, `setFixedTime`, and `setSystemTime`. The fake clock persists across page navigations.
 - Locator: `hover`, `focus`, `evaluate`, `boundingBox`, `pressSequentially`, `all`, and `setInputFiles`, alongside the actions and queries declared in the package types.
 - Matchers: `toBeNull`, `toBeGreaterThan`, `toBeGreaterThanOrEqual`, `toBeLessThan`, `toMatchObject`, `toBeAttached`, `toBeFocused`, `toHaveCSS`, `expect(callback).toPass`, and `expect.poll`, among others.
 - TypeScript: `enum` and `const enum` declarations work in specs and imported TypeScript modules without extra Node flags.
+
+`page.viewportSize()` synchronously returns the configured `{ width, height }` (1280 × 720 by default). With `test.use({ viewport: null })` it returns `null` until you call `page.setViewportSize()`. It takes no arguments and does not measure the browser window.
 
 With `--workers` above 1, `--share-browser` runs every worker against one browser process instead of one each. Workers still give every test its own BrowserContext, and reach the browser through the runner's private CDP pipe, so no debugging port opens. A browser crash then fails the tests of every worker.
 

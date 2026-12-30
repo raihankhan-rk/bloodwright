@@ -22,6 +22,7 @@
   <a href="#how-it-works">How it works</a> ·
   <a href="#benchmarks">Benchmarks</a> ·
   <a href="docs/MIGRATION.md">Migration</a> ·
+  <a href="docs/BROWSER_SUPPORT.md">Browser support</a> ·
   <a href="#limitations-and-caveats">Limitations</a> ·
   <a href="#contribute">Contribute</a>
 </p>
@@ -254,7 +255,7 @@ The default adapter still uses Playwright's driver. It launches local Chrome and
 - **Protocol fidelity:** CDP attachment (Blood Browser, `cdpUrl`) is slower on busy pages and has lower fidelity than Playwright's native protocol. Bloodwright does not ship a Playwright-protocol server, and a CDP URL is not a Playwright Test `connect` endpoint.
 - **Direct CDP:** You get protocol commands, not Playwright locators, auto-waiting, or assertions.
 
-See the [compatibility limits](docs/MIGRATION.md#compatibility-limits) and [parity roadmap](docs/ARCHITECTURE.md).
+See [tested browser support](docs/BROWSER_SUPPORT.md), the [compatibility limits](docs/MIGRATION.md#compatibility-limits), and the [parity roadmap](docs/ARCHITECTURE.md).
 
 ## Contribute
 

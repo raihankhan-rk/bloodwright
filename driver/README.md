@@ -43,9 +43,10 @@ With a daemon already running, the binary itself serves `open`, `snapshot [--dif
 `click [--force]`, `fill`, `type`, `press`, `hover`, `select`, `text`, `eval`, `back`, `forward`,
 `reload`, `close`, `--session` and `--help`. Every other command or option, and
 the first command that has to start the daemon, runs `node cli.js` with the same
-arguments. A build inside a checkout finds `cli.js` itself on Linux; elsewhere set
+arguments. A build in `driver/` or `driver/build/` finds the checkout's `cli.js` on
+Linux and macOS, including when invoked through the installer symlink. Elsewhere set
 `BLOODWRIGHT_NODE_CLI` to its path. It only talks to a daemon owned by the same
-user. `open --profile <dir>` is forwarded to the Node CLI. Linux is the only platform tested.
+user. `open --profile <dir>` is forwarded to the Node CLI.
 
 ## Native MCP server
 

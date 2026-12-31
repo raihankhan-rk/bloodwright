@@ -240,12 +240,22 @@ priv fn exchange(socket: std.os.Fd, request: Request) -> Result<str, str>
     }
 }
 
+priv fn executable_path() -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    if std.os.target() is .Linux {
+        if (try std.sys.Fs.read_link("/proc/self/exe")) is .Ok(path) { return .Some(path.clone()) }
+    }
+    let .Some(bytes) = std.sys.Env.arg0_bytes() else { return .None }
+    let .Ok(name) = try std.bytes.to_str(bytes.view_of()) else { return .None }
+    let .Some(path) = std.sys.which(name, .BinaryOnly) else { return .None }
+    if (try std.sys.Fs.resolve(path)) is .Ok(real) { .Some(real.clone()) } else { .None }
+}
+
 priv fn node_cli() -> Option<str> needs { std.sys.Env, std.sys.Fs } {
     if std.sys.Env.var("BLOODWRIGHT_NODE_CLI") is .Some(path) {
         return .Some(move path)
     }
     // A build in driver/ or driver/build/ finds the checkout it came from.
-    let .Ok(exe) = try std.sys.Fs.read_link("/proc/self/exe") else { return .None }
+    let .Some(exe) = executable_path() else { return .None }
     let dir = std.path.parent(exe) ?? ""
     for relative in ["../packages/bloodwright/cli.js", "../../packages/bloodwright/cli.js"] {
         let path = "$dir/$relative"

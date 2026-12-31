@@ -106,6 +106,9 @@ test('native MCP server answers like mcp.js', { skip }, async t => {
   await same('browser_select', { target: 'select', value: 'Pro' });
   await same('browser_select', { target: 'select', value: 'missing' });
   await same('browser_wait', { target: 0 });
+  const waited = await server.call('browser_wait', { target: 0 });
+  assert.deepEqual(waited.content, [{ type: 'text', text: 'OK' }]);
+  assert.equal(waited.structuredContent.outcome.status, 'succeeded');
   await same('browser_click', { target: ref('Save'), snapshot: 'diff' });
   await same('browser_snapshot', { diff: true });
   await same('browser_text', { target: '#out' });

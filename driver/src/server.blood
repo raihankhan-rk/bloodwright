@@ -1273,6 +1273,27 @@ priv fn tool_error(tool: str, args: str, message: str) -> Answer {
     Answer { text: move text, failed: true }
 }
 
+priv fn tool_result(tool: str, answer: Answer) -> str {
+    let text = answer.text.clone()
+    let extra = if answer.failed {
+        ",\"isError\":true"
+    } else if tool.starts_with("browser_") && action_arguments(tool[8u64..tool.len]) is .Some(_) {
+        let fields: Vec<str> = Vec.new()
+        for key in keys(answer.text) {
+            if key == "outcome" { continue }
+            let value = at(answer.text, [key.clone()]) ?? "null"
+            let name = q(key)
+            fields.push("$name:$value")
+        }
+        let payload = std.text.join(fields, ",")
+        text = if payload == "" { "OK" } else { "{$payload}" }
+        let structured = answer.text.clone()
+        ",\"structuredContent\":$structured"
+    } else { "" }
+    let encoded = q(text)
+    "{\"content\":[{\"type\":\"text\",\"text\":$encoded}]$extra}"
+}
+
 // The reply to one line: a request, a batch of up to 32, or "" when there is nothing to say.
 priv fn answer_line(mut server: Server, line: str) -> str
     needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock }
@@ -1315,13 +1336,12 @@ priv fn respond(mut server: Server, line: str) -> str
         result = "{\"tools\":[$tools]}"
     } else if method == "tools/call" {
         let params = at(line, ["params"]) ?? "{}"
+        let tool = get_str(params, ["name"]) ?? ""
         let answer = match tool_call(mut server, params) {
             .Ok(answer) => move answer
-            .Err(message) => tool_error(get_str(params, ["name"]) ?? "", at(params, ["arguments"]) ?? "{}", message)
+            .Err(message) => tool_error(tool, at(params, ["arguments"]) ?? "{}", message)
         }
-        let text = q(answer.text)
-        let error = if answer.failed { ",\"isError\":true" } else { "" }
-        result = "{\"content\":[{\"type\":\"text\",\"text\":$text}]$error}"
+        result = tool_result(tool, answer)
     } else {
         return rpc_error(id, "-32601", "Method not found")
     }

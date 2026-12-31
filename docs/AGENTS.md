@@ -12,7 +12,7 @@ The skill drives the `bloodwright` command line and explains how to install it.
 
 ## Action outcomes
 
-Open, click, fill, type, press, hover, select, back, forward, reload and wait return an `outcome` with `status`, `retrySafe` and `evidence`. Read it in CLI `--json` output, in the JSON text from either MCP server, or on the Node `SessionManager` result (on errors, read `ActionError.outcome`). MCP action errors also set `isError`; CLI action errors exit nonzero.
+Open, click, fill, type, press, hover, select, back, forward, reload and wait return an `outcome` with `status`, `retrySafe` and `evidence`. Read it in CLI `--json` output, in `structuredContent.outcome` on successful Node MCP responses (and in the JSON text on MCP errors, batches, and native MCP responses), or on the Node `SessionManager` result (on errors, read `ActionError.outcome`). MCP action errors also set `isError`; CLI action errors exit nonzero.
 
 | Status | Retry safe? | Meaning |
 | --- | --- | --- |

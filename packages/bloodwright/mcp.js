@@ -267,6 +267,10 @@ async function callTool(manager, defaults, policy, params) {
       }
       return textResult('Saved screenshot to ' + result.path);
     }
+    if (result && typeof result === 'object' && result.outcome) {
+      const { outcome: _outcome, ...payload } = result;
+      return { ...textResult(Object.keys(payload).length ? serialize(payload) : 'OK'), structuredContent: result };
+    }
     return textResult(result === undefined ? 'OK' : serialize(result));
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);

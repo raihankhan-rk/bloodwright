@@ -164,7 +164,7 @@ for (const [label, command, args] of [
       const reply = JSON.parse(value);
       assert.equal(reply.id, id);
       assert.equal(reply.result.isError, isError);
-      return JSON.parse(reply.result.content[0].text).outcome;
+      return reply.result.structuredContent?.outcome ?? JSON.parse(reply.result.content[0].text).outcome;
     };
     verify(await action('open', { url }), 'succeeded', 'open', url);
     verify(await action('wait', { target: 0 }), 'succeeded', 'wait', '0', false);

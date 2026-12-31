@@ -854,11 +854,13 @@ export class SessionManager {
       throw new Error('invalid-checkpoint-options');
     }
     const { budgetMs, maxAttempts, ttlMs, verify } = checkpointOptions(checkpoint, steps);
+    try { operationTimeout(timeout); }
+    catch { throw new Error('invalid-checkpoint-options'); }
     for (const step of steps) {
       if (['open', 'back', 'forward', 'reload'].includes(step.action) || parseRef(step.target)) {
         throw new Error('invalid-checkpoint-options');
       }
-      try { validateAction(step.action, { timeout, ...step }); }
+      try { validateAction(step.action, step); }
       catch { throw new Error('invalid-checkpoint-options'); }
     }
     const current = this.#sessions.get(session);
@@ -867,7 +869,7 @@ export class SessionManager {
     if (this.#runTraces.has(session)) throw new Error('checkpoint-trace-active');
     const owner = current.lifetime.signal;
     const store = this.#checkpoints ??= new CheckpointStore(this.#checkpointMaxEntries);
-    const resuming = Object.hasOwn(options, 'resume');
+    const resuming = Object.hasOwn(options, 'resume') && resume !== undefined;
     const state = resuming
       ? store.take(resume, record => record.owner === owner && record.page.deref() === page
         && record.plan.deref() === steps && record.settings.deref() === checkpoint && record.timeout === timeout)
@@ -919,7 +921,7 @@ export class SessionManager {
           };
           const preflight = async stepIndex => {
             await readDocument();
-            if (resuming) {
+            if (resuming && stepIndex === initialIndex) {
               let verified;
               try { verified = await page.evaluate('(() => { const stepIndex = ' + stepIndex + '; return (' + verify + ') === true; })()'); }
               catch { throw invalidCheckpoint(); }
@@ -927,7 +929,7 @@ export class SessionManager {
               await readDocument();
             }
           };
-          await preflight(state.next);
+          await preflight(initialIndex);
           const result = await runRecoveryBatch({
             steps, signal: budgetSignal, queue, checkpoint: Object.assign(state, { preflight }),
             validate: () => checkIdentity(),
@@ -979,7 +981,7 @@ export class SessionManager {
   }
 
   batch(session = 'default', { steps, snapshot, stopOnError = true, timeout, ...options } = {}, signal) {
-    if (Object.hasOwn(options, 'checkpoint') || Object.hasOwn(options, 'resume')) {
+    if (Object.hasOwn(options, 'checkpoint') || (Object.hasOwn(options, 'resume') && options.resume !== undefined)) {
       return this.#checkpointBatch(session, { steps, snapshot, timeout, options }, signal);
     }
     const progress = {};

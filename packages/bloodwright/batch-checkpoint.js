@@ -82,7 +82,8 @@ function dataRecord(value, keys) {
   if (value === null || typeof value !== 'object' || types.isProxy(value) || !Object.isFrozen(value)
     || ![Object.prototype, null].includes(Object.getPrototypeOf(value))) throw invalidOptions();
   for (const key of Reflect.ownKeys(value)) {
-    if (!keys.includes(key) || !Object.hasOwn(Object.getOwnPropertyDescriptor(value, key), 'value')) throw invalidOptions();
+    const descriptor = Object.getOwnPropertyDescriptor(value, key);
+    if (!keys.includes(key) || !descriptor.enumerable || !Object.hasOwn(descriptor, 'value')) throw invalidOptions();
   }
 }
 
@@ -97,7 +98,7 @@ export function checkpointOptions(settings, steps) {
 
   for (let index = 0; index < steps.length; index++) {
     const field = Object.getOwnPropertyDescriptor(steps, index);
-    if (!field || !Object.hasOwn(field, 'value')) throw invalidOptions();
+    if (!field?.enumerable || !Object.hasOwn(field, 'value')) throw invalidOptions();
     const step = field.value;
     dataRecord(step, ['action', 'target', 'value', 'text', 'key', 'force', 'timeout', 'readiness']);
     for (const [key, value] of Object.entries(step)) {

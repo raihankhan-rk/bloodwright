@@ -50,6 +50,29 @@ for (const driver of ['direct', 'playwright']) {
     assert.deepEqual(results[0].value.outcomes, [0, 1, 2].map(stepIndex => ({ stepIndex, outcome: 'completed' })));
     assert.deepEqual((await manager.eval({ expression: '[fills, submits]' })).value, [2, 1]);
   });
+
+  test(`${driver} checks the resumed index without reapplying its verifier to later steps`, {
+    skip: !executablePath && 'Set BLOODWRIGHT_TEST_CHROME for live Chrome tests', timeout: 30_000,
+  }, async t => {
+    const manager = new SessionManager({ driver });
+    t.after(() => manager.closeAll());
+    await manager.open({ url, executablePath, engine: 'chromium' });
+    let ready = false;
+    const steps = freeze([
+      { action: 'fill', target: '#first', value: 'first' },
+      { action: 'fill', target: '#second', value: 'second', readiness: known(() => ready) },
+      { action: 'click', target: 'button' },
+    ]);
+    const checkpoint = Object.freeze({ verify: 'stepIndex === 1' });
+    const options = { recovery: true, checkpoint, steps };
+    const paused = await manager.batch(undefined, { ...options, resume: undefined });
+    assert.equal(paused.stepsCompleted, 1);
+    assert.equal(paused.checkpoint?.status, 'paused');
+    ready = true;
+    const resumed = await manager.batch(undefined, { ...options, resume: paused.checkpoint.handle });
+    assert.deepEqual(resumed.outcomes, [0, 1, 2].map(stepIndex => ({ stepIndex, outcome: 'completed' })));
+    assert.deepEqual((await manager.eval({ expression: '[fills, submits]' })).value, [2, 1]);
+  });
 }
 
 test('rejects invalid checkpoint configuration before a readiness read', async () => {
@@ -68,6 +91,41 @@ test('rejects invalid checkpoint configuration before a readiness read', async (
     recovery: true, checkpoint: settings, steps: [...steps],
   }), /invalid-checkpoint-options/);
   assert.equal(reads, 0);
+});
+
+test('rejects non-enumerable checkpoint plan fields and settings', async () => {
+  const manager = new SessionManager();
+  const hidden = (object, key, value) => Object.freeze(Object.defineProperty(object, key, { value, enumerable: false }));
+  const checkpoint = Object.freeze({ verify: 'true' });
+  const readiness = known(() => false);
+  const click = Object.freeze({ action: 'click', target: 'button' });
+  const valid = { recovery: true, checkpoint, steps: Object.freeze([click]) };
+  for (const options of [
+    { steps: Object.freeze([hidden({ ...click }, 'readiness', readiness)]) },
+    { steps: freeze([{ ...click, readiness: hidden({ ...readiness }, 'read', readiness.read) }]) },
+    { steps: hidden([click], '0', click) },
+    { checkpoint: hidden({ ...checkpoint }, 'ttlMs', 10) },
+  ]) {
+    await assert.rejects(manager.batch(undefined, { ...valid, ...options }), { message: 'invalid-checkpoint-options' });
+  }
+});
+
+test('validates the batch timeout without relying on step timeouts', async () => {
+  const manager = new SessionManager();
+  const checkpoint = Object.freeze({ verify: 'true' });
+  const timeout = { value: 'synthetic-private-timeout' };
+  for (const steps of [freeze([]), freeze([{ action: 'wait', target: 0, timeout: 100 }])]) {
+    await assert.rejects(manager.batch(undefined, { recovery: true, checkpoint, steps, timeout }), {
+      message: 'invalid-checkpoint-options',
+    });
+  }
+});
+
+test('an undefined resume without checkpoint settings leaves ordinary batch mode unchanged', async () => {
+  const manager = new SessionManager();
+  const result = await manager.batch(undefined, { steps: [], resume: undefined });
+  assert.equal(result.stepsCompleted, 0);
+  assert.equal(result.outcome.status, 'succeeded');
 });
 
 test('handles repeated pauses, drift, abort, disposal and forged plans', {

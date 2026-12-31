@@ -1,13 +1,15 @@
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { constants } from 'node:fs';
-import { access, mkdir, mkdtemp, readdir, readFile, rm, stat } from 'node:fs/promises';
+import { access, mkdir, mkdtemp, readdir, readFile, realpath, rm, stat } from 'node:fs/promises';
+import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
-import { basename, delimiter, isAbsolute, join, resolve } from 'node:path';
+import { basename, delimiter, dirname, isAbsolute, join, resolve, sep } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { loadPeer } from './playwright-peer.js';
 
 const windows = process.platform === 'win32';
+const require = createRequire(import.meta.url);
 const sensitiveEnv = /(?:^|_)(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIALS?|AUTH|PRIVATE|COOKIE|SESSION_ID)(?:$|_)|^(?:AWS_|OPENAI_|ANTHROPIC_|GEMINI_|GITHUB_|PYPI_|DATABASE_URL$)/i;
 
 /** @param {NodeJS.ProcessEnv} overrides */
@@ -107,15 +109,36 @@ async function isExecutable(path) {
   }
 }
 
-async function findBinary(name, env) {
+async function findBinary(name, env, skipNpmLauncher = false) {
   if (name.includes('/') || (windows && name.includes('\\'))) {
     const path = resolve(name);
     return await isExecutable(path) ? path : undefined;
   }
   for (const directory of (env.PATH ?? env.Path ?? '').split(delimiter).filter(isAbsolute)) {
     const path = resolve(directory, windows && !name.endsWith('.exe') ? name + '.exe' : name);
-    if (await isExecutable(path)) return path;
+    if (!await isExecutable(path)) continue;
+    if (skipNpmLauncher) {
+      const target = await realpath(path).catch(() => undefined);
+      if (!target || target.endsWith(sep + join('@context-dot-dev', 'blood-browser', 'launcher.cjs'))) continue;
+    }
+    return path;
   }
+}
+
+async function findPairedBloodBrowser() {
+  const name = '@context-dot-dev/blood-browser';
+  let manifest;
+  try {
+    const paired = require.resolve(name + '/package.json');
+    manifest = require.resolve(name + '-' + process.platform + '-' + process.arch + '/package.json', {
+      paths: [dirname(paired)],
+    });
+  } catch (error) {
+    if (error.code !== 'MODULE_NOT_FOUND') throw error;
+    return;
+  }
+  const binary = join(dirname(manifest), 'bin', windows ? 'blood-browser.exe' : 'blood-browser');
+  if (await isExecutable(binary)) return binary;
 }
 
 export async function discoverBrowser({ engine = 'auto', executablePath, channel, env = {} } = {}) {
@@ -134,8 +157,16 @@ export async function discoverBrowser({ engine = 'auto', executablePath, channel
   }
   for (const kind of engine === 'auto' ? ['blood', 'chromium'] : [engine]) {
     for (const name of kind === 'blood' ? bloodNames : chromiumNames) {
-      const path = await findBinary(name, searchEnv);
+      const path = await findBinary(name, searchEnv, kind === 'blood');
       if (path) return { executablePath: path, engine: kind };
+    }
+    if (kind === 'blood' && !Object.hasOwn(env, 'PATH') && !Object.hasOwn(env, 'Path')) {
+      const paired = await findPairedBloodBrowser();
+      if (paired) return { executablePath: paired, engine: kind };
+      if (!windows && isAbsolute(searchEnv.HOME ?? '')) {
+        const local = join(searchEnv.HOME, '.local', 'bin', 'blood-browser');
+        if (await isExecutable(local)) return { executablePath: local, engine: kind };
+      }
     }
   }
   throw new Error('No supported browser found; install one or set BLOODWRIGHT_BROWSER_PATH');
@@ -447,7 +478,7 @@ async function launchLocal(options, pipeTransport, signal) {
       await once(child, 'spawn');
       signal?.throwIfAborted();
       const [pipeIn, pipeOut] = pipes;
-      return { pid: child.pid, pipeIn, pipeOut, close, startupPage, persistentProfile };
+      return { pid: child.pid, pipeIn, pipeOut, close, startupPage, persistentProfile, engine: browser.engine };
     }
     while (performance.now() < deadline) {
       signal?.throwIfAborted();
@@ -458,7 +489,7 @@ async function launchLocal(options, pipeTransport, signal) {
       const activePort = await readPort();
       const [port, path = ''] = activePort.trim().split(/\r?\n/);
       const endpoint = (activePort !== previousPort ? localEndpoint(port, path) : undefined) ?? advertised;
-      if (endpoint) return { endpoint, pid: child.pid, close, startupPage, persistentProfile };
+      if (endpoint) return { endpoint, pid: child.pid, close, startupPage, persistentProfile, engine: browser.engine };
       const poll = new AbortController();
       await Promise.race([
         announced,

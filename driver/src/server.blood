@@ -36,6 +36,7 @@ priv fn allowed_url(server: Server, url: str) -> Result<(), str> {
 }
 
 priv fn discover_for(engine: str) -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    if engine == "blood" { return std.sys.which("blood-browser", .BinaryOnly) }
     if engine == "chromium" { discover_chromium() } else { discover() }
 }
 
@@ -111,7 +112,10 @@ priv fn spawn_chrome(executable: str, requested: Option<str>) -> Result<Browser,
 
 // `chromium` skips Blood Browser unless BLOODWRIGHT_BROWSER_PATH names it.
 priv fn launch(engine: str, profile: Option<str>) -> Result<Browser, str> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock } {
-    let .Some(executable) = discover_for(engine) else { return .Err("No browser executable found; set BLOODWRIGHT_BROWSER_PATH") }
+    let .Some(executable) = discover_for(engine) else {
+        if engine == "blood" { return .Err("No blood-browser executable found on PATH") }
+        return .Err("No browser executable found; set BLOODWRIGHT_BROWSER_PATH")
+    }
     let browser = spawn_chrome(executable, profile)?
     match attach(mut browser) {
         .Ok(_) => .Ok(move browser)
@@ -889,7 +893,7 @@ priv fn check_arguments(args: str, allowed: str, needed: str, blame: str) -> Res
         } else if key == "steps" {
             raw.starts_with("[") && elements(raw).len() <= 64u64
         } else if key == "engine" {
-            raw == "\"auto\"" || raw == "\"chromium\""
+            raw == "\"auto\"" || raw == "\"blood\"" || raw == "\"chromium\""
         } else if key == "snapshot" {
             raw == "\"full\"" || raw == "\"diff\""
         } else if key == "session" {
@@ -1236,7 +1240,7 @@ priv fn tool_list() -> str {
     let timed = "\"timeout\":{\"type\":\"integer\",\"minimum\":0},$observe"
     let target = "\"target\":{\"type\":\"string\",\"description\":\"A snapshot ref such as @e1 or a CSS selector.\"}"
     std.text.join([
-        schema("open", "Open a URL.", "\"url\":$text,\"engine\":{\"type\":\"string\",\"enum\":[\"auto\",\"chromium\"]},\"profile\":$text,\"capture\":$flag,\"timeout\":{\"type\":\"integer\",\"minimum\":0},$observe", "\"url\""),
+        schema("open", "Open a URL.", "\"url\":$text,\"engine\":{\"type\":\"string\",\"enum\":[\"auto\",\"blood\",\"chromium\"]},\"profile\":$text,\"capture\":$flag,\"timeout\":{\"type\":\"integer\",\"minimum\":0},$observe", "\"url\""),
         schema("snapshot", "Read an ARIA snapshot. Use refs such as @e1 in later actions.", "\"diff\":$flag,\"interactive\":$flag", ""),
         schema("click", "Click an element.", "$target,\"force\":$flag,$timed", "\"target\""),
         schema("fill", "Replace the value of an input.", "$target,\"value\":$text,$timed", "\"target\",\"value\""),
@@ -1423,6 +1427,12 @@ priv fn shutdown_server(move server: Server) needs { std.sys.Process, std.sys.Fs
 }
 
 priv fn too_long() -> str { rpc_error("null", "-32600", "JSON-RPC line exceeds 1 MiB") }
+
+test "native open validates Blood Browser engine" {
+    assert validate("browser_open", r#"{"url":"about:blank","engine":"blood"}"#).is_ok()
+    assert validate("browser_open", r#"{"url":"about:blank"}"#).is_ok()
+    assert validate("browser_open", r#"{"url":"about:blank","engine":"unknown"}"#).is_err()
+}
 
 test "native run trace schemas and validation" {
     let list = tool_list()

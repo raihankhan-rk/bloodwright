@@ -103,6 +103,22 @@ class LauncherTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "Unknown browser engine"):
                 discover_browser(engine="unknown")
 
+    @unittest.skipUnless(os.name == "posix", "Blood Browser home discovery is POSIX-only")
+    def test_discovery_finds_home_blood_browser_without_a_path_override(self):
+        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, clear=True):
+            blood = Path(directory) / ".local" / "bin" / "blood-browser"
+            blood.parent.mkdir(parents=True)
+            env = {"HOME": directory}
+            with self.assertRaisesRegex(FileNotFoundError, "No supported browser"):
+                discover_browser(env=env)
+            blood.touch(mode=0o700)
+            self.assertEqual(discover_browser(env=env), (str(blood), "blood"))
+            for key in ("PATH", "Path"):
+                with self.subTest(key=key), self.assertRaisesRegex(FileNotFoundError, "No supported browser"):
+                    discover_browser(env={**env, key: ""})
+            with self.assertRaisesRegex(FileNotFoundError, "No supported browser"):
+                discover_browser(engine="chromium", env=env)
+
     def test_launch_flags_and_conflicts(self):
         chrome = launch_args("chromium", "/tmp/profile", args=["--window-size=800,600"])
         self.assertIn("--remote-debugging-port=0", chrome)

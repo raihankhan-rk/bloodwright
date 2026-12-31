@@ -159,5 +159,8 @@
   "dependencies": {
     "tldts": "^7.6.10",
     "yaml": "^2.9.1"
+  },
+  "optionalDependencies": {
+    "@context-dot-dev/blood-browser": "^0.1.14"
   }
 }

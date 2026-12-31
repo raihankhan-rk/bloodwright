@@ -107,10 +107,15 @@ def discover_browser(
             engine = "blood" if Path(binary).name.lower() in ("blood-browser", "blood-browser.exe") else "chromium"
         return os.path.abspath(binary), engine
     engines = ("blood", "chromium") if engine == "auto" else (engine,)
+    home = search_env.get("HOME", "")
     for kind in engines:
         for name in _NAMES[kind]:
             if binary := _find_binary(name, search_path):
                 return os.path.abspath(binary), kind
+        if (kind == "blood" and os.name == "posix" and os.path.isabs(home)
+                and not (env is not None and ("PATH" in env or "Path" in env))):
+            if binary := _find_binary(os.path.join(home, ".local", "bin", "blood-browser"), search_path):
+                return binary, kind
     raise FileNotFoundError("No supported browser found; install one or set BLOODWRIGHT_BROWSER_PATH")
 
 

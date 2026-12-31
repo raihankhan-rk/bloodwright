@@ -16,12 +16,12 @@ The skill drives the `bloodwright` command line and explains how to install it.
 
 Give your agent this task: approve the release checklist as **Ada Lovelace**, verify the confirmation, and save a trace. The CLI keeps the same browser session open across commands. This demo needs Node.js 22.4+ and stock Chrome on your PATH as `google-chrome`, but no Playwright or web server.
 
-Install `bloodwright-core@0.7.0` from npm in a scratch directory. No repository checkout is needed.
+Install `bloodwright-core@0.7.1` from npm in a scratch directory. No repository checkout is needed.
 
 ```sh
 demo_dir=$(mktemp -d)
 cd "$demo_dir"
-npm install bloodwright-core@0.7.0
+npm install bloodwright-core@0.7.1
 export BLOODWRIGHT_BROWSER_PATH=google-chrome
 export BLOODWRIGHT_DAEMON_DIR="$PWD/daemon"
 ```

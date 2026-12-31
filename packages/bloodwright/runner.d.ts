@@ -346,7 +346,7 @@ type TestType<Test, Worker> = TestDefinition<Test & Worker> & {
     fixtures: FixtureDefinitions<ExtraTest, ExtraWorker, Test & Worker & ExtraTest & ExtraWorker, Worker & ExtraWorker>
   ): TestType<Test & ExtraTest, Worker & ExtraWorker>;
 };
-export const test: TestType<{ page: Page; context: BrowserContext; isMobile: boolean },
+export const test: TestType<{ page: Page; context: BrowserContext; isMobile: boolean; baseURL: string | undefined },
   { browser: Browser; browserName: DeviceDescriptor['defaultBrowserType'] }>;
 export default test;
 export interface DeviceDescriptor {

@@ -7,7 +7,9 @@ import { join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
-import { linuxGroupHasLiveProcesses, operationTimeout, trackedProfileEnv } from './launcher.js';
+import { operationTimeout } from './launcher.js';
+import { BrowserPool } from './pool.js';
+import { deadDirectories, processAlive, reapZombieProfiles, removeDirectories } from './profile-reaper.js';
 import { actionError, isAction, SessionManager } from './session.js';
 
 const windows = process.platform === 'win32';
@@ -73,18 +75,6 @@ async function restrictWindowsAccess(path, directory) {
 
 function unavailable(error) {
   return error.code === 'ENOENT' || error.code === 'ECONNREFUSED';
-}
-
-function processAlive(pid) {
-  if (!Number.isInteger(pid) || pid <= 0) return false;
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (error) {
-    if (error.code === 'EPERM') return true;
-    if (error.code !== 'ESRCH') throw error;
-    return false;
-  }
 }
 
 async function removeEmptyClaim(lock) {
@@ -158,106 +148,6 @@ async function claim(dir, pidFile) {
   }
 }
 
-async function deadDirectories(dir, owners) {
-  const stale = [];
-  for (const entry of await readdir(dir, { withFileTypes: true })) {
-    const pid = owners.exec(entry.name)?.[1];
-    if (entry.isDirectory() && pid && !processAlive(Number(pid))) {
-      stale.push(join(dir, entry.name));
-    }
-  }
-  return stale;
-}
-
-async function removeDirectories(paths) {
-  for (const path of paths) await rm(path, { recursive: true, force: true, maxRetries: 3 });
-}
-
-async function readProcessFile(pid, name) {
-  return readFile('/proc/' + pid + '/' + name, 'utf8').catch(error => {
-    if (!['ENOENT', 'ESRCH', 'EACCES', 'EPERM'].includes(error.code)) throw error;
-    return '';
-  });
-}
-
-async function ownedProfileGroup(pid, profileArg) {
-  const env = await readProcessFile(pid, 'environ');
-  if (!env.split('\0').includes(trackedProfileEnv + '=' + profileArg.slice('--user-data-dir='.length))) return;
-  const stat = await readProcessFile(pid, 'stat');
-  const [, , group, session] = stat.slice(stat.lastIndexOf(')') + 2).split(' ');
-  // A detached browser and its children run in a dedicated session.
-  if (group === session && Number(group) > 1) return Number(group);
-}
-
-async function chromiumProfilesInUse(profiles, ownedGroups, signal) {
-  const inUse = new Set();
-  if (process.platform === 'darwin') {
-    const { stdout } = await exec('/bin/ps', ['-wwax', '-o', 'command='], { maxBuffer: 16 * 1024 * 1024 });
-    for (const [arg, profile] of profiles) {
-      const escaped = arg.replace(/[.*+?^$(){}|[\]\\]/g, '\\$&');
-      if (new RegExp('(?:^|[^\\S\\n])' + escaped + '(?=[^\\S\\n]|$)', 'm').test(stdout)) inUse.add(profile);
-    }
-    return inUse;
-  }
-  const pids = (await readdir('/proc')).filter(name => /^\d+$/.test(name));
-  const seenGroups = new Set();
-  for (let i = 0; i < pids.length; i += 64) {
-    await Promise.all(pids.slice(i, i + 64).map(async pid => {
-      const arg = (await readProcessFile(pid, 'cmdline')).split('\0').find(value => profiles.has(value));
-      if (!arg) return;
-      const profile = profiles.get(arg);
-      inUse.add(profile);
-      const group = await ownedProfileGroup(pid, arg);
-      if (!group) return;
-      seenGroups.add(group);
-      ownedGroups.set(group, profile);
-    }));
-  }
-  for (const [group, profile] of ownedGroups) {
-    if (!seenGroups.has(group) && !await linuxGroupHasLiveProcesses(group)) {
-      ownedGroups.delete(group);
-      continue;
-    }
-    inUse.add(profile);
-    if (!signal) continue;
-    try {
-      process.kill(-group, signal);
-    } catch (error) {
-      if (!['ESRCH', 'EPERM'].includes(error.code)) throw error;
-    }
-  }
-  return inUse;
-}
-
-async function cleanupProfiles(profileDir) {
-  const stale = await deadDirectories(profileDir, /^chromium-(\d+)-[\da-z]{6}$/i);
-  if (stale.length && ['linux', 'darwin'].includes(process.platform)) {
-    // Give the pipe time to close before stopping owned browsers that did not exit.
-    // Never remove a profile while another process is still using it.
-    const profiles = new Map(stale.map(path => ['--user-data-dir=' + join(path, 'profile'), path]));
-    const ownedGroups = new Map();
-    const started = performance.now();
-    let terminated = false;
-    let killed = false;
-    let inUse = await chromiumProfilesInUse(profiles, ownedGroups);
-    while (inUse.size && performance.now() - started < 4_000) {
-      await delay(50);
-      const elapsed = performance.now() - started;
-      if (!terminated && elapsed >= 500) {
-        terminated = true;
-        inUse = await chromiumProfilesInUse(profiles, ownedGroups, 'SIGTERM');
-      } else if (!killed && elapsed >= 2_000) {
-        killed = true;
-        inUse = await chromiumProfilesInUse(profiles, ownedGroups, 'SIGKILL');
-      } else {
-        inUse = await chromiumProfilesInUse(profiles, ownedGroups);
-      }
-    }
-    return removeDirectories(stale.filter(path => !inUse.has(path)));
-  }
-  await removeDirectories(stale);
-}
-
 function serializeResponse(response) {
   const ancestors = [];
   return JSON.stringify(response, function (_, value) {
@@ -280,7 +170,7 @@ function listen(server, options) {
   });
 }
 
-export async function startDaemonServer({ daemonDir, idleTimeoutMs } = {}) {
+export async function startDaemonServer({ daemonDir, idleTimeoutMs, pool } = {}) {
   const sessionIdleTimeoutMs = Number(process.env.BLOODWRIGHT_IDLE_TIMEOUT_MS ?? idleTimeoutMs ?? 900_000);
   const shutdownTimeoutMs = operationTimeout(idleTimeoutMs ?? Math.max(900_000, sessionIdleTimeoutMs));
   const dir = directory(daemonDir);
@@ -300,7 +190,23 @@ export async function startDaemonServer({ daemonDir, idleTimeoutMs } = {}) {
   let shutdown;
   let idle;
   let active = 0;
+  let browserPool;
+  let draining;
   const status = { running: true, pid: process.pid };
+
+  function createPool(minBrowsers = pool?.minBrowsers) {
+    return new BrowserPool({ ...pool, minBrowsers, profileDir });
+  }
+
+  async function drainPool() {
+    if (!draining) {
+      draining = browserPool.close().then(() => {
+        if (!shutdown) browserPool = createPool(0);
+      }).finally(() => { draining = undefined; });
+    }
+    await draining;
+    return browserPool.status();
+  }
 
   function scheduleIdle() {
     clearTimeout(idle);
@@ -316,7 +222,7 @@ export async function startDaemonServer({ daemonDir, idleTimeoutMs } = {}) {
       finished = new Promise(done => server.close(done));
       shutdown = (async () => {
         try {
-          await manager.closeAll();
+          await Promise.all([manager.closeAll(), browserPool?.close()]);
         } finally {
           if (windows) await rm(metadata, { force: true });
           await rm(pidFile, { force: true });
@@ -338,6 +244,7 @@ export async function startDaemonServer({ daemonDir, idleTimeoutMs } = {}) {
   async function reply(socket, line, disconnected) {
     let id = null;
     let stopRequested = false;
+    let acquired;
     active++;
     scheduleIdle();
     try {
@@ -360,6 +267,26 @@ export async function startDaemonServer({ daemonDir, idleTimeoutMs } = {}) {
         stopRequested = true;
         await closeSessions();
         result = { running: false };
+      } else if (method === 'poolDrain') {
+        result = await drainPool();
+      } else if (method === 'poolStatus') {
+        result = browserPool.status();
+      } else if (method === 'poolWarm') {
+        if (draining) throw new Error('Browser pool is draining');
+        await browserPool.prewarm(params.count === undefined ? Math.max(1, pool?.minBrowsers ?? 0) : params.count);
+        result = browserPool.status();
+      } else if (method === 'poolAcquire') {
+        if (draining) throw new Error('Browser pool is draining');
+        const { timeout, contextOptions } = params;
+        acquired = await browserPool.acquire({ timeout, contextOptions, signal });
+        signal.throwIfAborted();
+        const { leaseId, browserId, browserContextId, targetId, sessionId } = acquired;
+        result = { leaseId, browserId, browserContextId, targetId, sessionId };
+      } else if (method === 'poolRelease') {
+        if (typeof params.leaseId !== 'string' || !params.leaseId) throw new Error('Expected a lease ID');
+        result = { released: await browserPool.release(params.leaseId) };
+      } else if (method === 'poolReap') {
+        result = await browserPool.reapZombies();
       } else if (method === 'batch') {
         const { session, ...options } = params;
         result = await manager.batch(session, options, signal);
@@ -368,8 +295,15 @@ export async function startDaemonServer({ daemonDir, idleTimeoutMs } = {}) {
       } else {
         throw new Error('Unknown daemon method: ' + method);
       }
-      if (!socket.destroyed) socket.write(serializeResponse({ id, result: result ?? null }) + '\n');
+      if (!socket.destroyed) {
+        socket.write(serializeResponse({ id, result: result ?? null }) + '\n', error => {
+          if (error) void acquired?.release();
+        });
+      } else {
+        await acquired?.release();
+      }
     } catch (error) {
+      await acquired?.release();
       if (!socket.destroyed) socket.write(JSON.stringify({ id, error: { message: error.message }, outcome: error.outcome }) + '\n');
     } finally {
       active--;
@@ -410,8 +344,9 @@ export async function startDaemonServer({ daemonDir, idleTimeoutMs } = {}) {
     await mkdir(profileDir, { mode: 0o700, recursive: true });
     await checkDirectory(profileDir);
     if (windows) await restrictWindowsAccess(profileDir, true);
-    await cleanupProfiles(profileDir);
+    await reapZombieProfiles(profileDir);
     await removeDirectories(await deadDirectories(dir, /^daemon\.claim-(\d+)-[\da-f-]{36}$/));
+    browserPool = createPool();
     if (!windows) await rm(socketPath, { force: true });
     await listen(server, windows ? { host: '127.0.0.1', port: 0 } : { path: socketPath });
     if (windows) {

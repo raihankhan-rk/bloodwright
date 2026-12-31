@@ -145,6 +145,7 @@ priv fn help_text() -> str {
         "  run-trace start <path> [--include-input-values] [--no-redact] | run-trace stop",
         "  status | sessions | close",
         "  daemon start | stop | status",
+        "  pool status | warm [count] | reap | drain",
         "  mcp [--engine auto|blood|chromium] [--headed] [--cdp-url <url>] [--warm] [--native] [--profile <dir>]",
         "  test [paths...] [--config|-c PATH] [--project NAME] [--workers N|PERCENT] [--grep|-g PATTERN] [--durations] [--executable-path PATH] [--headless|--headed] [--no-sandbox] [--share-browser] [--timeout MS]",
         "",

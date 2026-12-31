@@ -6,6 +6,7 @@ import { ensureDaemon, getDaemonStatus, sendDaemonRequest, startDaemonServer, st
 import * as directAlias from 'bloodwright-core/direct';
 import { createMcpServer, startMcpServer, type McpOptions } from 'bloodwright-core/mcp';
 import { findNativeBinary, getNativePlatform, NATIVE_PLATFORMS, spawnNativeBinary } from 'bloodwright-core/native';
+import { BrowserPool, reapZombieProfiles, type BrowserLeaseIds, type BrowserPoolOptions, type PoolStatus } from 'bloodwright-core/pool';
 import { defineConfig, expect as fastExpect, runTests, test as fastTest, type Clock, type Page, type StorageState, type TestInfo } from 'bloodwright-core/runner';
 import { ActionError, SessionManager, type ActionStatus, type SessionSnapshot } from 'bloodwright-core/session';
 import { diffSnapshots, formatAriaTree, parseRef } from 'bloodwright-core/snapshot';
@@ -25,6 +26,22 @@ export async function check(endpoint: string): Promise<Browser> {
 }
 
 export const checkDirectAlias: typeof import('bloodwright-core') = directAlias;
+
+export async function checkPool(daemonDir: string): Promise<PoolStatus> {
+  const poolOptions: BrowserPoolOptions = { minBrowsers: 1, healthCheckIntervalMs: 0 };
+  const pool = new BrowserPool(poolOptions);
+  try {
+    await pool.prewarm();
+    const lease = await pool.acquire({ contextOptions: { disposeOnDetach: true } });
+    await lease.client.send('Runtime.evaluate', { expression: '1' }, lease.sessionId);
+    await lease.release();
+    await pool.reapZombies();
+    await reapZombieProfiles(daemonDir, { signal: AbortSignal.timeout(5_000) });
+    return pool.status();
+  } finally {
+    await pool.close();
+  }
+}
 
 export async function checkSession(daemonDir: string, url: string): Promise<SessionSnapshot> {
   const manager = new SessionManager({ idleTimeoutMs: 5_000 });
@@ -60,7 +77,9 @@ export async function checkSession(daemonDir: string, url: string): Promise<Sess
   diffSnapshots(initial, snapshot.text.split('\n'));
   diffSnapshots(opened?.text.split('\n') ?? [], batch.snapshot?.text.split('\n') ?? []);
   const ref: string | null = parseRef('@e1');
-  const server = await startDaemonServer({ daemonDir, idleTimeoutMs: 0 });
+  const server = await startDaemonServer({ daemonDir, idleTimeoutMs: 0, pool: { reapIntervalMs: 0 } });
+  const { leaseId } = await sendDaemonRequest<BrowserLeaseIds>('poolAcquire', {}, { daemonDir });
+  await sendDaemonRequest('poolRelease', { leaseId }, { daemonDir });
   await getDaemonStatus({ daemonDir });
   await ensureDaemon({ daemonDir });
   const result = await sendDaemonRequest<SessionSnapshot>('snapshot', { ref }, { daemonDir });

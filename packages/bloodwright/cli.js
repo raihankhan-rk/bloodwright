@@ -31,6 +31,7 @@ const help = `Usage: bloodwright [global options] <command>
   run-trace start <path> [--include-input-values] [--no-redact] | run-trace stop
   status | sessions | close
   daemon start | stop | status
+  pool status | warm [count] | reap | drain
   mcp [--engine auto|blood|chromium] [--headed] [--cdp-url <url>] [--warm] [--native] [--profile <dir>]
   test [paths...] [--config|-c PATH] [--project NAME] [--workers N|PERCENT] [--grep|-g PATTERN] [--durations] [--executable-path PATH] [--headless|--headed] [--no-sandbox] [--share-browser] [--timeout MS]
 
@@ -83,6 +84,10 @@ const commands = {
   'daemon start': [0, 0],
   'daemon stop': [0, 0],
   'daemon status': [0, 0],
+  'pool status': [0, 0, 'poolStatus'],
+  'pool warm': [0, 1, 'poolWarm'],
+  'pool reap': [0, 0, 'poolReap'],
+  'pool drain': [0, 0, 'poolDrain'],
 };
 
 const browserOptions = ['engine', 'headed', 'cdp-url'];
@@ -132,6 +137,12 @@ function positiveInteger(value, flag) {
 
 function parameters(method, [first, second], options) {
   switch (method) {
+    case 'poolWarm':
+      if (first === undefined) return {};
+      if (!/^\d+$/.test(first) || !Number.isSafeInteger(Number(first))) {
+        throw new Error('Pool count must be a non-negative integer');
+      }
+      return { count: Number(first) };
     case 'open':
       return {
         url: first, engine: options.engine, headless: options.headed ? false : undefined, cdpUrl: options['cdp-url'],
@@ -232,6 +243,10 @@ function humanOutput(method, result) {
     case 'daemon start':
     case 'daemon status': return result.running ? `Daemon running (PID ${result.pid})` : 'Daemon not running';
     case 'daemon stop': return result.stopped ? 'Daemon stopped' : 'Daemon not running';
+    case 'poolStatus':
+    case 'poolWarm':
+    case 'poolDrain': return `${result.healthyBrowsers} healthy browsers, ${result.activeLeases} active leases, ${result.queuedWaiters} queued waiters`;
+    case 'poolReap': return `Reaped ${result.zombiesReaped} zombie process groups and cleaned ${result.profilesCleaned} profiles`;
     default: return result?.url ?? 'ok';
   }
 }
@@ -302,7 +317,7 @@ async function main() {
   }
 
   const [verb, ...args] = positionals;
-  const command = ['tab', 'daemon', 'trace', 'run-trace'].includes(verb) ? verb + ' ' + (args.shift() ?? '') : verb;
+  const command = ['tab', 'daemon', 'pool', 'trace', 'run-trace'].includes(verb) ? verb + ' ' + (args.shift() ?? '') : verb;
   errorContext = { json: values.json, action: command };
   if (!Object.hasOwn(commands, command)) throw new Error('Unknown command: ' + command.trim());
   const [min, max, method = command] = commands[command];

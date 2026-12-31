@@ -27,7 +27,7 @@
   <a href="#contribute">Contribute</a>
 </p>
 
-**Stable `0.6.1`.** Bloodwright ships as `bloodwright-core` on npm and `bloodwright` on PyPI. Blood Browser is optional; it uses unaudited TLS, and its workers are not a security sandbox. Use it only with trusted fixtures and no credentials. See the [security policy](SECURITY.md).
+**Stable `0.6.2`.** Bloodwright ships as `bloodwright-core` on npm and `bloodwright` on PyPI. Blood Browser is optional; it uses unaudited TLS, and its workers are not a security sandbox. Use it only with trusted fixtures and no credentials. See the [security policy](SECURITY.md).
 
 ## Quickstart
 
@@ -37,12 +37,12 @@
 
 Give your agent this task: approve the release checklist as **Ada Lovelace**, verify the confirmation, and save a trace. The CLI keeps the same browser session open across commands. This demo needs Node.js 22.4+ and stock Chrome on your PATH as `google-chrome`, but no Playwright or web server.
 
-Install `bloodwright-core@0.6.1` from npm in a scratch directory. No repository checkout is needed.
+Install `bloodwright-core@0.6.2` from npm in a scratch directory. No repository checkout is needed.
 
 ```sh
 demo_dir=$(mktemp -d)
 cd "$demo_dir"
-npm install bloodwright-core@0.6.1
+npm install bloodwright-core@0.6.2
 export BLOODWRIGHT_BROWSER_PATH=google-chrome
 export BLOODWRIGHT_DAEMON_DIR="$PWD/daemon"
 ```
@@ -73,7 +73,7 @@ The interactive snapshot finds the controls. The full snapshot includes **Pendin
   "mcpServers": {
     "bloodwright": {
       "command": "npx",
-      "args": ["-y", "--package=bloodwright-core@0.6.1", "bloodwright", "mcp", "--warm"],
+      "args": ["-y", "--package=bloodwright-core@0.6.2", "bloodwright", "mcp", "--warm"],
       "env": { "BLOODWRIGHT_BROWSER_PATH": "google-chrome" }
     }
   }
@@ -127,7 +127,12 @@ npx bloodwright test ./tests
 
 The [lightweight runner](packages/bloodwright/README.md#lightweight-runner) runs a subset of Playwright specs without loading Playwright, including supported `playwright.config.*` options and projects. For APIs or config options outside that subset, keep running `playwright test` with the [`bloodwright-core/test` adapter](packages/bloodwright/README.md#playwright-compatibility).
 
-## What's new in `0.6.1`
+## What's new in `0.6.2`
+
+- **Safer batch recovery:** Don't replay actions whose outcome is uncertain, distinguish failures before dispatch, and redact recovery traces ([#101](https://github.com/raihankhan-rk/bloodwright/pull/101), [#103](https://github.com/raihankhan-rk/bloodwright/pull/103)).
+- **Runner performance and compatibility:** Batch WebSocket sends, verify static clicks without waiting for an animation frame, fail closed when context recycling fails, and preserve native cancellation ID coercion ([#82](https://github.com/raihankhan-rk/bloodwright/pull/82), [#102](https://github.com/raihankhan-rk/bloodwright/pull/102)).
+
+## Also in `0.6.1`
 
 - **Routing, storage, and config:** Intercept requests with `page.route()` and `context.route()`, save and restore cookies and local storage with `storageState`, and use supported Playwright configuration options and projects ([#96](https://github.com/raihankhan-rk/bloodwright/pull/96)).
 - **Runner API parity:** Use TypeScript enums, the `toBeAttached`, `toPass`, and `toBeGreaterThanOrEqual` matchers, the `locator.pressSequentially()`, `locator.all()`, and `locator.setInputFiles()` methods, and `page.clock` to control browser time ([#97](https://github.com/raihankhan-rk/bloodwright/pull/97)).

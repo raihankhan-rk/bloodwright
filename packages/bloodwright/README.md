@@ -1,6 +1,6 @@
 # bloodwright-core
 
-**Stable `0.6.1`.**
+**Stable `0.6.2`.**
 
 Run browser tests and automate over direct CDP with Chrome, Chromium, Edge, Brave, [Blood Browser](https://github.com/context-dot-dev/blood-browser), or another CDP-compatible browser. Playwright is not required.
 

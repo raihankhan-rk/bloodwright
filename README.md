@@ -4,7 +4,7 @@ A fast, low-resource Playwright alternative built for AI agents.
 
 ## Quickstart
 
-Use an installed Chrome or Chromium. Set `BLOODWRIGHT_BROWSER_PATH` if you want to select a specific executable.
+`bloodwright-core` pairs with [Blood Browser](https://github.com/context-dot-dev/blood-browser) by default through the optional npm dependency `@context-dot-dev/blood-browser`. If Blood Browser is unavailable, it looks for an installed Chrome or Chromium. Use `--engine chromium` to skip Blood Browser or set `BLOODWRIGHT_BROWSER_PATH` to select a specific executable.
 
 ### Node.js and TypeScript
 
@@ -19,7 +19,7 @@ Save as `browser.mjs` and run `node browser.mjs`:
 ```js
 import { launchDirect } from 'bloodwright-core';
 
-const cdp = await launchDirect({ engine: 'chromium' });
+const cdp = await launchDirect();
 try {
   const { product } = await cdp.send('Browser.getVersion');
   console.log(product);

@@ -50,12 +50,13 @@ user. `open --profile <dir>` is forwarded to the Node CLI.
 
 ## Native MCP server
 
-`build/bloodwright mcp --native [--warm] [--profile <dir>] [--engine auto|chromium]` serves MCP
+`build/bloodwright mcp --native [--warm] [--profile <dir>] [--engine auto|blood|chromium]` serves MCP
 over stdio and drives the browser itself over `--remote-debugging-pipe`, without
 Node. With the npm CLI, run `bloodwright mcp --native` to use the bundled server;
 if it is unavailable, the CLI reports that on stderr and serves MCP over Node
 direct CDP. Plain `mcp` still runs `cli.js`. The browser comes from
-`BLOODWRIGHT_BROWSER_PATH` or PATH, runs headless with its sandbox on, and gets
+`BLOODWRIGHT_BROWSER_PATH` or PATH; explicit `--engine blood` searches PATH only for
+`blood-browser`. It runs headless with its sandbox on and gets
 a private temporary profile by default. Use `--profile <dir>` or the `browser_open`
 `profile` argument to persist cookies and site storage across restarts. Close the
 session before changing profiles. With `--warm`, a standby browser and
@@ -82,7 +83,7 @@ It differs from `cli.js` as follows:
 - targets are snapshot refs or CSS selectors, not `text=`
 - no `press`, `hover`, `select`, tabs, history, `wait`, screenshots,
   viewport size or color scheme
-- `engine` is `auto` or `chromium`; no `executablePath`, `cdpUrl`, `headless` or
+- `engine` is `auto`, `blood`, or `chromium`; no `executablePath`, `cdpUrl`, `headless` or
   snapshot size options, and snapshots are not truncated
 - script errors carry different stack positions
 - requests run one at a time

@@ -30,7 +30,7 @@ try {
 }
 ```
 
-Omit `engine` to auto-detect a browser (Blood Browser first, then Chrome, Chromium, Edge, or Brave), set `executablePath` to select a binary, or pass `cdpUrl` to attach to a running browser.
+Omit `engine` to use Blood Browser by default. The optional npm dependency `@context-dot-dev/blood-browser` supplies its native binary on supported platforms. If Blood Browser is unavailable, Bloodwright looks for Chrome, Chromium, Edge, or Brave. Set `engine: 'chromium'` (CLI: `--engine chromium`) to skip Blood Browser, set `executablePath` or `BLOODWRIGHT_BROWSER_PATH` to select a binary, or pass `cdpUrl` to attach to a running browser.
 
 `bloodwright-core/direct` remains a backward-compatible alias. For Playwright APIs, use the [optional compatibility adapter](#playwright-compatibility). The CLI and MCP use direct CDP by default and accept snapshot refs, CSS selectors, and `text=` selectors.
 

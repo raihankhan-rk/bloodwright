@@ -1,13 +1,14 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import fs, { access, chmod, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import fs, { access, chmod, copyFile, mkdir, mkdtemp, readdir, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
+import { pathToFileURL } from 'node:url';
 import { chromium, devices } from 'bloodwright-core/compat';
 import { CDPClient, connectDirect, launchDirect } from 'bloodwright-core/direct';
 import { launch } from '../launch.js';
@@ -82,6 +83,55 @@ test('discovers Blood first, supports Chromium and explicit overrides, rejects m
   await assert.rejects(discoverBrowser({ env: { ...env, PATH: '' } }), /No supported browser/);
   await assert.rejects(discoverBrowser({ env: { ...env, PATH: relative(process.cwd(), dir) } }), /No supported browser/);
   await assert.rejects(discoverBrowser({ engine: 'unknown', env }), /Unknown browser engine/);
+});
+
+test('discovers the paired native browser without using the npm launcher', async (t) => {
+  const dir = await realpath(await mkdtemp(join(tmpdir(), 'bloodwright-pair-')));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const windows = process.platform === 'win32';
+  const browserName = windows ? 'blood-browser.exe' : 'blood-browser';
+  const wrapper = join(dir, 'node_modules', '@context-dot-dev', 'blood-browser');
+  const platform = join(wrapper, 'node_modules', '@context-dot-dev', 'blood-browser-' + process.platform + '-' + process.arch);
+  const binary = join(platform, 'bin', browserName);
+  const chrome = join(dir, windows ? 'google-chrome.exe' : 'google-chrome');
+  await mkdir(join(platform, 'bin'), { recursive: true });
+  await writeFile(join(dir, 'package.json'), '{"type":"module"}');
+  await writeFile(join(wrapper, 'package.json'), '{}');
+  await writeFile(join(platform, 'package.json'), '{}');
+  for (const file of ['launcher.js', 'playwright-peer.js']) {
+    await copyFile(new URL('../' + file, import.meta.url), join(dir, file));
+  }
+  for (const file of [binary, chrome]) await writeFile(file, '', { mode: 0o700 });
+  if (!windows) {
+    const shim = join(wrapper, 'launcher.cjs');
+    await writeFile(shim, '', { mode: 0o700 });
+    await symlink(shim, join(dir, browserName));
+  }
+  const { discoverBrowser: discover } = await import(pathToFileURL(join(dir, 'launcher.js')).href);
+  const previousPath = process.env.PATH;
+  t.after(() => {
+    if (previousPath === undefined) delete process.env.PATH;
+    else process.env.PATH = previousPath;
+  });
+  process.env.PATH = dir;
+  const env = { HOME: dir, BLOODWRIGHT_BROWSER_PATH: undefined };
+  const chromium = { executablePath: chrome, engine: 'chromium' };
+  assert.deepEqual(await discover({ env }), { executablePath: binary, engine: 'blood' });
+  assert.deepEqual(await discover({ engine: 'chromium', env }), chromium);
+  assert.deepEqual(await discover({ executablePath: chrome, env: { ...env, BLOODWRIGHT_BROWSER_PATH: binary } }), chromium);
+  assert.deepEqual(await discover({ env: { ...env, BLOODWRIGHT_BROWSER_PATH: chrome } }), chromium);
+  for (const key of ['PATH', 'Path']) {
+    await assert.rejects(discover({ engine: 'blood', env: { ...env, [key]: dir } }), /No supported browser/);
+  }
+  await assert.rejects(discover({ executablePath: join(dir, 'missing'), env }), /not executable/);
+  await rm(binary);
+  assert.deepEqual(await discover({ env }), chromium);
+  if (!windows) {
+    const local = join(dir, '.local', 'bin', browserName);
+    await mkdir(join(dir, '.local', 'bin'), { recursive: true });
+    await writeFile(local, '', { mode: 0o700 });
+    assert.deepEqual(await discover({ env }), { executablePath: local, engine: 'blood' });
+  }
 });
 
 test('builds isolated launch flags with opt-out memory flags and rejects conflicts', () => {

@@ -184,15 +184,15 @@ priv fn parse_native_mcp(args: [str]) -> Result<Option<NativeMcpArgs>, str> {
                 return .Err("Missing value for --engine")
             }
             let next = args[i + 1u64].clone()
-            if next != "auto" && next != "chromium" {
-                return .Err("Unsupported --engine for native MCP: $next (expected auto or chromium)")
+            if next != "auto" && next != "blood" && next != "chromium" {
+                return .Err("Unsupported --engine for native MCP: $next (expected auto, blood, or chromium)")
             }
             engine = move next
             i = i + 2u64
         } else if arg.starts_with("--engine=") {
             let next = arg[9u64..arg.len].clone()
-            if next != "auto" && next != "chromium" {
-                return .Err("Unsupported --engine for native MCP: $next (expected auto or chromium)")
+            if next != "auto" && next != "blood" && next != "chromium" {
+                return .Err("Unsupported --engine for native MCP: $next (expected auto, blood, or chromium)")
             }
             engine = move next
             i = i + 1u64
@@ -277,6 +277,8 @@ test "parse_native_mcp accepts --native, --warm, and --engine" {
     assert parse_native_mcp(["mcp", "--native", "--engine=auto"]) is .Ok(.Some(_))
     assert parse_native_mcp(["mcp", "--profile", "profiles/sign-in", "--native"]) is .Ok(.Some(_))
     assert parse_native_mcp(["mcp", "--native", "--profile="]) is .Err(_)
-    assert parse_native_mcp(["mcp", "--native", "--engine", "blood"]) is .Err(_)
+    assert parse_native_mcp(["mcp", "--native", "--engine", "blood"]) is .Ok(.Some(_))
+    assert parse_native_mcp(["mcp", "--native", "--engine=blood"]) is .Ok(.Some(_))
+    assert parse_native_mcp(["mcp", "--native", "--engine", "unknown"]) is .Err(_)
     assert parse_native_mcp(["mcp", "--native", "--bogus"]) is .Err(_)
 }

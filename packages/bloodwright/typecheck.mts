@@ -7,7 +7,7 @@ import * as directAlias from 'bloodwright-core/direct';
 import { createMcpServer, startMcpServer, type McpOptions } from 'bloodwright-core/mcp';
 import { findNativeBinary, getNativePlatform, NATIVE_PLATFORMS, spawnNativeBinary } from 'bloodwright-core/native';
 import { BrowserPool, reapZombieProfiles, type BrowserLeaseIds, type BrowserPoolOptions, type PoolStatus } from 'bloodwright-core/pool';
-import { defineConfig, expect as fastExpect, runTests, test as fastTest, type Clock, type Page, type StorageState, type TestInfo } from 'bloodwright-core/runner';
+import { defineConfig, expect as fastExpect, request as runnerRequest, runTests, test as fastTest, type APIRequestContext, type Clock, type Page, type Response, type StorageState, type TestInfo } from 'bloodwright-core/runner';
 import { devices as runnerDevices, type DeviceDescriptor } from 'bloodwright-core/runner';
 import { ActionError, SessionManager, type ActionStatus, type SessionSnapshot } from 'bloodwright-core/session';
 import { diffSnapshots, formatAriaTree, parseRef } from 'bloodwright-core/snapshot';
@@ -151,13 +151,18 @@ fastTest.describe('lightweight runner types', () => {
   fastTest.beforeEach(async ({ page }: { page: Page }) => {
     await page.setContent('<button>Run</button>');
   });
-  fastTest('types', async ({ page }) => {
+  fastTest('types', async ({ page }, info) => {
+    fastTest.setTimeout(info.timeout + 500);
     await fastExpect(page.getByRole('button', { name: /Run/ }).first()).not.toBeDisabled();
     fastExpect(await page.evaluate(n => n + 1, 1)).toBe(2);
     await page.keyboard.press('Tab');
     const { result } = await page.send<{ result: { value: string } }>('Runtime.evaluate', { expression: 'document.title' });
     fastExpect(result.value.trim()).toBe('');
-    await page.reload({ timeout: 1_000 });
+    const navigated: Response | null = await page.goto('/users');
+    const reloaded: Response | null = await page.reload({ timeout: 1_000 });
+    const contentType: string | null | undefined = await reloaded?.headerValue('content-type');
+    fastExpect(contentType).toBe(navigated?.headers()['content-type']);
+    await page.waitForLoadState('domcontentloaded', { timeout: 1_000 });
     await page.emulateMedia({ colorScheme: 'dark', reducedMotion: null });
     await page.setViewportSize({ width: 1, height: 1 });
     const viewport: { width: number; height: number } | null = page.viewportSize();
@@ -176,6 +181,12 @@ fastTest.describe('lightweight runner types', () => {
     await page.keyboard.type('a', { delay: 1 });
     await page.keyboard.insertText('b');
     const target = page.locator('input');
+    const alternatives = target.or(page.locator('textarea'));
+    await alternatives.first().scrollIntoViewIfNeeded();
+    const values: string[] = await alternatives.evaluateAll((elements: HTMLInputElement[], suffix: string) =>
+      elements.map(element => element.value + suffix), '!');
+    fastExpect(values).toBeInstanceOf(Array);
+    await fastExpect(target).toBeEditable({ editable: true });
     await target.pressSequentially('keys', { delay: 10, timeout: 1_000 });
     await target.setInputFiles([{ name: 'upload.txt', mimeType: 'text/plain', buffer: Buffer.from('test') }]);
     await target.setInputFiles([]);
@@ -194,10 +205,16 @@ fastTest.describe('lightweight runner types', () => {
     fastExpect(ready).toBeGreaterThanOrEqual(1n);
     await fastExpect.poll(() => ready).toBeGreaterThanOrEqual(1);
     fastExpect(ready).toBeLessThan(2);
+    fastExpect(ready).toBeLessThanOrEqual(2);
+    fastExpect(ready).toBeDefined();
+    fastExpect(undefined).toBeUndefined();
+    fastExpect(NaN).toBeNaN();
+    fastExpect({ ready }).toStrictEqual({ ready: 1 });
+    fastExpect(() => { throw new TypeError(); }).toThrow(TypeError);
   });
 });
 
-fastTest('routing and storage types', async ({ browser, context, page }) => {
+fastTest('routing and storage types', async ({ browser, context, page, request }) => {
   await page.route(url => url.pathname === '/api', async (route, request) => {
     if (route.request().isNavigationRequest()) await route.fallback({ headers: request.headers() });
     else if (request.method() === 'POST') await route.fulfill({ status: 200, json: request.postDataJSON() });
@@ -210,6 +227,14 @@ fastTest('routing and storage types', async ({ browser, context, page }) => {
   await page.unrouteAll();
   const state: StorageState = await context.storageState({ path: 'fixtures/auth.json' });
   const restored = await browser.newContext({ storageState: state });
+  await restored.clearCookies({ name: /session/, domain: 'example.org', path: '/' });
+  const standalone: APIRequestContext = await runnerRequest.newContext({ baseURL: 'https://example.org', storageState: state });
+  const response = await standalone.post('/api', { data: { signedIn: true } });
+  fastExpect(response.headersArray()).toBeDefined();
+  await response.dispose();
+  await standalone.dispose();
+  await request.get('/health/live', { params: { ready: true } });
+  await restored.request.get('https://example.org/admin', { maxRedirects: 0 });
   const owned = await browser.newPage({ timezoneId: 'Asia/Tokyo' });
   await owned.close();
   await restored.close();

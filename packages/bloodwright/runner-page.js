@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { mkdtempSync } from 'node:fs';
 import { copyFile, readFile, rm, stat } from 'node:fs/promises';
+import { STATUS_CODES } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -372,33 +373,41 @@ async function inspect({ selectors, operation, value, remaining, previous, motio
   }
   const enabled = el => !el.matches(':disabled') && !el.closest('[aria-disabled="true"]');
   const checked = el => el.matches(':checked') || el.getAttribute('aria-checked') === 'true';
-  let nodes = [document];
-  for (const selector of selectors) {
-    const { kind, query, index, name, includeHidden } = selector;
-    if (kind === 'nth') {
-      const node = nodes.at(index);
-      nodes = node ? [node] : [];
-    } else if (kind === 'filter') {
-      nodes = nodes.filter(el => match(textOf(el), query));
-    } else if (kind === 'css') {
-      nodes = [...new Set(nodes.flatMap(el => [...el.querySelectorAll(query)]))];
-    } else {
-      nodes = [...new Set(nodes.flatMap(el => [...el.querySelectorAll('*')]))].filter(el => {
-        if (kind === 'role') return role(el) === query && (includeHidden || !ariaHidden(el))
-          && (!name || match(accessibleName(el), name));
-        if (kind === 'label') return match(label(el), query) && (el.labels?.length
-          || el.hasAttribute('aria-label') || el.hasAttribute('aria-labelledby'));
-        if (kind === 'placeholder') return el.hasAttribute('placeholder') && match(el.getAttribute('placeholder'), query);
-        if (kind === 'testId') return el.getAttribute('data-testid') === query;
-        return !el.matches('script,style,head,head *') && match(textOf(el), query);
-      });
-      if (kind === 'text') {
-        const ancestors = new Set();
-        for (const el of nodes) for (let parent = el.parentElement; parent; parent = parent.parentElement) ancestors.add(parent);
-        nodes = nodes.filter(el => !ancestors.has(el));
+  function select(selectors) {
+    let nodes = [document];
+    for (const selector of selectors) {
+      const { kind, query, index, name, includeHidden } = selector;
+      if (kind === 'or') {
+        nodes = [...new Set([...nodes, ...select(query)])].sort((a, b) =>
+          a === b ? 0 : a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1);
+      } else if (kind === 'nth') {
+        const node = nodes.at(index);
+        nodes = node ? [node] : [];
+      } else if (kind === 'filter') {
+        nodes = nodes.filter(el => match(textOf(el), query));
+      } else if (kind === 'css') {
+        nodes = [...new Set(nodes.flatMap(el => [...el.querySelectorAll(query)]))];
+      } else {
+        nodes = [...new Set(nodes.flatMap(el => [...el.querySelectorAll('*')]))].filter(el => {
+          if (kind === 'role') return role(el) === query && (includeHidden || !ariaHidden(el))
+            && (!name || match(accessibleName(el), name));
+          if (kind === 'label') return match(label(el), query) && (el.labels?.length
+            || el.hasAttribute('aria-label') || el.hasAttribute('aria-labelledby'));
+          if (kind === 'placeholder') return el.hasAttribute('placeholder') && match(el.getAttribute('placeholder'), query);
+          if (kind === 'testId') return el.getAttribute('data-testid') === query;
+          return !el.matches('script,style,head,head *') && match(textOf(el), query);
+        });
+        if (kind === 'text') {
+          const ancestors = new Set();
+          for (const el of nodes) for (let parent = el.parentElement; parent; parent = parent.parentElement) ancestors.add(parent);
+          nodes = nodes.filter(el => !ancestors.has(el));
+        }
       }
     }
+    return nodes;
   }
+  const nodes = select(selectors);
+  if (operation === 'elements') return nodes;
   if (operation === 'count') return nodes.length;
   if (operation === 'texts') return nodes.map(textOf);
   if (operation === 'classes') return nodes.map(el => el.getAttribute('class') ?? '');
@@ -424,6 +433,13 @@ async function inspect({ selectors, operation, value, remaining, previous, motio
     return { count: 1, css: style.getPropertyValue(value) || String(style[value] ?? '') };
   }
   if (operation === 'read') {
+    if (readKey === 'editable') {
+      const control = el.matches('input,textarea,select');
+      const content = el.isContentEditable;
+      const aria = el.getAttribute('aria-readonly');
+      if (!control && !content && aria === null) throw new Error('Locator does not point to an editable control');
+      return { count: 1, editable: enabled(el) && !el.readOnly && aria !== 'true' };
+    }
     if (readKey === 'text') return { count: 1, text: textOf(el) };
     if (readKey === 'checked') return { count: 1, checked: checked(el) };
     if (readKey === 'enabled') return { count: 1, enabled: enabled(el) };
@@ -1075,6 +1091,12 @@ export class Page extends DirectPage {
   #isoInstalled = false;
   #isoContextId;
   #isoCreating;
+  #network;
+  #requests = new Map();
+  #networkLoader;
+  #domContentLoaded = false;
+  #lastNetworkActivity = performance.now();
+  #networkIdle = false;
 
   constructor(client, targetId, options, getScope, contextRoutes) {
     super(client, targetId);
@@ -1103,12 +1125,42 @@ export class Page extends DirectPage {
         this.#isoCreating = undefined;
         if (inspector) void inspector.then(id => this.release(id), () => {});
       } else if (method === 'Page.frameNavigated' && !params.frame.parentId) {
+        this.#domContentLoaded = false;
         const inspector = this.#inspector;
         this.#inspector = undefined;
         if (inspector) void inspector.then(id => this.release(id), () => {});
       }
+      if (method === 'Page.lifecycleEvent' && params.name === 'init') {
+        const main = params.frameId === this.sessionInfo().frameId;
+        for (const [id, request] of this.#requests) {
+          if ((main || request.frameId === params.frameId) && request.loaderId !== params.loaderId) this.#requests.delete(id);
+        }
+        if (main) {
+          this.#networkLoader = params.loaderId;
+          this.#resetNetworkIdle();
+        }
+      } else if (method === 'Network.requestWillBeSent') {
+        const { requestId, frameId, loaderId, type } = params;
+        const stale = frameId === this.sessionInfo().frameId && loaderId && this.#networkLoader
+          && loaderId !== this.#networkLoader && type !== 'Document';
+        if (!stale) {
+          if (!this.#requests.size && performance.now() - this.#lastNetworkActivity >= 500) this.#networkIdle = true;
+          this.#requests.set(requestId, { frameId, loaderId });
+        }
+      } else if (method === 'Page.frameDetached') {
+        let removed = false;
+        for (const [id, request] of this.#requests) {
+          if (request.frameId === params.frameId) removed = this.#requests.delete(id) || removed;
+        }
+        if (removed && !this.#requests.size) this.#lastNetworkActivity = performance.now();
+      } else if (method === 'Network.loadingFinished' || method === 'Network.loadingFailed') {
+        if (this.#requests.delete(params.requestId) && !this.#requests.size) this.#lastNetworkActivity = performance.now();
+      }
       if (method === 'Page.loadEventFired') this.emit('load', this);
-      else if (method === 'Page.domContentEventFired') this.emit('domcontentloaded', this);
+      else if (method === 'Page.domContentEventFired') {
+        this.#domContentLoaded = true;
+        this.emit('domcontentloaded', this);
+      }
       else if (method === 'Inspector.targetCrashed') this.emit('crash', this);
       else if (method === 'Runtime.exceptionThrown') this.emit('pageerror', thrown(params.exceptionDetails));
       else if (method === 'Runtime.consoleAPICalled') this.emit('console', {
@@ -1172,6 +1224,7 @@ export class Page extends DirectPage {
       }
       if (options.extraHTTPHeaders) commands.push(['Network.enable', {}]);
       await page.attach(commands);
+      if (options.extraHTTPHeaders) page.#network = Promise.resolve();
       const { timezoneId } = options;
       if (timezoneId) {
         try { await page.send('Emulation.setTimezoneOverride', { timezoneId }); }
@@ -1562,6 +1615,9 @@ export class Page extends DirectPage {
 
   setContent(html, { timeout = this.options.timeout } = {}) {
     return this.trackStep('page.setContent()', async () => {
+      await this.#ensureNetwork();
+      this.#domContentLoaded = false;
+      this.#resetNetworkIdle();
       await this.evaluate((html) => {
         document.open();
         document.write(html);
@@ -1572,14 +1628,81 @@ export class Page extends DirectPage {
     });
   }
 
-  goto(url, { timeout = this.options.timeout } = {}) {
-    return this.trackStep('page.goto()', async () => {
-      await this.#ensureMotionTracker().catch(() => {});
-      return super.goto(this.options.baseURL ? new URL(url, this.options.baseURL).href : url, { timeout });
+  #ensureNetwork() {
+    return this.#network ??= this.send('Network.enable').catch(error => {
+      this.#network = undefined;
+      throw error;
     });
   }
 
-  reload(options) { return this.trackStep('page.reload()', () => super.reload(options)); }
+  #resetNetworkIdle() {
+    this.#networkIdle = false;
+    this.#lastNetworkActivity = performance.now();
+  }
+
+  waitForLoadState(state = 'load', { timeout = this.options.timeout } = {}) {
+    return this.trackStep('page.waitForLoadState(' + state + ')', async () => {
+      if (!['load', 'domcontentloaded', 'networkidle'].includes(state)) throw new TypeError('Unknown load state: ' + state);
+      if (state === 'networkidle') await this.#ensureNetwork();
+      await poll(async () => {
+        let ready;
+        try { ready = await this.evaluate('document.readyState'); }
+        catch (error) {
+          if (!/context was destroyed|Cannot find context|navigated or closed/i.test(error.message)) throw error;
+        }
+        if (state === 'load') return ready === 'complete' || undefined;
+        if (state === 'domcontentloaded') return (this.#domContentLoaded || ready === 'complete') || undefined;
+        if (ready !== 'complete') return;
+        if (!this.#requests.size && performance.now() - this.#lastNetworkActivity >= 500) this.#networkIdle = true;
+        return this.#networkIdle || undefined;
+      }, timeout, 'Timed out waiting for load state: ' + state, this.signal, true);
+    });
+  }
+
+  async #navigationResponse(navigate) {
+    await this.#ensureNetwork();
+    const responses = new Map();
+    let loaderId;
+    const onProtocol = (method, params) => {
+      if (method === 'Network.responseReceived' && params.type === 'Document'
+          && params.frameId === this.sessionInfo().frameId && /^https?:/.test(params.response.url)) {
+        responses.set(params.loaderId, params);
+      } else if (method === 'Page.frameNavigated' && !params.frame.parentId) {
+        loaderId = params.frame.loaderId;
+      }
+    };
+    this.on('protocol', onProtocol);
+    try {
+      await navigate();
+      const received = responses.get(loaderId);
+      if (!received) return null;
+      const { requestId, response: { url, status, statusText, headers } } = received;
+      const names = Object.fromEntries(Object.entries(headers).map(([name, value]) => [name.toLowerCase(), value]));
+      const bytes = this.send('Network.getResponseBody', { requestId })
+        .then(({ body, base64Encoded }) => Buffer.from(body, base64Encoded ? 'base64' : 'utf8'));
+      void bytes.catch(() => {});
+      return {
+        url: () => url, status: () => status, statusText: () => statusText || STATUS_CODES[status] || '',
+        ok: () => status >= 200 && status < 300,
+        headers: () => ({ ...names }), allHeaders: async () => ({ ...names }),
+        headerValue: async name => Object.hasOwn(names, name.toLowerCase()) ? names[name.toLowerCase()] : null,
+        body: () => bytes, text: async () => (await bytes).toString(), json: async () => JSON.parse((await bytes).toString()),
+      };
+    } finally {
+      this.off('protocol', onProtocol);
+    }
+  }
+
+  goto(url, { timeout = this.options.timeout } = {}) {
+    return this.trackStep('page.goto()', async () => {
+      await this.#ensureMotionTracker().catch(() => {});
+      return this.#navigationResponse(() => super.goto(this.options.baseURL ? new URL(url, this.options.baseURL).href : url, { timeout }));
+    });
+  }
+
+  reload({ timeout = this.options.timeout } = {}) {
+    return this.trackStep('page.reload()', () => this.#navigationResponse(() => super.reload({ timeout })));
+  }
 
   content() {
     return this.evaluate(() => (document.doctype ? new XMLSerializer().serializeToString(document.doctype) : '')
@@ -1627,6 +1750,10 @@ export class Locator {
   first() { return this.nth(0); }
   last() { return this.nth(-1); }
   nth(index) { return this.#add('nth', undefined, { index }); }
+  or(other) {
+    if (!(other instanceof Locator) || other.page !== this.page) throw new Error('Locator.or() requires locators on the same page');
+    return this.#add('or', other.selectors);
+  }
   filter({ hasText } = {}) { return hasText === undefined ? this : this.#add('filter', textQuery(hasText)); }
   locator(css, options) { return this.#add('css', css).filter(options); }
   getByRole(role, { name, exact, includeHidden } = {}) {
@@ -1763,6 +1890,14 @@ export class Locator {
   }
   boundingBox(options) { return this.#read('boundingBox', 'box', undefined, options); }
 
+  scrollIntoViewIfNeeded({ timeout = this.page.options.timeout } = {}) {
+    return this.#step('scrollIntoViewIfNeeded', async step => {
+      const objectId = await this.#element('element', undefined, timeout, step);
+      try { await this.page.send('DOM.scrollIntoViewIfNeeded', { objectId }); }
+      finally { await this.page.release(objectId); }
+    });
+  }
+
   #element(operation, value, timeout, step) {
     return poll(async () => {
       const result = await this.page.inspect({ selectors: this.selectors, operation, value }, {
@@ -1782,6 +1917,14 @@ export class Locator {
       } finally {
         await this.page.release(objectId);
       }
+    });
+  }
+
+  evaluateAll(fn, arg) {
+    return this.#step('evaluateAll', async () => {
+      const { objectId } = await this.page.inspect({ selectors: this.selectors, operation: 'elements' }, { returnByValue: false });
+      try { return await callElement(this.page, objectId, fn, arg); }
+      finally { await this.page.release(objectId); }
     });
   }
 
@@ -1903,9 +2046,29 @@ const sync = {
   toMatch: (actual, expected) => expected instanceof RegExp ? new RegExp(expected).test(actual) : actual.includes(expected),
   toHaveLength: (actual, expected) => actual.length === expected,
   toBeNull: actual => actual === null,
+  toBeDefined: actual => actual !== undefined,
+  toBeUndefined: actual => actual === undefined,
+  toBeNaN: Number.isNaN,
+  toBeInstanceOf: (actual, expected) => actual instanceof expected,
+  toStrictEqual: isDeepStrictEqual,
   toBeGreaterThan: (actual, expected) => numeric(actual) > numeric(expected),
   toBeGreaterThanOrEqual: (actual, expected) => numeric(actual) >= numeric(expected),
   toBeLessThan: (actual, expected) => numeric(actual) < numeric(expected),
+  toBeLessThanOrEqual: (actual, expected) => numeric(actual) <= numeric(expected),
+  toThrow: (actual, expected) => {
+    if (typeof actual !== 'function') throw new TypeError('toThrow expects a function');
+    try { actual(); }
+    catch (error) {
+      const message = error?.message ?? String(error);
+      if (expected === undefined) return true;
+      if (typeof expected === 'string') return message.includes(expected);
+      if (expected instanceof RegExp) return new RegExp(expected).test(message);
+      if (typeof expected === 'function') return error instanceof expected;
+      if (expected instanceof Error) return message === expected.message;
+      throw new TypeError('Invalid toThrow expectation');
+    }
+    return false;
+  },
   toMatchObject: (actual, expected) => {
     if (!actual || typeof actual !== 'object' || !expected || typeof expected !== 'object') {
       throw new TypeError('toMatchObject expects objects');
@@ -2029,6 +2192,11 @@ export function expect(actual, negated = false, signal) {
       toBeChecked: state('toBeChecked', () => read(result => result.checked)),
       toBeDisabled: state('toBeDisabled', () => read(result => !result.enabled)),
       toBeEnabled: state('toBeEnabled', () => read(result => result.enabled)),
+      toBeEditable: ({ editable = true, timeout } = {}) => retry('toBeEditable', editable, timeout, async () => {
+        const result = await actual.inspect('read', undefined, { readKey: 'editable' });
+        if (result.count > 1) throw new Error('Strict locator matched ' + result.count + ' elements');
+        return result.count ? result.editable === editable : undefined;
+      }),
       toBeFocused: state('toBeFocused', () => read(result => result.focused)),
       toHaveCSS: (name, expected, { timeout } = {}) => retry('toHaveCSS', expected, timeout,
         () => read(({ css }) => matchesExact(css, expected), name, 'css')),

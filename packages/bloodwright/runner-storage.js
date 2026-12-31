@@ -19,6 +19,10 @@ export async function saveStorageState(client, browserContextId, pages, { path }
     })),
     origins: [...origins.values()],
   };
+  return writeStorageState(state, { path });
+}
+
+export async function writeStorageState(state, { path } = {}) {
   if (path !== undefined) {
     await mkdir(dirname(resolve(path)), { recursive: true });
     await writeFile(path, JSON.stringify(state, null, 2), { mode: 0o600 });

@@ -115,6 +115,21 @@ interface PageEvents {
 
 type EventPredicate<Event> = (value: Event) => boolean | Promise<boolean>;
 
+interface ResponseMetadata {
+  url(): string;
+  status(): number;
+  statusText(): string;
+  ok(): boolean;
+  headers(): Record<string, string>;
+  body(): Promise<Buffer>;
+  text(): Promise<string>;
+  json(): Promise<any>;
+}
+export interface Response extends ResponseMetadata {
+  allHeaders(): Promise<Record<string, string>>;
+  headerValue(name: string): Promise<string | null>;
+}
+
 export class Page implements Finders {
   private constructor();
   readonly clock: Clock;
@@ -168,8 +183,9 @@ export class Page implements Finders {
   getAttribute: SelectorAction<Locator['getAttribute']>;
   isVisible: SelectorAction<Locator['isVisible']>;
   setContent(html: string, options?: Timed): Promise<void>;
-  goto(url: string, options?: Timed): Promise<void>;
-  reload(options?: Timed): Promise<void>;
+  goto(url: string, options?: Timed): Promise<Response | null>;
+  reload(options?: Timed): Promise<Response | null>;
+  waitForLoadState(state?: 'load' | 'domcontentloaded' | 'networkidle', options?: Timed): Promise<void>;
   send<Result = Record<string, unknown>>(method: string, params?: Record<string, unknown>): Promise<Result>;
   title(): Promise<string>;
   url(): string;
@@ -191,6 +207,7 @@ export class Locator implements Finders {
   first(): Locator;
   last(): Locator;
   nth(index: number): Locator;
+  or(other: Locator): Locator;
   filter(options: { hasText: Text }): Locator;
   click(options?: LocatorPointerOptions & MouseOptions & { delay?: number }): Promise<void>;
   dblclick(options?: LocatorPointerOptions & { button?: MouseButton; delay?: number }): Promise<void>;
@@ -198,10 +215,13 @@ export class Locator implements Finders {
   hover(options?: LocatorPointerOptions): Promise<void>;
   focus(options?: Timed): Promise<void>;
   boundingBox(options?: Timed): Promise<{ x: number; y: number; width: number; height: number } | null>;
+  scrollIntoViewIfNeeded(options?: Timed): Promise<void>;
   evaluate<Result, Element = any>(fn: (element: Element) => Result): Promise<Awaited<Result>>;
   evaluate<Result, Arg, Element = any>(
     fn: (element: Element, arg: Arg) => Result, arg: Arg, options?: Timed
   ): Promise<Awaited<Result>>;
+  evaluateAll<Result, Element = any>(fn: (elements: Element[]) => Result): Promise<Awaited<Result>>;
+  evaluateAll<Result, Arg, Element = any>(fn: (elements: Element[], arg: Arg) => Result, arg: Arg): Promise<Awaited<Result>>;
   fill(value: string, options?: Timed): Promise<void>;
   type(text: string, options?: Timed): Promise<void>;
   pressSequentially(text: string, options?: Timed & { delay?: number }): Promise<void>;
@@ -231,9 +251,16 @@ interface Assertions {
   toMatch(value: Text): void;
   toHaveLength(length: number): void;
   toBeNull(): void;
+  toBeDefined(): void;
+  toBeUndefined(): void;
+  toBeNaN(): void;
+  toBeInstanceOf(value: Function): void;
+  toStrictEqual(value: unknown): void;
   toBeGreaterThan(value: number | bigint): void;
   toBeGreaterThanOrEqual(value: number | bigint): void;
   toBeLessThan(value: number | bigint): void;
+  toBeLessThanOrEqual(value: number | bigint): void;
+  toThrow(expected?: string | RegExp | Error | Function): void;
   toMatchObject(value: object): void;
 }
 type PollAssertions = { [Key in Exclude<keyof Assertions, 'not'>]: (...args: Parameters<Assertions[Key]>) => Promise<void> }
@@ -253,6 +280,7 @@ interface LocatorAssertions extends Assertions {
   toBeChecked(options?: Timed): Promise<void>;
   toBeDisabled(options?: Timed): Promise<void>;
   toBeEnabled(options?: Timed): Promise<void>;
+  toBeEditable(options?: Timed & { editable?: boolean }): Promise<void>;
   toBeFocused(options?: Timed): Promise<void>;
   toHaveCSS(name: string, value: Text, options?: Timed): Promise<void>;
 }
@@ -289,6 +317,41 @@ export interface StorageState {
   }[];
   origins: { origin: string; localStorage: { name: string; value: string }[] }[];
 }
+interface APIRequestPolicy extends Timed {
+  failOnStatusCode?: boolean;
+  ignoreHTTPSErrors?: boolean;
+  maxRedirects?: number;
+}
+export interface APIRequestContextOptions extends APIRequestPolicy {
+  baseURL?: string;
+  extraHTTPHeaders?: Record<string, string>;
+  storageState?: string | Partial<StorageState>;
+}
+type ParametersRecord = Record<string, string | number | boolean>;
+export interface APIRequestOptions extends APIRequestPolicy {
+  headers?: Record<string, string>;
+  params?: ParametersRecord | URLSearchParams | string;
+  data?: string | Buffer | object | number | boolean | null;
+  form?: ParametersRecord | URLSearchParams | string;
+  multipart?: Record<string, string | number | boolean | Blob | FilePayload> | FormData;
+}
+export interface APIResponse extends ResponseMetadata {
+  headersArray(): { name: string; value: string }[];
+  dispose(): Promise<void>;
+}
+export interface APIRequestContext {
+  get(url: string | URL, options?: APIRequestOptions): Promise<APIResponse>;
+  post(url: string | URL, options?: APIRequestOptions): Promise<APIResponse>;
+  put(url: string | URL, options?: APIRequestOptions): Promise<APIResponse>;
+  patch(url: string | URL, options?: APIRequestOptions): Promise<APIResponse>;
+  delete(url: string | URL, options?: APIRequestOptions): Promise<APIResponse>;
+  head(url: string | URL, options?: APIRequestOptions): Promise<APIResponse>;
+  fetch(url: string | URL, options?: APIRequestOptions & { method?: string }): Promise<APIResponse>;
+  storageState(options?: { path?: string }): Promise<StorageState>;
+  dispose(): Promise<void>;
+}
+export const request: { newContext(options?: APIRequestContextOptions): Promise<APIRequestContext> };
+
 export interface RunnerUseOptions {
   viewport?: { width: number; height: number } | null;
   timezoneId?: string;
@@ -306,12 +369,14 @@ export interface Browser {
   newPage(options?: Omit<RunnerUseOptions, 'headless'>): Promise<Page>;
 }
 export interface BrowserContext extends Routing {
+  readonly request: APIRequestContext;
   browser(): Browser;
   newPage(): Promise<Page>;
   setOffline(offline: boolean): Promise<void>;
   grantPermissions(permissions: readonly string[], options?: { origin?: string }): Promise<void>;
   addInitScript<Arg>(script: InitScript<Arg>, arg?: Arg): Promise<void>;
   storageState(options?: { path?: string }): Promise<StorageState>;
+  clearCookies(options?: { name?: Text; domain?: Text; path?: Text }): Promise<void>;
   close(): Promise<void>;
 }
 type TestDefinition<Fixtures> = (title: string, body: Body<Fixtures>) => void;
@@ -337,7 +402,8 @@ type TestType<Test, Worker> = TestDefinition<Test & Worker> & {
   skip: TestDefinition<Test & Worker> & ((condition?: boolean, description?: string) => void);
   only: TestDefinition<Test & Worker>;
   step<Result>(title: string, body: () => Result): Promise<Awaited<Result>>;
-  use(options: RunnerUseOptions & Partial<Omit<Test & Worker, 'page' | 'context' | 'browser'>>): void;
+  setTimeout(timeout: number): void;
+  use(options: RunnerUseOptions & Partial<Omit<Test & Worker, 'page' | 'context' | 'browser' | 'request'>>): void;
   beforeEach: Hook<Test & Worker>;
   afterEach: Hook<Test & Worker>;
   beforeAll: Hook<Test & Worker>;
@@ -346,7 +412,7 @@ type TestType<Test, Worker> = TestDefinition<Test & Worker> & {
     fixtures: FixtureDefinitions<ExtraTest, ExtraWorker, Test & Worker & ExtraTest & ExtraWorker, Worker & ExtraWorker>
   ): TestType<Test & ExtraTest, Worker & ExtraWorker>;
 };
-export const test: TestType<{ page: Page; context: BrowserContext; isMobile: boolean },
+export const test: TestType<{ page: Page; context: BrowserContext; request: APIRequestContext; isMobile: boolean },
   { browser: Browser; browserName: DeviceDescriptor['defaultBrowserType'] }>;
 export default test;
 export interface DeviceDescriptor {

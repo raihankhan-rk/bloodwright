@@ -98,6 +98,7 @@
     "runner-clock.js",
     "runner-page.js",
     "runner-route.js",
+    "runner-request.js",
     "runner-storage.js",
     "runner-config.js",
     "runner-devices.js",
@@ -156,6 +157,7 @@
     "typescript": "~5.9.3"
   },
   "dependencies": {
+    "tldts": "^7.6.10",
     "yaml": "^2.9.1"
   }
 }

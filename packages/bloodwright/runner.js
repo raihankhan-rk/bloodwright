@@ -11,12 +11,14 @@ import { shareBrowser, sharedBrowserClient } from './shared-browser.js';
 import { operationTimeout } from './launcher.js';
 import { DownloadStore, expect as pageExpect, initScriptSource, Page } from './runner-page.js';
 import { Routes } from './runner-route.js';
+import { APIRequestContext, createRequestContext, request } from './runner-request.js';
 import { applyStorageState, saveStorageState } from './runner-storage.js';
 import { assertions, loadConfig, projectOptions, startWebServers, workerCount } from './runner-config.js';
 
 export { Locator, Page } from './runner-page.js';
 export { defineConfig } from './runner-config.js';
 export { devices } from './runner-devices.js';
+export { request };
 
 const hookNames = ['beforeEach', 'afterEach', 'beforeAll', 'afterAll'];
 const permissionTypes = new Map([
@@ -87,6 +89,11 @@ function describe(title, body, mode) {
 function createTest(fixtures = new Map()) {
   function test(title, body) { define(title, body, undefined, fixtures); }
   test.only = (title, body) => define(title, body, 'only', fixtures);
+  test.setTimeout = timeout => {
+    const scope = runtime.getStore();
+    if (!scope?.setTimeout) throw new Error('test.setTimeout() must be called inside a test or per-test hook');
+    scope.setTimeout(operationTimeout(timeout));
+  };
   test.step = async (title, body) => {
     const pending = runtime.getStore()?.pendingSteps;
     const step = { label: title };
@@ -272,14 +279,14 @@ async function importSpecs(files) {
   return cases;
 }
 
-async function withTimeout(fn, timeout, title) {
+async function withTimeout(fn, timeout, title, info) {
   const controller = new AbortController();
   const scope = {
-    signal: controller.signal, timers: timeout ? new Set() : undefined, timedOut: false,
-    pendingSteps: timeout ? new Set() : undefined,
+    signal: controller.signal, timers: timeout || info ? new Set() : undefined, timedOut: false,
+    pendingSteps: timeout || info ? new Set() : undefined,
   };
-  let remaining = timeout;
-  let timer, startedAt;
+  let elapsed = 0, paused = 0;
+  let timer, startedAt = performance.now();
   function expire() {
     scope.timedOut = true;
     const pending = [...scope.pendingSteps].map(step => step.label + (step.reason ? ': ' + step.reason : ''));
@@ -288,17 +295,28 @@ async function withTimeout(fn, timeout, title) {
     for (const pending of scope.timers) clearTimeout(pending);
   }
   function arm() {
-    startedAt = performance.now();
-    timer = setTimeout(expire, Math.max(0, remaining));
+    if (timeout && !paused) timer = setTimeout(expire, Math.max(0, timeout - elapsed - (performance.now() - startedAt)));
   }
   scope.withoutDeadline = async operation => {
-    if (!timeout) return operation();
-    clearTimeout(timer);
-    remaining -= performance.now() - startedAt;
+    if (++paused === 1) {
+      clearTimeout(timer);
+      elapsed += performance.now() - startedAt;
+    }
     try { return await operation(); }
-    finally { arm(); }
+    finally {
+      if (--paused === 0 && !controller.signal.aborted) {
+        startedAt = performance.now();
+        arm();
+      }
+    }
   };
-  if (timeout) arm();
+  if (info) scope.setTimeout = value => {
+    scope.signal.throwIfAborted();
+    clearTimeout(timer);
+    info.timeout = timeout = value;
+    arm();
+  };
+  arm();
   let abort;
   const canceled = new Promise((_, reject) => {
     abort = () => reject(controller.signal.reason);
@@ -484,9 +502,19 @@ async function execute(units, options, workerIndex, shutdown, shared = false) {
     let granting = Promise.resolve();
     let offline, primary, routesTouched = false;
     let closing;
+    let requestContext;
     let opened = 0;
     const context = {
       browser: () => browserValue,
+      get request() {
+        if (closing) throw new Error('Browser context is closed');
+        return requestContext ??= new APIRequestContext(settings, undefined, {
+          get: async () => (await client.send('Storage.getCookies', { browserContextId })).cookies
+            .map(cookie => ({ ...cookie, domain: cookie.domain.toLowerCase() })),
+          set: cookies => client.send('Storage.setCookies', { browserContextId, cookies }),
+          storageState: options => context.storageState(options),
+        }, () => getScope()?.signal);
+      },
       async newPage() {
         if (closing) throw new Error('Browser context is closed');
         if (ownsPage && opened) throw new Error('Please use browser.newContext()');
@@ -548,8 +576,25 @@ async function execute(units, options, workerIndex, shutdown, shared = false) {
       unroute: (...args) => { routesTouched = true; return routes.unroute(...args); },
       unrouteAll: () => { routesTouched = true; return routes.unrouteAll(); },
       storageState: options => saveStorageState(client, browserContextId, pages, options),
+      async clearCookies({ name, domain, path } = {}) {
+        if (closing) throw new Error('Browser context is closed');
+        if (name === undefined && domain === undefined && path === undefined) {
+          await client.send('Storage.clearCookies', { browserContextId });
+          return;
+        }
+        const matches = (filter, value) => filter === undefined
+          || (filter instanceof RegExp ? new RegExp(filter).test(value) : filter === value);
+        const { cookies } = await client.send('Storage.getCookies', { browserContextId });
+        const expired = cookies.filter(cookie => matches(name, cookie.name) && matches(domain, cookie.domain)
+          && matches(path, cookie.path)).map(({ name, value, domain, path, secure, httpOnly, sameSite, partitionKey,
+            sourceScheme, sourcePort }) => ({
+          name, value, domain, path, secure, httpOnly, sameSite, partitionKey, sourceScheme, sourcePort, expires: 0,
+        }));
+        if (expired.length) await client.send('Storage.setCookies', { browserContextId, cookies: expired });
+      },
       close() {
         return closing ??= (async () => {
+          await requestContext?.dispose();
           for (const page of pages) page.dispose();
           try { await client.send('Target.disposeBrowserContext', { browserContextId }); }
           finally {
@@ -571,7 +616,7 @@ async function execute(units, options, workerIndex, shutdown, shared = false) {
       }
     }
     return { context, browserContextId, client, headless, getPrimary: () => primary,
-      canRecycle: () => !closing && opened === 1 && !routesTouched && !scripts.length && !grantedPermissions.size && offline === undefined
+      canRecycle: () => !closing && opened === 1 && !requestContext && !routesTouched && !scripts.length && !grantedPermissions.size && offline === undefined
         && Boolean(primary?.isRecyclable()) && primary.routing.errors.length === 0 };
   }
   let closeError;
@@ -649,6 +694,18 @@ async function execute(units, options, workerIndex, shutdown, shared = false) {
           const browserValue = browserFor(headless);
           return { instance: browserValue, value: browserValue };
         }
+        if (name === 'request') {
+          if (worker) throw new Error('Worker fixture cannot depend on test fixture: ' + name);
+          let instance = cache.get('request');
+          if (!instance) {
+            const { baseURL, extraHTTPHeaders, storageState } = pageOptions;
+            const value = createRequestContext({ baseURL, extraHTTPHeaders, storageState }, () => runtime.getStore()?.signal);
+            instance = { value, close: async () => (await value.catch(() => {}))?.dispose() };
+            cache.set('request', instance);
+            instances.push(instance);
+          }
+          return { instance, value: await instance.value };
+        }
         if (name === 'context' || name === 'page') {
           if (worker) throw new Error('Worker fixture cannot depend on test fixture: ' + name);
           if (name === 'context') {
@@ -704,7 +761,7 @@ async function execute(units, options, workerIndex, shutdown, shared = false) {
       async invoke(callback, fixtures = entry.fixtures) {
         runtime.getStore().pageOptions = pageOptions;
         const args = [];
-        const names = fixtureNames(callback) ?? [...new Set(['page', 'isMobile', 'browserName', ...fixtures.keys()])];
+        const names = fixtureNames(callback) ?? [...new Set(['page', 'isMobile', 'browserName', 'request', ...fixtures.keys()])];
         for (const name of names) args.push([name, (await resolveFixture(name, fixtures)).value]);
         runtime.getStore().signal.throwIfAborted();
         return callback(Object.fromEntries(args), info);
@@ -793,13 +850,13 @@ async function execute(units, options, workerIndex, shutdown, shared = false) {
           }
         }
         await scope.invoke(body);
-      }, timeout, name);
+      }, timeout, name, info);
     } catch (error) {
       errors.push(error);
     } finally {
       for (const group of entered.reverse()) {
         for (const hook of group.hooks.afterEach) {
-          try { await withTimeout(() => invokeHook(scope, entry, hook), timeout, group.title + ' afterEach'); }
+          try { await withTimeout(() => invokeHook(scope, entry, hook), info.timeout, group.title + ' afterEach', info); }
           catch (error) { errors.push(error); }
         }
       }
@@ -823,6 +880,7 @@ async function execute(units, options, workerIndex, shutdown, shared = false) {
         for (let retry = 0; retry <= retries; retry++) {
           shutdown.signal.throwIfAborted();
           info.retry = retry;
+          info.timeout = timeout;
           try { await run(entry, info); result = { name: entry.name, status: 'passed' }; }
           catch (error) { result = failure(entry.name, error); }
           for (const group of endingGroups) {

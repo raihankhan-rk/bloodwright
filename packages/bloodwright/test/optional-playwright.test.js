@@ -20,7 +20,9 @@ const npm = (cwd, ...args) => npmPath
   ? exec(process.execPath, [npmPath, ...args], { cwd, timeout: 30_000 })
   : exec('npm', args, { cwd, timeout: 30_000 });
 const lockedTarball = name => lockfile.packages['node_modules/' + name].resolved;
-const dependencies = Object.keys(lockfile.packages[''].dependencies ?? {}).map(lockedTarball);
+const dependencies = Object.values(lockfile.packages)
+  .filter(entry => entry.resolved && !entry.dev && !entry.peer)
+  .map(entry => entry.resolved);
 let root;
 let tarball;
 let without;

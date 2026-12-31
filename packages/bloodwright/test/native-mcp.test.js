@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdtemp, readFile, rm, stat } from 'node:fs/promises';
+import { mkdtemp, readFile, realpath, rm, stat } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -203,7 +203,7 @@ test('native MCP server speaks JSON-RPC and exits with its input', { skip }, asy
 
 test('native MCP traces batched typing and stops the trace on close', { skip, timeout: 30_000 }, async t => {
   const url = await serve(t);
-  const root = await mkdtemp(join(tmpdir(), 'bloodwright-native-trace-'));
+  const root = await mkdtemp(join(await realpath(tmpdir()), 'bloodwright-native-trace-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   const server = connect(t, resolve(native), ['mcp', '--native'], { BLOODWRIGHT_MCP_OUTPUT_DIR: root });
   const call = async (action, args) => {

@@ -54,6 +54,18 @@ test('an unavailable page stops subsequent actions before dispatch', async () =>
   assert.deepEqual(result.outcomes, [{ stepIndex: 0, outcome: 'pre-dispatch', reason: 'unavailable' }]);
 });
 
+test('an invalid inherited timeout is rejected before readiness', async () => {
+  const manager = new SessionManager();
+  let reads = 0;
+  const readiness = { maxAttempts: 1, timeoutMs: 100, read() { reads++; return true; } };
+  const result = await manager.batch(undefined, { recovery: true, timeout: -1,
+    steps: [{ action: 'open', url: 'about:blank', readiness }] });
+  assert.equal(reads, 0);
+  assert.deepEqual(result.outcomes, [{ stepIndex: 0, outcome: 'pre-dispatch', reason: 'invalid-step' }]);
+  assert.equal(result.outcome.status, 'failed');
+  assert.equal(result.outcome.evidence.dispatched, false);
+});
+
 test('a lost response after a local commit halts the batch even with stopOnError false', async t => {
   const commits = [];
   const server = createServer((request, response) => {
@@ -137,6 +149,24 @@ test('abort and session close interrupt readiness without dispatching', async ()
 });
 
 const executablePath = process.env.BLOODWRIGHT_TEST_CHROME;
+test('a completed click and a pre-dispatch failure do not make a batch uncertain',
+  { skip: !executablePath, timeout: 30_000 }, async t => {
+    const manager = new SessionManager();
+    t.after(() => manager.closeAll());
+    await manager.open({ engine: 'chromium', executablePath,
+      url: 'data:text/html,<button onclick="this.textContent++">0</button>' });
+    const result = await manager.batch(undefined, { recovery: true, timeout: -1,
+      steps: [{ ...step, timeout: 1000 }, step] });
+    assert.deepEqual(result.outcomes, [
+      { stepIndex: 0, outcome: 'completed' },
+      { stepIndex: 1, outcome: 'pre-dispatch', reason: 'invalid-step' },
+    ]);
+    assert.equal(result.outcome.status, 'failed');
+    assert.equal(result.outcome.evidence.dispatched, true);
+    assert.equal(result.outcome.retrySafe, false);
+    assert.equal((await manager.text({ target: 'button' })).text, '1');
+  });
+
 test('session preserves completed actions across observation failure and stops after ambiguous dispatch',
   { skip: !executablePath, timeout: 30_000 }, async t => {
     const manager = new SessionManager();
@@ -264,6 +294,41 @@ test('invalid recovery snapshot options do not echo private input', async () => 
   await assert.rejects(manager.batch(undefined, { recovery: true, steps: [], snapshot: secret }),
     error => !error.message.includes(secret));
 });
+
+test('invalid recovery snapshot options do not expose the current URL',
+  { skip: !executablePath, timeout: 30_000 }, async t => {
+    const manager = new SessionManager();
+    t.after(() => manager.closeAll());
+    await manager.open({ engine: 'chromium', executablePath, url: 'data:text/html,' + secret });
+    await assert.rejects(manager.batch(undefined, { recovery: true, steps: [], snapshot: 'invalid' }), error => {
+      assert.equal(error.message, 'Invalid batch observation options');
+      assert.deepEqual(error.outcome.evidence, {
+        action: 'batch', dispatched: false, reason: 'Invalid batch observation options',
+      });
+      return true;
+    });
+  });
+
+test('recovery traces redact filled values echoed in the page title',
+  { skip: !executablePath, timeout: 30_000 }, async t => {
+    const dir = mkdtempSync(join(tmpdir(), 'bloodwright-recovery-'));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const path = join(dir, 'trace.json');
+    const manager = new SessionManager();
+    t.after(() => manager.closeAll());
+    await manager.open({ engine: 'chromium', executablePath,
+      url: 'data:text/html,<input oninput="document.title=this.value">' });
+    await manager.runTraceStart({ path });
+    const result = await manager.batch(undefined, { recovery: true,
+      steps: [{ action: 'fill', target: 'input', value: secret }] });
+    await manager.runTraceStop();
+    const trace = readFileSync(path, 'utf8');
+    const [event] = JSON.parse(trace).events;
+    assert.equal(result.stepsCompleted, 1);
+    assert.deepEqual(event.input, { recovery: true });
+    assert.equal(event.changes.titleAfter, '[REDACTED]');
+    assert.ok(!trace.includes(secret));
+  });
 
 test('recovery traces omit raw inputs and report failure without replay guidance', async t => {
   const dir = mkdtempSync(join(tmpdir(), 'bloodwright-recovery-'));

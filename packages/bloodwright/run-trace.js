@@ -107,8 +107,18 @@ export class RunTraceRecorder {
   }
 
   input(action, input) {
-    if (action === 'batch' && Array.isArray(input.steps)) {
-      return { ...input, steps: input.steps.map(step => step && this.input(step.action, step)) };
+    if (action === 'batch') {
+      if (input.recovery === true) {
+        if (Array.isArray(input.steps)) {
+          for (const step of input.steps) {
+            if (step?.action === 'fill' || step?.action === 'type') this.input(step.action, step);
+          }
+        }
+        return { recovery: true };
+      }
+      if (Array.isArray(input.steps)) {
+        return { ...input, steps: input.steps.map(step => step && this.input(step.action, step)) };
+      }
     }
     const field = Object.hasOwn(privateInputs, action) && privateInputs[action];
     const cookieExpression = action === 'eval' && this.#redact && /cookie/i.test(input.expression);

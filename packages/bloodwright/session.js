@@ -800,7 +800,7 @@ export class SessionManager {
     const progress = {};
     const changes = [];
     const recovery = options.recovery === true;
-    const input = recovery ? { recovery } : { steps, snapshot, stopOnError, timeout, ...options };
+    const input = { steps, snapshot, stopOnError, timeout, ...options };
     return this.#runTraced(session, 'batch', input, async queue => {
       if (!Array.isArray(steps)) throw new Error('Batch steps must be an array');
       const trace = this.#runTraces.get(session);
@@ -815,7 +815,7 @@ export class SessionManager {
         const result = await runRecoveryBatch({
           steps, stopOnError, signal, queue,
           validate(action, step) {
-            validateAction(action, step);
+            validateAction(action, { timeout, ...step });
             if (snapshotMode(step.snapshot)) snapshotOptions(step);
           },
           available: step => step.action === 'open' || Boolean(this.#sessions.get(session)?.page()),
@@ -836,7 +836,7 @@ export class SessionManager {
         const dispatched = Boolean(progress.dispatched);
         const outcome = failure ? actionError('batch', {}, failure.reason, { dispatched }).outcome
           : successOutcome('batch', {}, { dispatched });
-        if (failure?.outcome === 'unknown') outcome.status = 'uncertain';
+        if (failure) outcome.status = failure.outcome === 'unknown' ? 'uncertain' : 'failed';
         if (result.stepsCompleted || outcome.status === 'uncertain') outcome.retrySafe = false;
         return { ...result, outcome };
       }
@@ -878,7 +878,8 @@ export class SessionManager {
       return observation ? { ...result, ...await this.#observe(session, observation, signal) } : result;
     }, signal, false, cause => {
       if (recovery && signal?.aborted) return signal.reason;
-      return actionError('batch', {}, cause, { ...progress, dispatched: progress.dispatched || progress.step?.dispatched });
+      const dispatched = progress.dispatched || progress.step?.dispatched;
+      return actionError('batch', {}, cause, recovery ? { dispatched } : { ...progress, dispatched });
     }, changes);
   }
 

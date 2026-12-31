@@ -12,6 +12,19 @@ Bloodwright `0.6.2` on Linux x64 with Google Chrome for Testing `156.0.8078.47` 
 
 These are end-to-end results for the measured workloads, not guarantees for your suite. See [benchmarks and reproduction commands](benchmarks/README.md).
 
+### Native Blood binary benchmarks
+
+The optional [native Blood driver](driver/README.md) (`bloodwright-driver`) compared with Node direct CDP. Values are medians except sizes; memory is driver-only, not the browser process-tree peak PSS above.
+
+| Metric (native vs. Node) | Linux x64 · Chrome for Testing `156.0.8078.47` (25 runs) | macOS 26.6.2 arm64 · Chrome `154.0.8037.93` (5 runs) |
+| --- | --- | --- |
+| Binary vs. Node runtime size | **1.22 MB** vs. ~119.8 MB | **1.15 MB** vs. 68.29 MB |
+| MCP init | **1.12 ms** vs. 49.33 ms (44× faster) | **2.25 ms** vs. 41.55 ms (18.5× faster) |
+| End-to-end | **261.35 ms** vs. 301.07 ms (cold, 13.2% faster) | 705.98 ms vs. **687.17 ms** (~2.7% slower on the local fixture) |
+| Driver memory | PSS: **1,410 KiB** (~1.4 MiB) vs. 54,578 KiB (~53.3 MiB), 97.4% lower | RSS: **2.64 MiB** vs. 51.78 MiB, 94.9% lower; footprint: **1.31 MiB** vs. 18.91 MiB |
+
+On Windows and Linux with glibc < 2.36, `mcp --native` automatically falls back to Node direct CDP.
+
 ## Quickstart
 
 Use an installed Chrome or Chromium. Set `BLOODWRIGHT_BROWSER_PATH` to select a specific executable. You'll need Node.js 22.4+ for npm or Python 3.10+ for PyPI.

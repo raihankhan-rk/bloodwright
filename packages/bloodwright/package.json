@@ -1,6 +1,6 @@
 {
   "name": "bloodwright-core",
-  "version": "0.6.2",
+  "version": "0.7.0",
   "description": "Browser automation over direct CDP for Chrome, Chromium, Blood Browser, and other CDP browsers",
   "keywords": [
     "playwright",

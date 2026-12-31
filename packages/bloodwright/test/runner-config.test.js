@@ -26,6 +26,60 @@ async function fixture(t, files) {
 
 const run = (cwd, ...args) => exec(process.execPath, [cli, 'test', ...args], { cwd, timeout: 30_000 });
 
+test('baseURL fixture reflects config, project and suite use', async t => {
+  const dir = await fixture(t, {
+    'playwright.config.ts': `
+      export default {
+        use: { baseURL: 'http://config.example' },
+        projects: [
+          { name: 'default' },
+          { name: 'override', use: { baseURL: 'http://project.example' } },
+          { name: 'unset', use: { baseURL: undefined } },
+        ],
+      };
+    `,
+    'options.spec.ts': `
+      import assert from 'node:assert/strict';
+      import { test } from '@playwright/test';
+      test('project', ({ baseURL }) => {
+        assert.equal(baseURL, process.env.EXPECTED_BASE_URL || undefined);
+      });
+      test.describe('scoped', () => {
+        test.use({ baseURL: 'http://suite.example' });
+        test('overrides project', ({ baseURL }) => {
+          assert.equal(baseURL, 'http://suite.example');
+        });
+        test.describe('unset', () => {
+          test.use({ baseURL: undefined });
+          test('clears the inherited value', ({ baseURL }) => {
+            assert.equal(baseURL, undefined);
+          });
+        });
+      });
+    `,
+  });
+  for (const [project, expected] of [['default', 'http://config.example'], ['override', 'http://project.example'], ['unset', '']]) {
+    const { stdout } = await exec(process.execPath, [cli, 'test', '--project', project], {
+      cwd: dir, timeout: 30_000, env: { ...process.env, EXPECTED_BASE_URL: expected },
+    });
+    assert.match(stdout, /3 passed, 0 failed, 0 skipped/);
+  }
+});
+
+test('worker fixtures cannot depend on baseURL', async t => {
+  const dir = await fixture(t, {
+    'options.spec.ts': `
+      import { test as base } from '@playwright/test';
+      const test = base.extend({
+        url: [async ({ baseURL }, use) => { await use(baseURL); }, { scope: 'worker' }],
+      });
+      test('uses a worker fixture', ({ url }) => {});
+    `,
+  });
+  await assert.rejects(run(dir), error =>
+    error.code === 1 && /Worker fixture cannot depend on test fixture: baseURL/.test(error.stderr));
+});
+
 test('built-in device and browser fixtures reflect effective use', async t => {
   const dir = await fixture(t, {
     'playwright.config.ts': `

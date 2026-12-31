@@ -706,8 +706,9 @@ async function execute(units, options, workerIndex, shutdown, shared = false) {
           }
           return { instance, value: await instance.value };
         }
-        if (name === 'context' || name === 'page') {
+        if (name === 'context' || name === 'page' || name === 'baseURL') {
           if (worker) throw new Error('Worker fixture cannot depend on test fixture: ' + name);
+          if (name === 'baseURL') return { instance: pageOptions.baseURL, value: pageOptions.baseURL };
           if (name === 'context') {
             const { value } = await resolveFixture('browser', fixtures, chain);
             const base = await getContext(value);
@@ -761,7 +762,7 @@ async function execute(units, options, workerIndex, shutdown, shared = false) {
       async invoke(callback, fixtures = entry.fixtures) {
         runtime.getStore().pageOptions = pageOptions;
         const args = [];
-        const names = fixtureNames(callback) ?? [...new Set(['page', 'isMobile', 'browserName', 'request', ...fixtures.keys()])];
+        const names = fixtureNames(callback) ?? [...new Set(['page', 'isMobile', 'browserName', 'baseURL', 'request', ...fixtures.keys()])];
         for (const name of names) args.push([name, (await resolveFixture(name, fixtures)).value]);
         runtime.getStore().signal.throwIfAborted();
         return callback(Object.fromEntries(args), info);

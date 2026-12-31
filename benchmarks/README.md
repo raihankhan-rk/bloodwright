@@ -130,21 +130,23 @@ Five rounds on an Ubuntu 22.04.5 x64 VM (Linux `6.8.0-1060-aws`, 4 logical
 Intel Xeon CPUs, 15,984 MiB RAM) with Node `22.12.0` and Python `3.10.12`.
 The run passed the Chrome for Testing `156.0.8078.47` binary directly with
 `--chrome`, bypassing the host's PATH wrapper. Bloodwright ran from source
-at `7a91c7c` (`0.5.1`); Playwright MCP `0.0.88` used Playwright
-`1.67.0-alpha-2026-12-17`. The [raw JSON](agent-task-cost-results.json)
-contains exact versions, rates, summaries and all 75 trial rows.
+at `374acc6` (`0.6.2`, where successful Node MCP action outcomes are returned
+in `structuredContent` rather than duplicated in `content[0].text`); Playwright
+MCP `0.0.88` used Playwright `1.67.0-alpha-2026-12-17`. The
+[raw JSON](agent-task-cost-results.json) contains exact versions, rates,
+summaries and all 75 trial rows.
 
 | Arm | Successes | Median ms | Median peak PSS (MiB) | Median peak RSS (MiB) | Median MiB·s | Median page tokens | USD / 1,000 successes |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| Bloodwright MCP | 25/25 (100%) | 403 | 203.7 | 777.1 | 81.8 | 909 | $2.113 |
-| Bloodwright CLI | 25/25 (100%) | 942 | 220.8 | 833.1 | 205.4 | 899 | $2.085 |
-| Playwright MCP | 25/25 (100%) | 3,004 | 348.9 | 1,125.6 | 1,045.5 | 3,104 | $6.608 |
+| Bloodwright MCP | 25/25 (100%) | 377 | 203.6 | 778.6 | 75.8 | 909 | $2.113 |
+| Bloodwright CLI | 25/25 (100%) | 971 | 222.4 | 834.4 | 214.8 | 899 | $2.085 |
+| Playwright MCP | 25/25 (100%) | 3,251 | 349.0 | 1,124.7 | 1,133.7 | 3,104 | $6.608 |
 
 | Arm | Effective ms / success | Effective MiB·s / success | Effective tokens / success |
 | --- | ---: | ---: | ---: |
-| Bloodwright MCP | 418.9 | 84.8 | 844.8 |
-| Bloodwright CLI | 1,095.7 | 241.5 | 832.6 |
-| Playwright MCP | 3,408.9 | 1,185.2 | 2,636.8 |
+| Bloodwright MCP | 397.4 | 80.9 | 844.8 |
+| Bloodwright CLI | 1,004.2 | 222.8 | 832.6 |
+| Playwright MCP | 3,344.8 | 1,163.1 | 2,636.8 |
 
 Neither Bloodwright arm lost to Playwright MCP on the aggregate metrics or
 per-task medians in this run; all three tied on completion. The Bloodwright
@@ -181,7 +183,7 @@ node benchmarks/agent-task-cost.mjs --driver model --model gemini-3.5-flash-lite
 
 The live run used the same Chrome for Testing `156.0.8078.47` binary,
 VM, Node, and Playwright MCP versions as the scripted run, with the
-Bloodwright `0.5.1` source at `c9d45e1`. The
+Bloodwright `0.6.2` source at `374acc6`. The
 [raw model JSON](agent-task-cost-model-results.json) records all 45 trials.
 None of the tool responses hit the 64 KiB limit for model feedback.
 
@@ -202,22 +204,25 @@ need not equal the sum of the input and output medians.
 
 | Arm | Successes | Time (ms) | Peak PSS (MiB) | Peak RSS (MiB) | MiB·s | Page tokens | Gemini input | Gemini output | Gemini total | Turns | Modeled USD / 1,000 successes |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| Bloodwright MCP | 15/15 (100%) | 5,720.7 | 203.6 | 779.6 | 1,179.7 | 646 | 8,938 | 144 | 9,142 | 10 | $3.171545 |
-| Bloodwright CLI | 15/15 (100%) | 6,470.3 | 219.6 | 830.5 | 1,428.9 | 699 | 9,380 | 144 | 9,578 | 10 | $3.143812 |
-| Playwright MCP | 15/15 (100%) | 7,261.0 | 343.4 | 1,117.6 | 2,510.7 | 1,829 | 10,489 | 145 | 10,611 | 8 | $4.419948 |
+| Bloodwright MCP | 15/15 (100%) | 5,258.0 | 204.6 | 780.2 | 1,091.1 | 646 | 8,938 | 152 | 9,138 | 11 | $3.222686 |
+| Bloodwright CLI | 15/15 (100%) | 5,430.6 | 221.7 | 834.6 | 1,224.1 | 758 | 10,717 | 144 | 10,926 | 10 | $3.297398 |
+| Playwright MCP | 15/15 (100%) | 6,530.2 | 345.2 | 1,120.2 | 2,249.5 | 1,829 | 10,489 | 136 | 10,611 | 8 | $4.384170 |
 
 | Arm | Effective ms / success | Effective MiB·s / success | Effective page tokens / success | Effective Gemini total tokens / success |
 | --- | ---: | ---: | ---: | ---: |
-| Bloodwright MCP | 5,999.9 | 1,221.8 | 731.9 | 9,304.1 |
-| Bloodwright CLI | 6,700.6 | 1,470.5 | 716.1 | 9,209.7 |
-| Playwright MCP | 8,377.9 | 2,872.5 | 1,664.8 | 13,429.5 |
+| Bloodwright MCP | 5,326.5 | 1,089.6 | 724.4 | 9,467.9 |
+| Bloodwright CLI | 6,127.0 | 1,355.0 | 734.7 | 9,658.5 |
+| Playwright MCP | 7,474.7 | 2,570.9 | 1,653.3 | 13,331.7 |
 
 **Aggregate tradeoffs:** Both Bloodwright arms lost to Playwright MCP on
-median turns (10 vs. 8); none lost on the other aggregate columns. Compared
-with Bloodwright MCP, the CLI lost on median and effective time and
-memory-time, median peak PSS/RSS, and median page, input, and total tokens.
-Bloodwright MCP lost to the CLI on effective page and total tokens and
-modeled cost. Median Gemini output tokens, turns, and success rates tied.
+median turns (11 and 10 vs. 8) and median Gemini output tokens (152 and 144
+vs. 136); Bloodwright CLI also had slightly higher median Gemini input and
+total tokens than Playwright MCP (10,717 / 10,926 vs. 10,489 / 10,611),
+though much lower effective Gemini total tokens per success (9,658.5 vs.
+13,331.7). Compared with Bloodwright MCP, the CLI lost on median and effective
+time, memory-time, peak PSS/RSS, page tokens, Gemini input/total tokens, and
+modeled cost, while using fewer median turns (10 vs. 11) and median Gemini
+output tokens (144 vs. 152).
 
 #### Per-task results
 
@@ -226,37 +231,31 @@ cost is total modeled cost divided by successes, scaled to 1,000.
 
 | Task | Arm | Time (ms) | Peak PSS (MiB) | Peak RSS (MiB) | MiB·s | Page tokens | Gemini input | Gemini output | Gemini total | Turns | Modeled USD / 1,000 successes |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| Dashboard CRUD | Bloodwright MCP | 5,720.7 | 206.2 | 784.3 | 1,179.7 | 1,144 | 12,092 | 144 | 12,236 | 10 | $4.003658 |
-| Dashboard CRUD | Bloodwright CLI | 6,470.3 | 223.4 | 838.5 | 1,429.7 | 1,131 | 12,137 | 144 | 12,281 | 10 | $4.020292 |
-| Dashboard CRUD | Playwright MCP | 7,150.1 | 344.2 | 1,123.4 | 2,461.1 | 1,998 | 10,489 | 122 | 10,611 | 7 | $3.482695 |
-| E-commerce Cart | Bloodwright MCP | 7,825.0 | 205.0 | 781.4 | 1,592.9 | 1,000 | 14,844 | 235 | 15,079 | 14 | $5.055985 |
-| E-commerce Cart | Bloodwright CLI | 8,461.6 | 221.0 | 830.5 | 1,872.2 | 990 | 14,935 | 235 | 15,170 | 14 | $5.100071 |
-| E-commerce Cart | Playwright MCP | 10,926.8 | 343.5 | 1,118.7 | 3,751.8 | 2,417 | 28,007 | 235 | 28,242 | 13 | $8.560515 |
-| Settings Wizard | Bloodwright MCP | 7,007.0 | 203.4 | 779.6 | 1,421.2 | 646 | 8,938 | 204 | 9,142 | 12 | $3.382185 |
-| Settings Wizard | Bloodwright CLI | 7,572.1 | 219.4 | 829.0 | 1,644.9 | 699 | 9,380 | 198 | 9,578 | 12 | $3.164049 |
-| Settings Wizard | Playwright MCP | 9,507.0 | 341.1 | 1,115.8 | 3,257.2 | 1,829 | 15,089 | 190 | 15,279 | 10 | $5.041019 |
-| Modal Confirmation | Bloodwright MCP | 4,704.3 | 198.6 | 772.9 | 930.5 | 438 | 4,280 | 107 | 4,387 | 8 | $1.564204 |
-| Modal Confirmation | Bloodwright CLI | 5,363.8 | 215.3 | 827.1 | 1,149.5 | 424 | 4,308 | 107 | 4,415 | 8 | $1.575506 |
-| Modal Confirmation | Playwright MCP | 7,121.1 | 336.4 | 1,106.2 | 2,413.6 | 1,082 | 7,308 | 108 | 7,416 | 8 | $2.496782 |
-| Multi-page Handoff | Bloodwright MCP | 5,053.1 | 203.0 | 779.2 | 1,033.4 | 391 | 4,973 | 138 | 5,111 | 9 | $1.851692 |
-| Multi-page Handoff | Bloodwright CLI | 5,842.5 | 220.6 | 833.1 | 1,270.3 | 377 | 5,009 | 138 | 5,147 | 9 | $1.859142 |
-| Multi-page Handoff | Playwright MCP | 7,193.7 | 348.8 | 1,126.0 | 2,510.7 | 1,100 | 7,098 | 145 | 7,243 | 8 | $2.518726 |
+| Dashboard CRUD | Bloodwright MCP | 5,258.0 | 207.5 | 786.2 | 1,091.1 | 1,147 | 13,469 | 152 | 13,621 | 11 | $4.435654 |
+| Dashboard CRUD | Bloodwright CLI | 5,430.6 | 224.6 | 837.3 | 1,224.1 | 1,131 | 12,137 | 144 | 12,281 | 10 | $4.017480 |
+| Dashboard CRUD | Playwright MCP | 6,097.7 | 345.2 | 1,120.2 | 2,104.9 | 1,998 | 10,489 | 122 | 10,611 | 7 | $3.477689 |
+| E-commerce Cart | Bloodwright MCP | 6,811.5 | 205.5 | 781.2 | 1,411.9 | 1,000 | 14,844 | 235 | 15,079 | 14 | $5.062400 |
+| E-commerce Cart | Bloodwright CLI | 8,349.6 | 222.3 | 837.3 | 1,851.1 | 990 | 14,935 | 235 | 15,170 | 14 | $5.086690 |
+| E-commerce Cart | Playwright MCP | 9,430.0 | 345.6 | 1,123.0 | 3,256.7 | 2,111 | 23,065 | 235 | 23,300 | 12 | $8.578691 |
+| Settings Wizard | Bloodwright MCP | 5,777.7 | 204.4 | 780.2 | 1,176.1 | 646 | 8,938 | 200 | 9,138 | 12 | $3.199918 |
+| Settings Wizard | Bloodwright CLI | 7,316.8 | 220.6 | 832.5 | 1,614.1 | 758 | 10,717 | 218 | 10,926 | 13 | $3.938581 |
+| Settings Wizard | Playwright MCP | 8,784.7 | 343.0 | 1,118.2 | 3,017.0 | 1,829 | 15,089 | 192 | 15,278 | 10 | $5.042514 |
+| Modal Confirmation | Bloodwright MCP | 4,164.2 | 198.7 | 773.8 | 831.3 | 438 | 4,280 | 107 | 4,387 | 8 | $1.562648 |
+| Modal Confirmation | Bloodwright CLI | 4,827.6 | 216.9 | 827.9 | 1,046.9 | 424 | 4,308 | 107 | 4,415 | 8 | $1.573738 |
+| Modal Confirmation | Playwright MCP | 6,530.2 | 334.7 | 1,104.5 | 2,185.8 | 1,082 | 7,308 | 108 | 7,416 | 8 | $2.320397 |
+| Multi-page Handoff | Bloodwright MCP | 4,452.0 | 204.6 | 779.2 | 910.9 | 391 | 4,973 | 138 | 5,111 | 9 | $1.852808 |
+| Multi-page Handoff | Bloodwright CLI | 5,046.4 | 220.7 | 834.6 | 1,113.6 | 377 | 5,009 | 140 | 5,149 | 9 | $1.870503 |
+| Multi-page Handoff | Playwright MCP | 6,434.6 | 349.6 | 1,124.6 | 2,249.5 | 1,100 | 7,098 | 136 | 7,234 | 8 | $2.501559 |
 
 - **Against Playwright MCP:** Both Bloodwright arms took more turns on every
-  task except Modal Confirmation, which tied. Both lost on Gemini input,
+  task except Modal Confirmation (tied at 8). Both lost on Gemini input,
   output, total tokens, and cost for Dashboard CRUD, and on Gemini output
-  tokens for Settings Wizard. Bloodwright MCP also used more Gemini output
-  tokens in two of the three Multi-page Handoff rounds, despite a lower
-  median there.
-- **Bloodwright CLI vs. MCP:** The CLI lost on median time, peak PSS/RSS,
-  memory-time, Gemini input, and Gemini total tokens for all five tasks. It
-  lost on modeled cost for four tasks and on median page tokens for Settings
-  Wizard. MCP lost on median page tokens for the other four tasks and on
-  Gemini output tokens and modeled cost for Settings Wizard. On Settings
-  Wizard, MCP's effective page and Gemini total tokens per success were also
-  higher than the CLI's, despite lower medians. The arms tied on median
-  turns and completion for every task, and on median Gemini output tokens
-  outside Settings Wizard.
+  tokens for Settings Wizard and Multi-page Handoff.
+- **Bloodwright CLI vs. MCP:** The CLI lost on median time, peak PSS/RSS, and
+  memory-time for all five tasks, and on Gemini input/total tokens and modeled
+  cost for four tasks (winning on Dashboard CRUD, where MCP took 11 turns vs.
+  the CLI's 10). MCP returned slightly more median page tokens than the CLI on
+  four tasks (all except Settings Wizard).
 
 These runs measure five local fixtures with one model and one Chrome build.
 They do not establish a general success rate or billing forecast.
@@ -378,27 +377,31 @@ Arms alternate each round, every trial checks the resulting page or server state
 aborts the run. The report records the browser version and SHA-256, commit, versions, and method.
 `--baseline <cli.js>` adds another checkout of Bloodwright, or a server with the same tool names and
 `test` flags, as an arm; no rival is bundled. Stock Chrome and Blood Browser results belong in separate reports.
-Recorded results are in [rival-comparison-results.json](rival-comparison-results.json): stock Chrome, with
-commit `07fca3a` (default driver, Playwright) as the `baseline` arm.
+Recorded results are in [rival-comparison-results.json](rival-comparison-results.json): stock Chrome
+(`156.0.8078.47`), Bloodwright `0.6.2` (`374acc6`), 7 alternating runs per workload.
 
-### Bloodwright `0.2.0` test runner comparison
+### Bloodwright `0.6.2` test runner comparison
 
-This separate benchmark used the `main` checkout that shipped as Bloodwright `0.2.0`
-([PR #40](https://github.com/raihankhan-rk/bloodwright/pull/40)), stock Playwright `1.66.1`,
-and `Thimorrow/bloodwright` at `30c57ba`. Each configuration ran the same Playwright
-specs on the same Chrome for Testing `156.0.8078.47` binary, headless with the sandbox
-on, with Node `25.9.0` on a 4-CPU Linux x64 VM. The Bloodwright adapter ran the specs
-through `@playwright/test` with `bloodwright-core/test`.
+[runner-bench.mjs](runner-bench.mjs) compares `bloodwright test`, `bloodwright test --share-browser`,
+the Bloodwright Playwright Test adapter (`bloodwright-core/test`), and stock Playwright `1.66.1`
+on the same deterministic Playwright specs against the same Chrome for Testing `156.0.8078.47`
+binary, headless with the sandbox on, with Node `22.12.0` on a 4-CPU Linux x64 VM (Ubuntu 22.04.5 LTS).
+
+```sh
+npm ci --ignore-scripts --prefix packages/bloodwright
+node benchmarks/runner-bench.mjs --runs 5 --json benchmarks/runner-results.json
+```
 
 Each cell shows the median of five alternating runs: wall time / total process-tree
-PSS (browser plus Node). All 60 trials passed.
+PSS (browser plus Node). All trials passed. Full per-run numbers and metadata are in
+[runner-results.json](runner-results.json).
 
-| Workload | `bloodwright test` | Bloodwright adapter | Stock Playwright `1.66.1` | `Thimorrow/bloodwright` |
+| Workload | `bloodwright test` | `bloodwright test --share-browser` | Bloodwright adapter | Stock Playwright `1.66.1` |
 | --- | ---: | ---: | ---: | ---: |
-| 6 specs, 1 worker | **756 ms / 248 MiB** | 2,019 ms / 460 MiB | 2,296 ms / 518 MiB | 1,980 ms / 439 MiB |
-| 6 specs, 2 workers | **776 ms / 432 MiB** | 1,642 ms / 659 MiB | 2,106 ms / 767 MiB | 1,874 ms / 732 MiB |
-| 80 specs, 4 workers | **4.93 s / 723 MiB** | 8.56 s / 1,409 MiB | 15.74 s / 1,519 MiB | 17.00 s / 1,279 MiB |
+| 6 specs, 1 worker | **756 ms / 268 MiB** | — | 3,132 ms / 457 MiB | 3,350 ms / 519 MiB |
+| 6 specs, 2 workers | **842 ms** / 453 MiB | 853 ms / **355 MiB** | 2,266 ms / 711 MiB | 2,774 ms / 822 MiB |
+| 80 specs, 4 workers | **2.96 s** / 923 MiB | 4.67 s / **651 MiB** | 11.78 s / 1,266 MiB | 16.95 s / 1,438 MiB |
 
-On the 80-spec suite, `bloodwright test` was 3.45× faster and used 43% less memory
-than `Thimorrow/bloodwright`, and was 3.19× faster and used 52% less memory than
-stock Playwright `1.66.1`.
+On the 80-spec suite, `bloodwright test` was 5.73× faster and used 36% less memory than stock
+Playwright `1.66.1` (and 3.98× faster / 27% less memory than the adapter); with `--share-browser`,
+it was 3.63× faster and used 55% less memory than stock Playwright.

@@ -226,22 +226,22 @@ The [migration guide](docs/MIGRATION.md) also covers Python async, stock Java an
 
 ## Benchmarks
 
-**`bloodwright test` was 3.19× faster and used 52% less memory than stock Playwright `1.66.1` on an 80-spec suite with 4 workers.** The `0.2.0` runner finished in 4.93 s and used 723 MiB PSS on Chrome 156. On the same stock Chrome or Chromium binary, the JS/TS direct CDP path was also faster and used less memory than stock Playwright in all three Linux library workloads. The default Playwright-compatible adapter used **8–17% less memory** across those rows (16–17% on Chrome, 8–12% on Chromium), but it was faster in some workloads and slower in others.
+**`bloodwright test` (`0.6.2`) was 5.73× faster and used 36% less memory than stock Playwright `1.66.1` on an 80-spec suite with 4 workers** (2.96 s and 923 MiB PSS vs. 16.95 s and 1,438 MiB PSS on Chrome 156; with `--share-browser`, it ran in 4.67 s and 651 MiB PSS — 3.63× faster and 55% less memory). On the same stock Chrome 156 binary, the JS/TS direct CDP path (`bloodwright-core/direct`) was faster and used **39–40% less PSS** than stock Playwright in all three Linux library workloads, and the Playwright-compatible adapter (`bloodwright-core`) was faster and used **18–20% less PSS**.
 
 ### Agent-task cost on stock Chrome
 
 #### Scripted ref driver
 
-Five local browser tasks, five rounds, one stock Chrome for Testing 156 binary.
-A deterministic driver acted on snapshot refs; no model was used. The cost
-score combines page tokens, time, and peak memory, and includes all attempts
-in the numerator. Every attempt in this run passed.
+Five local browser tasks, five rounds, one stock Chrome for Testing 156 binary
+(`0.6.2`). A deterministic driver acted on snapshot refs; no model was used.
+The cost score combines page tokens, time, and peak memory, and includes all
+attempts in the numerator. Every attempt in this run passed.
 
 | Tool | Successes | Median time | Median peak PSS | Median page tokens | Modeled USD / 1,000 successes |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Bloodwright MCP | 25/25 | 403 ms | 203.7 MiB | 909 | $2.113 |
-| Bloodwright CLI | 25/25 | 942 ms | 220.8 MiB | 899 | $2.085 |
-| Playwright MCP | 25/25 | 3,004 ms | 348.9 MiB | 3,104 | $6.608 |
+| Bloodwright MCP | 25/25 | 377 ms | 203.6 MiB | 909 | $2.113 |
+| Bloodwright CLI | 25/25 | 971 ms | 222.4 MiB | 899 | $2.085 |
+| Playwright MCP | 25/25 | 3,251 ms | 349.0 MiB | 3,104 | $6.608 |
 
 Bloodwright CLI was slower and used more memory than Bloodwright MCP, but
 returned fewer tokens and scored slightly lower in modeled cost. See the
@@ -249,49 +249,48 @@ returned fewer tokens and scored slightly lower in modeled cost. See the
 
 #### Model-driven (`gemini-3.5-flash-lite`)
 
-Gemini chose the actions on the same five fixtures and stock Chrome binary.
-All 45 attempts passed server-side verification. The table shows medians
-except for success rate and modeled cost; page tokens are a tool-output
-measure, not Gemini's billed token counts.
+Gemini chose the actions on the same five fixtures and stock Chrome binary
+(`0.6.2`). All 45 attempts passed server-side verification. The table shows
+medians except for success rate and modeled cost; page tokens are a
+tool-output measure, not Gemini's billed token counts.
 
 | Tool | Successes | Time (ms) | Peak PSS (MiB) | Page tokens | Gemini input | Gemini output | Gemini total | Turns | Modeled USD / 1,000 successes |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| Bloodwright MCP | 15/15 (100%) | 5,720.7 | 203.6 | 646 | 8,938 | 144 | 9,142 | 10 | $3.171545 |
-| Bloodwright CLI | 15/15 (100%) | 6,470.3 | 219.6 | 699 | 9,380 | 144 | 9,578 | 10 | $3.143812 |
-| Playwright MCP | 15/15 (100%) | 7,261.0 | 343.4 | 1,829 | 10,489 | 145 | 10,611 | 8 | $4.419948 |
+| Bloodwright MCP | 15/15 (100%) | 5,258.0 | 204.6 | 646 | 8,938 | 152 | 9,138 | 11 | $3.222686 |
+| Bloodwright CLI | 15/15 (100%) | 5,430.6 | 221.7 | 758 | 10,717 | 144 | 10,926 | 10 | $3.297398 |
+| Playwright MCP | 15/15 (100%) | 6,530.2 | 345.2 | 1,829 | 10,489 | 136 | 10,611 | 8 | $4.384170 |
 
-Both Bloodwright arms needed more turns overall and lost on Gemini tokens
-and modeled cost for Dashboard CRUD. They also used more Gemini output
-tokens on Settings Wizard. Bloodwright CLI was slower and used more memory
-than Bloodwright MCP, but cost slightly less overall. See the
+Both Bloodwright arms needed more turns overall (11 and 10 vs. 8) and more
+median Gemini output tokens than Playwright MCP, and lost on Gemini tokens and
+modeled cost for Dashboard CRUD. Bloodwright CLI was slower, used more memory,
+and had higher median Gemini input/total tokens than Bloodwright MCP. See the
 [full results, tradeoffs, and reproduction commands](benchmarks/README.md#model-driven-gemini-35-flash-lite).
 
-### Test runner: `bloodwright test` (`0.2.0`)
+### Test runner: `bloodwright test` (`0.6.2`)
 
-![bloodwright test 0.2.0: 80 specs with 4 workers in 4.93 s and 723 MiB PSS, vs. 8.56 s / 1,409 MiB for the Bloodwright adapter and 15.74 s / 1,519 MiB for Playwright 1.66.1](docs/assets/benchmarks.png)
+![bloodwright test 0.6.2: 80 specs with 4 workers in 2.96 s and 923 MiB PSS (4.67 s / 651 MiB with --share-browser), vs. 11.78 s / 1,266 MiB for the Bloodwright adapter and 16.95 s / 1,438 MiB for Playwright 1.66.1](docs/assets/benchmarks.png)
 
-Each runner ran the same Playwright specs against the same Chrome for Testing `156.0.8078.47` binary, headless with the sandbox on, with Node `25.9.0` on a 4-CPU Linux x64 VM. Bloodwright ran from the `main` checkout that shipped as `0.2.0` ([#40](https://github.com/raihankhan-rk/bloodwright/pull/40)). Each cell shows the median of five alternating runs: wall time / total process-tree PSS (browser plus Node). All trials passed. The Bloodwright adapter runs the specs through `@playwright/test` with `bloodwright-core/test`. Comparisons with other Bloodwright implementations are in the [benchmark docs](benchmarks/README.md#bloodwright-020-test-runner-comparison).
+Each runner ran the same Playwright specs against the same Chrome for Testing `156.0.8078.47` binary, headless with the sandbox on, with Node `22.12.0` on a 4-CPU Linux x64 VM (Ubuntu 22.04.5 LTS). Bloodwright ran from the `0.6.2` source checkout (`benchmarks/runner-bench.mjs`). Each cell shows the median of five alternating runs: wall time / total process-tree PSS (browser plus Node). All trials passed. The Bloodwright adapter runs the specs through `@playwright/test` with `bloodwright-core/test`. Full numbers and raw JSON are in the [benchmark docs](benchmarks/README.md#bloodwright-062-test-runner-comparison).
 
-| Workload | `bloodwright test` | Bloodwright adapter | Stock Playwright `1.66.1` |
-| --- | ---: | ---: | ---: |
-| 6 specs, 1 worker | **756 ms / 248 MiB** | 2,019 ms / 460 MiB | 2,296 ms / 518 MiB |
-| 6 specs, 2 workers | **776 ms / 432 MiB** | 1,642 ms / 659 MiB | 2,106 ms / 767 MiB |
-| 80 specs, 4 workers | **4.93 s / 723 MiB** | 8.56 s / 1,409 MiB | 15.74 s / 1,519 MiB |
+| Workload | `bloodwright test` | `bloodwright test --share-browser` | Bloodwright adapter | Stock Playwright `1.66.1` |
+| --- | ---: | ---: | ---: | ---: |
+| 6 specs, 1 worker | **756 ms / 268 MiB** | — | 3,132 ms / 457 MiB | 3,350 ms / 519 MiB |
+| 6 specs, 2 workers | **842 ms** / 453 MiB | 853 ms / **355 MiB** | 2,266 ms / 711 MiB | 2,774 ms / 822 MiB |
+| 80 specs, 4 workers | **2.96 s** / 923 MiB | 4.67 s / **651 MiB** | 11.78 s / 1,266 MiB | 16.95 s / 1,438 MiB |
 
 `bloodwright test` supports a subset of Playwright Test (see the [lightweight runner](packages/bloodwright/README.md#lightweight-runner)); suites that need configs or projects still run through the adapter.
 
-### Linux: Chrome 156 and Chromium 161
+### Linux: Chrome 156 (`0.6.2`)
 
-The [PR #20 results](https://github.com/raihankhan-rk/bloodwright/pull/20) are from the source checkout with the launcher changes shipped in `0.1.0-alpha.3`, before the package version was bumped from `0.1.0-alpha.2`. Each cell shows median elapsed time in ms / browser-plus-Node memory in MiB PSS, from nine runs. PSS apportions shared memory across processes. Memory is steady PSS except where marked as peak.
+Five alternating runs via `benchmarks/run.mjs` on Bloodwright `0.6.2`, stock Playwright `1.66.1`, Chrome for Testing `156.0.8078.47`, and Node `22.12.0` on a 4-CPU, 16 GiB Linux x64 VM (sandbox disabled, matching stock Playwright's headless default). Each cell shows median elapsed time in ms / browser-plus-Node peak memory in MiB PSS. PSS apportions shared memory across processes. Blood Browser was not installed on this host and was skipped.
 
 | Browser | Workload | Stock Playwright `1.66.1` | `bloodwright-core` adapter | `bloodwright-core/direct` |
 | --- | --- | ---: | ---: | ---: |
-| Chrome for Testing `156.0.8078.47` | Blank tab | 409.3 / 308.6 | 412.7 / 260.5 | 176.3 / 203.6 |
-| Chrome for Testing `156.0.8078.47` | SPA navigation | 71.1 / 341.3 | 48.0 / 282.4 | 39.8 / 221.5 |
-| Chrome for Testing `156.0.8078.47` | Computer-use loop | 232.3 / 349.2 | 234.9 / 291.9 | 142.7 / 221.8 |
-| Playwright Chromium `161.0.8219.4` | Blank tab | 400.7 / 408.6 | 396.7 / 360.5 | 165.6 / 301.8 |
-| Playwright Chromium `161.0.8219.4` | SPA navigation (peak PSS) | 42.5 / 424.5 | 56.3 / 389.6 | 37.7 / 323.1 |
-| Playwright Chromium `161.0.8219.4` | Computer-use loop (peak PSS) | 206.3 / 435.5 | 233.8 / 397.4 | 195.0 / 325.9 |
+| Chrome for Testing `156.0.8078.47` | Blank tab | 402.8 / 313.0 | 374.5 / 256.1 | **138.8 / 190.6** |
+| Chrome for Testing `156.0.8078.47` | SPA navigation | 68.5 / 348.0 | 45.6 / 279.5 | **31.1 / 207.2** |
+| Chrome for Testing `156.0.8078.47` | Computer-use loop | 262.5 / 355.7 | 206.7 / 286.3 | **176.2 / 213.1** |
+
+An earlier nine-run [PR #20](https://github.com/raihankhan-rk/bloodwright/pull/20) comparison (`0.1.0-alpha.3`) on Playwright Chromium `161.0.8219.4` showed the same memory ordering (direct: 301.8–325.9 MiB PSS vs. stock Playwright: 408.6–435.5 MiB PSS), though the adapter was slower than stock Playwright on SPA navigation and computer-use loop on that build.
 
 ### Linux: memory metric matters
 

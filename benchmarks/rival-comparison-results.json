@@ -1,9 +1,9 @@
 {
   "metadata": {
-    "date": "2026-12-29T21:40:27.157Z",
+    "date": "2026-12-31T13:26:44.050Z",
     "browser": "Google Chrome for Testing 156.0.8078.47",
     "browserSha256": "230f0db8c5086182f46c59c867c0d461eb525d6552dfad226ea6b4d9ec249db2",
-    "commit": "0209279ff11a920926d40239e46860f1cf1df48e",
+    "commit": "374acc6bf97d75b17dc064ef2b21d3982050f336",
     "modifiedFiles": false,
     "node": "v22.12.0",
     "playwright": "1.66.1",
@@ -18,321 +18,241 @@
     {
       "workload": "dashboard",
       "arm": "direct",
-      "medianMs": 309,
-      "peakPssMiB": 212,
-      "peakRssMiB": 760,
+      "medianMs": 264,
+      "peakPssMiB": 213,
+      "peakRssMiB": 761,
       "runsMs": [
-        309,
-        326,
-        261,
-        303,
-        359,
-        259,
-        309
+        385,
+        242,
+        295,
+        377,
+        256,
+        251,
+        264
       ]
     },
     {
       "workload": "dashboard",
       "arm": "direct-warm",
-      "medianMs": 158,
-      "peakPssMiB": 211,
-      "peakRssMiB": 758,
+      "medianMs": 100,
+      "peakPssMiB": 213,
+      "peakRssMiB": 760,
       "runsMs": [
-        146,
-        158,
-        145,
-        151,
-        190,
-        233,
-        159
+        100,
+        81,
+        118,
+        110,
+        88,
+        77,
+        103
       ]
     },
     {
       "workload": "dashboard",
       "arm": "playwright",
-      "medianMs": 639,
-      "peakPssMiB": 277,
-      "peakRssMiB": 832,
+      "medianMs": 584,
+      "peakPssMiB": 284,
+      "peakRssMiB": 838,
       "runsMs": [
-        647,
-        628,
-        628,
-        639,
-        617,
-        655,
-        639
-      ]
-    },
-    {
-      "workload": "dashboard",
-      "arm": "baseline",
-      "medianMs": 638,
-      "peakPssMiB": 280,
-      "peakRssMiB": 835,
-      "runsMs": [
-        612,
-        648,
-        638,
-        651,
-        610,
-        634,
-        654
+        805,
+        559,
+        577,
+        557,
+        584,
+        592,
+        685
       ]
     },
     {
       "workload": "store",
       "arm": "direct",
-      "medianMs": 323,
-      "peakPssMiB": 210,
-      "peakRssMiB": 757,
+      "medianMs": 319,
+      "peakPssMiB": 211,
+      "peakRssMiB": 756,
       "runsMs": [
-        326,
-        336,
-        337,
-        323,
-        286,
-        317,
+        330,
+        279,
+        509,
+        319,
+        325,
+        318,
         315
       ]
     },
     {
       "workload": "store",
       "arm": "direct-warm",
-      "medianMs": 194,
-      "peakPssMiB": 211,
-      "peakRssMiB": 757,
+      "medianMs": 117,
+      "peakPssMiB": 207,
+      "peakRssMiB": 749,
       "runsMs": [
-        179,
-        194,
-        198,
-        175,
-        202,
-        188,
-        208
+        109,
+        134,
+        109,
+        115,
+        153,
+        132,
+        117
       ]
     },
     {
       "workload": "store",
       "arm": "playwright",
-      "medianMs": 691,
-      "peakPssMiB": 279,
-      "peakRssMiB": 830,
+      "medianMs": 754,
+      "peakPssMiB": 285,
+      "peakRssMiB": 837,
       "runsMs": [
-        683,
-        691,
         707,
-        684,
-        710,
-        659,
-        717
-      ]
-    },
-    {
-      "workload": "store",
-      "arm": "baseline",
-      "medianMs": 708,
-      "peakPssMiB": 286,
-      "peakRssMiB": 838,
-      "runsMs": [
-        708,
-        707,
-        779,
-        711,
-        739,
-        700,
-        685
+        775,
+        914,
+        754,
+        772,
+        747,
+        700
       ]
     },
     {
       "workload": "enterprise-500",
       "arm": "direct",
-      "medianMs": 554,
-      "peakPssMiB": 267,
-      "peakRssMiB": 821,
+      "medianMs": 541,
+      "peakPssMiB": 277,
+      "peakRssMiB": 829,
       "runsMs": [
-        531,
-        546,
-        554,
-        540,
-        555,
-        579,
-        557
-      ]
-    },
-    {
-      "workload": "enterprise-500",
-      "arm": "direct-warm",
-      "medianMs": 424,
-      "peakPssMiB": 268,
-      "peakRssMiB": 819,
-      "runsMs": [
-        423,
-        467,
-        440,
-        417,
-        422,
-        424,
-        437
-      ]
-    },
-    {
-      "workload": "enterprise-500",
-      "arm": "playwright",
-      "medianMs": 917,
-      "peakPssMiB": 335,
-      "peakRssMiB": 894,
-      "runsMs": [
-        958,
-        905,
-        892,
-        846,
-        917,
-        939,
-        923
-      ]
-    },
-    {
-      "workload": "enterprise-500",
-      "arm": "baseline",
-      "medianMs": 909,
-      "peakPssMiB": 337,
-      "peakRssMiB": 895,
-      "runsMs": [
-        893,
-        958,
-        910,
-        880,
-        911,
-        902,
-        909
-      ]
-    },
-    {
-      "workload": "warm-loop",
-      "arm": "direct",
-      "medianMs": 569,
-      "peakPssMiB": 241,
-      "peakRssMiB": 798,
-      "runsMs": [
-        569,
+        575,
+        564,
+        536,
         529,
-        623,
-        606,
-        604,
-        561,
-        560
+        541,
+        532,
+        548
+      ]
+    },
+    {
+      "workload": "enterprise-500",
+      "arm": "direct-warm",
+      "medianMs": 397,
+      "peakPssMiB": 276,
+      "peakRssMiB": 827,
+      "runsMs": [
+        404,
+        394,
+        384,
+        381,
+        410,
+        398,
+        397
+      ]
+    },
+    {
+      "workload": "enterprise-500",
+      "arm": "playwright",
+      "medianMs": 898,
+      "peakPssMiB": 346,
+      "peakRssMiB": 904,
+      "runsMs": [
+        1021,
+        928,
+        888,
+        898,
+        854,
+        890,
+        913
+      ]
+    },
+    {
+      "workload": "warm-loop",
+      "arm": "direct",
+      "medianMs": 519,
+      "peakPssMiB": 241,
+      "peakRssMiB": 797,
+      "runsMs": [
+        510,
+        501,
+        736,
+        519,
+        530,
+        705,
+        478
       ]
     },
     {
       "workload": "warm-loop",
       "arm": "direct-warm",
-      "medianMs": 425,
+      "medianMs": 355,
       "peakPssMiB": 241,
-      "peakRssMiB": 796,
+      "peakRssMiB": 797,
       "runsMs": [
-        393,
-        425,
-        475,
-        553,
-        425,
-        411,
-        421
+        351,
+        330,
+        355,
+        357,
+        369,
+        409,
+        320
       ]
     },
     {
       "workload": "warm-loop",
       "arm": "playwright",
-      "medianMs": 1118,
-      "peakPssMiB": 317,
-      "peakRssMiB": 878,
+      "medianMs": 1033,
+      "peakPssMiB": 322,
+      "peakRssMiB": 883,
       "runsMs": [
-        1067,
-        1126,
-        1127,
-        1448,
-        1118,
-        1089,
-        1101
-      ]
-    },
-    {
-      "workload": "warm-loop",
-      "arm": "baseline",
-      "medianMs": 1085,
-      "peakPssMiB": 326,
-      "peakRssMiB": 887,
-      "runsMs": [
-        1071,
-        1094,
-        1070,
-        1111,
-        1119,
-        1085,
-        1083
+        971,
+        1012,
+        1183,
+        1165,
+        1033,
+        1292,
+        1006
       ]
     },
     {
       "workload": "runner-40",
       "arm": "bloodwright",
-      "medianMs": 4530,
-      "peakPssMiB": 699,
-      "peakRssMiB": 3185,
+      "medianMs": 1740,
+      "peakPssMiB": 820,
+      "peakRssMiB": 3366,
       "runsMs": [
-        4460,
-        4077,
-        4530,
-        4635,
-        4155,
-        4675,
-        4739
+        1945,
+        1605,
+        1740,
+        1641,
+        1914,
+        1617,
+        1911
       ]
     },
     {
       "workload": "runner-40",
       "arm": "bloodwright --share-browser",
-      "medianMs": 6188,
-      "peakPssMiB": 438,
-      "peakRssMiB": 1503,
+      "medianMs": 2443,
+      "peakPssMiB": 559,
+      "peakRssMiB": 1689,
       "runsMs": [
-        5566,
-        4857,
-        7443,
-        5403,
-        7752,
-        8550,
-        6188
+        2605,
+        2547,
+        2270,
+        2312,
+        2423,
+        2443,
+        2500
       ]
     },
     {
       "workload": "runner-40",
       "arm": "playwright test",
-      "medianMs": 10864,
-      "peakPssMiB": 1410,
-      "peakRssMiB": 4601,
+      "medianMs": 8005,
+      "peakPssMiB": 1422,
+      "peakRssMiB": 4628,
       "runsMs": [
-        10610,
-        9574,
-        10864,
-        9198,
-        15666,
-        12889,
-        13592
-      ]
-    },
-    {
-      "workload": "runner-40",
-      "arm": "baseline",
-      "medianMs": 4477,
-      "peakPssMiB": 695,
-      "peakRssMiB": 3175,
-      "runsMs": [
-        4267,
-        4065,
-        4485,
-        4477,
-        5917,
-        4384,
-        5539
+        8335,
+        7977,
+        8005,
+        8149,
+        7883,
+        8366,
+        7817
       ]
     }
   ]

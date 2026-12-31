@@ -21,7 +21,7 @@ const npm = (cwd, ...args) => npmPath
   : exec('npm', args, { cwd, timeout: 30_000 });
 const lockedTarball = name => lockfile.packages['node_modules/' + name].resolved;
 const dependencies = Object.values(lockfile.packages)
-  .filter(entry => entry.resolved && !entry.dev && !entry.peer)
+  .filter(entry => entry.resolved && !entry.dev && !entry.peer && !entry.optional)
   .map(entry => entry.resolved);
 let root;
 let tarball;

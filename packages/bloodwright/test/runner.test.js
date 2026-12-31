@@ -67,6 +67,66 @@ test('runner resolves extensionless spec imports and runs nested steps', async (
   await assert.rejects(run(missing), /Cannot find module .*does-not-exist/);
 });
 
+test('runner resolves extensionless local imports with dots in the basename', async (t) => {
+  const { path, root } = await spec(t, `
+    import assert from 'node:assert/strict';
+    import { test } from '@playwright/test';
+    import { answer } from './my.helper';
+    import { label } from './sub.dir.v1';
+    import { exact } from './explicit.file.js';
+    test('dotted imports', () => {
+      assert.equal(answer, 42);
+      assert.equal(label, 'v1');
+      assert.equal(exact, 'js');
+    });
+  `);
+  await mkdir(join(root, 'sub.dir.v1'));
+  await writeFile(join(root, 'my.helper.ts'), 'export const answer: number = 42;');
+  await writeFile(join(root, 'sub.dir.v1/index.ts'), "export const label: string = 'v1';");
+  await writeFile(join(root, 'explicit.file.js'), "export const exact = 'js';");
+  assert.match((await run(path)).stdout, /1 passed, 0 failed, 0 skipped/);
+  const missing = join(root, 'missing-dot.spec.ts');
+  await writeFile(missing, "import './missing.helper';");
+  await assert.rejects(run(missing), /Cannot find module .*missing\.helper/);
+});
+
+test('runner supports conditional test.skip at file and describe scope', async (t) => {
+  const { root } = await spec(t, `
+    import { test } from '@playwright/test';
+    test.skip(false, 'only when env is set');
+    test('file active', () => {});
+    test.describe('active group', () => {
+      test.skip(false, 'keep running');
+      test('group active', () => {});
+    });
+    test.describe('skipped group', () => {
+      test.skip(true, 'skip group');
+      test('group skipped', () => { throw new Error('skipped group test ran'); });
+      test.describe('nested', () => {
+        test('nested skipped', () => { throw new Error('nested skipped test ran'); });
+      });
+    });
+    test.describe.serial('serial skipped', () => {
+      test('declared before skip', () => { throw new Error('serial skipped test ran'); });
+      test.skip();
+    });
+  `, 'active.spec.ts');
+  await writeFile(join(root, 'skipped.spec.ts'), `
+    import { test } from '@playwright/test';
+    test.skip(true, 'skip entire file');
+    test.beforeAll(() => { throw new Error('skipped file beforeAll ran'); });
+    test('file skipped', () => { throw new Error('skipped file test ran'); });
+  `);
+  const { stdout } = await run(root, '--executable-path', '/missing-browser');
+  assert.equal(stdout.trim(), '2 passed, 0 failed, 4 skipped');
+  const invalid = join(root, 'invalid.spec.ts');
+  await writeFile(invalid, `
+    import { test } from '@playwright/test';
+    test.skip('not a boolean' as any);
+  `);
+  await assert.rejects(run(invalid), /Expected a boolean skip condition/);
+});
+
 test('runner keeps array fixture values distinct from fixture option tuples', async (t) => {
   const { path } = await spec(t, `
     import assert from 'node:assert/strict';

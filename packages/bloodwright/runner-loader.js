@@ -1,6 +1,5 @@
 import { readFile } from 'node:fs/promises';
 import nodeModule from 'node:module';
-import { extname } from 'node:path';
 
 const runner = new URL('./runner.js', import.meta.url).href;
 const configLoader = new URL('./runner-config.js', import.meta.url).href;
@@ -20,19 +19,17 @@ export async function resolve(specifier, context, nextResolve) {
   }
   if (active && /^\.\.?\//.test(specifier) && context.parentURL?.startsWith('file:')) {
     const url = new URL(specifier, context.parentURL);
-    if (!extname(url.pathname)) {
-      try { return await nextResolve(specifier, context); }
-      catch (error) {
-        const missing = new Set(['ERR_MODULE_NOT_FOUND', 'ERR_UNSUPPORTED_DIR_IMPORT']);
-        if (!missing.has(error.code)) throw error;
-        for (const extension of extensions) {
-          const candidate = new URL(url);
-          candidate.pathname = candidate.pathname.replace(/\/$/, '') + extension;
-          try { return await nextResolve(candidate.href, context); }
-          catch (cause) { if (!missing.has(cause.code)) throw cause; }
-        }
-        throw error;
+    try { return await nextResolve(specifier, context); }
+    catch (error) {
+      const missing = new Set(['ERR_MODULE_NOT_FOUND', 'ERR_UNSUPPORTED_DIR_IMPORT']);
+      if (!missing.has(error.code)) throw error;
+      for (const extension of extensions) {
+        const candidate = new URL(url);
+        candidate.pathname = candidate.pathname.replace(/\/$/, '') + extension;
+        try { return await nextResolve(candidate.href, context); }
+        catch (cause) { if (!missing.has(cause.code)) throw cause; }
       }
+      throw error;
     }
   }
   return nextResolve(specifier, context);

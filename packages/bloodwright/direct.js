@@ -270,7 +270,17 @@ async function connect(endpoint, timeout, local, signal) {
   return new CDPClient(transport, timeout, local);
 }
 
-async function launchPipe(options, timeout, signal) {
+async function launchWebSocket(options, timeout, signal) {
+  const local = await launchBrowser(options, signal);
+  try {
+    return await connect(local.endpoint, timeout, local, signal);
+  } catch (error) {
+    await local.close();
+    throw error;
+  }
+}
+
+async function launchPipe(options, timeout, signal, fallbackToWebSocket = false) {
   const local = await launchBrowserPipe(options, signal);
   const client = new CDPClient(pipeTransport(local.pipeIn, local.pipeOut), timeout, local);
   const abort = () => { void client.close().catch(() => {}); };
@@ -282,6 +292,9 @@ async function launchPipe(options, timeout, signal) {
   } catch (error) {
     await client.close();
     signal?.throwIfAborted();
+    if (fallbackToWebSocket && local.engine === 'blood' && /^CDP pipe (?:closed|failed)$/.test(error.message)) {
+      return launchWebSocket(options, timeout, signal);
+    }
     throw new Error('Browser exited before its DevTools pipe was ready or did not respond: ' + error.message, { cause: error });
   } finally {
     signal?.removeEventListener('abort', abort);
@@ -300,13 +313,7 @@ export async function launchDirect(options = {}, signal) {
   }
   if (options.cdpUrl !== undefined) return connect(options.cdpUrl, timeout, undefined, signal);
   if (options.transport === 'pipe' || (options.transport !== 'websocket' && process.platform !== 'win32')) {
-    return launchPipe(options, timeout, signal);
+    return launchPipe(options, timeout, signal, options.transport === undefined);
   }
-  const local = await launchBrowser(options, signal);
-  try {
-    return await connect(local.endpoint, timeout, local, signal);
-  } catch (error) {
-    await local.close();
-    throw error;
-  }
+  return launchWebSocket(options, timeout, signal);
 }

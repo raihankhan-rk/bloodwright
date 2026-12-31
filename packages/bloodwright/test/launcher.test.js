@@ -556,3 +556,60 @@ exec sleep 10
     assert.deepEqual(denied, transient ? ['SIGTERM'] : ['SIGTERM', 'SIGKILL']);
   }
 });
+
+test('launchDirect falls back to WebSocket for Blood Browser shims that reject CDP pipe', {
+  skip: process.platform === 'win32' && 'Requires POSIX pipes',
+  timeout: 10_000,
+}, async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'bloodwright-blood-shim-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const shim = join(dir, 'blood-browser');
+  await writeFile(shim, `#!/usr/bin/env node
+const crypto = require('node:crypto');
+const http = require('node:http');
+if (process.argv.includes('--remote-debugging-pipe')) process.exit(1);
+const server = http.createServer();
+server.on('upgrade', (req, socket) => {
+  const key = req.headers['sec-websocket-key'];
+  const accept = crypto.createHash('sha1').update(key + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64');
+  socket.write(
+    'HTTP/1.1 101 Switching Protocols\\r\\n'
+    + 'Upgrade: websocket\\r\\n'
+    + 'Connection: Upgrade\\r\\n'
+    + 'Sec-WebSocket-Accept: ' + accept + '\\r\\n\\r\\n'
+  );
+  let buf = Buffer.alloc(0);
+  socket.on('data', chunk => {
+    buf = Buffer.concat([buf, chunk]);
+    while (buf.length >= 2) {
+      const masked = (buf[1] & 0x80) !== 0;
+      let len = buf[1] & 0x7f;
+      let offset = 2;
+      if (len === 126) { if (buf.length < 4) return; len = buf.readUInt16BE(2); offset = 4; }
+      const maskOffset = offset;
+      if (masked) offset += 4;
+      if (buf.length < offset + len) return;
+      const payload = Buffer.from(buf.subarray(offset, offset + len));
+      if (masked) for (let i = 0; i < len; i++) payload[i] ^= buf[maskOffset + (i % 4)];
+      buf = buf.subarray(offset + len);
+      const { id } = JSON.parse(payload.toString('utf8'));
+      const reply = Buffer.from(JSON.stringify({ id, result: { product: 'BloodBrowser/0.1' } }));
+      const header = reply.length < 126 ? Buffer.from([0x81, reply.length])
+        : Buffer.from([0x81, 126, reply.length >> 8, reply.length & 0xff]);
+      socket.write(Buffer.concat([header, reply]));
+    }
+  });
+});
+server.listen(0, '127.0.0.1', () => {
+  process.stderr.write('DevTools listening on ws://127.0.0.1:' + server.address().port + '/devtools/browser/shim\\n');
+});
+`, { mode: 0o700 });
+  const client = await launchDirect({ executablePath: shim, timeout: 5_000 });
+  t.after(() => client.close());
+  assert.deepEqual(await client.send('Browser.getVersion'), { product: 'BloodBrowser/0.1' });
+  await client.close();
+  await assert.rejects(
+    launchDirect({ executablePath: shim, engine: 'blood', transport: 'pipe', timeout: 5_000 }),
+    /CDP pipe/,
+  );
+});

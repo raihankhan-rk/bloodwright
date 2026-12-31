@@ -63,7 +63,7 @@ function activeSuite() {
 }
 
 function suite(title, mode) {
-  return { title, mode, options: {}, fixtureOptions: new Map(),
+  return { title, mode, skipped: mode === 'skip', options: {}, fixtureOptions: new Map(),
     hooks: Object.fromEntries(hookNames.map(name => [name, []])), entries: [] };
 }
 
@@ -96,9 +96,13 @@ function createTest(fixtures = new Map()) {
   };
   test.skip = (title, body) => {
     if (typeof title === 'string' && typeof body === 'function') return define(title, body, 'skip', fixtures);
-    if (!runtime.getStore()) throw new Error('Conditional test.skip is only supported inside a test or hook');
-    if (title === undefined || title === true) throw new Skip(typeof body === 'string' ? body : '');
-    if (title !== false) throw new TypeError('Expected a boolean skip condition');
+    if (title !== undefined && typeof title !== 'boolean') throw new TypeError('Expected a boolean skip condition');
+    if (runtime.getStore()) {
+      if (title !== false) throw new Skip(typeof body === 'string' ? body : '');
+      return;
+    }
+    const group = activeSuite();
+    if (title !== false) group.skipped = true;
   };
   test.describe = (title, body) => describe(title, body);
   test.describe.skip = (title, body) => describe(title, body, 'skip');
@@ -249,7 +253,7 @@ async function importSpecs(files) {
       root.wholeFile ||= group.mode === 'serial' || group.hooks.beforeAll.length > 0 || group.hooks.afterAll.length > 0;
       root.serial ||= group.mode === 'serial';
       const groups = [...parents, group];
-      skipped ||= group.mode === 'skip';
+      skipped ||= group.skipped;
       focused ||= group.mode === 'only';
       for (const entry of group.entries) {
         if (entry.entries) walk(entry, groups, skipped, focused);

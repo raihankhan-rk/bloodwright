@@ -44,7 +44,7 @@ Add this to your MCP client. It runs the direct-CDP server without Playwright.
 }
 ```
 
-For CLI-based agents, install the skill with `npx skills add raihankhan-rk/bloodwright --skill bloodwright`. See the [agent guide](docs/AGENTS.md) for browser selection and tool options.
+For CLI-based agents, install the skill with `npx skills add raihankhan-rk/bloodwright --skill bloodwright` or try the [stock Chrome walkthrough](docs/AGENTS.md#cli-walkthrough-observe-act-verify). See the [agent guide](docs/AGENTS.md) for browser selection and tool options.
 
 ## Platform support
 

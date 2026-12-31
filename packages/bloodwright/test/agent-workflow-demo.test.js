@@ -10,7 +10,7 @@ import { stopDaemon } from 'bloodwright-core/daemon';
 
 const exec = promisify(execFile);
 const cli = fileURLToPath(new URL('../cli.js', import.meta.url));
-const readme = new URL('../../../README.md', import.meta.url);
+const agentGuide = new URL('../../../docs/AGENTS.md', import.meta.url);
 const chrome = process.env.BLOODWRIGHT_TEST_CHROME || 'google-chrome';
 const page = 'data:text/html,<title>Release checklist</title><h1>Release checklist</h1>'
   + '<label>Reviewer <input id="reviewer"></label>'
@@ -23,7 +23,7 @@ function shellWord(arg) {
   return /^[\w./-]+$/.test(arg) ? arg : "'" + arg.replaceAll("'", "'\\''") + "'";
 }
 
-test('README agent quickstart approves a release in stock Chrome and saves a redacted trace', { timeout: 60_000 }, async t => {
+test('Agent guide walkthrough approves a release in stock Chrome and saves a redacted trace', { timeout: 60_000 }, async t => {
   const root = await mkdtemp(join(await realpath(tmpdir()), 'bw-demo-'));
   const daemonDir = join(root, 'daemon');
   const tracePath = join(root, 'agent-run.json');
@@ -81,10 +81,9 @@ test('README agent quickstart approves a release in stock Chrome and saves a red
   assert.equal(trace.events[6].saw.text, 'Approved by [REDACTED]');
   assert.doesNotMatch(rawTrace, /Ada Lovelace/);
 
-  const markdown = await readFile(readme, 'utf8');
-  const quickstart = markdown.split(/^## Quickstart\r?$/m)[1]?.split(/^## /m)[0];
-  const agent = quickstart?.split(/^### AI agents: observe, act, verify\r?$/m)[1]?.split(/^### /m)[0];
-  const block = agent?.match(/^```sh\r?\n(npx bloodwright [\s\S]*?)^```\r?$/m);
-  assert.ok(block, 'README Quickstart must have an agent workflow shell block');
+  const markdown = await readFile(agentGuide, 'utf8');
+  const walkthrough = markdown.split(/^## CLI walkthrough: observe, act, verify\r?$/m)[1]?.split(/^## /m)[0];
+  const block = walkthrough?.match(/^```sh\r?\n(npx bloodwright [\s\S]*?)^```\r?$/m);
+  assert.ok(block, 'Agent guide walkthrough must have an agent workflow shell block');
   assert.deepEqual(block[1].trimEnd().split(/\r?\n/), commands);
 });

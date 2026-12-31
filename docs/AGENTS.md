@@ -10,6 +10,41 @@ npx skills add raihankhan-rk/bloodwright --skill bloodwright
 
 The skill drives the `bloodwright` command line and explains how to install it.
 
+## CLI walkthrough: observe, act, verify
+
+![Agent workflow demo on stock Chrome](assets/agent-workflow-demo.gif)
+
+Give your agent this task: approve the release checklist as **Ada Lovelace**, verify the confirmation, and save a trace. The CLI keeps the same browser session open across commands. This demo needs Node.js 22.4+ and stock Chrome on your PATH as `google-chrome`, but no Playwright or web server.
+
+Install `bloodwright-core@0.6.2` from npm in a scratch directory. No repository checkout is needed.
+
+```sh
+demo_dir=$(mktemp -d)
+cd "$demo_dir"
+npm install bloodwright-core@0.6.2
+export BLOODWRIGHT_BROWSER_PATH=google-chrome
+export BLOODWRIGHT_DAEMON_DIR="$PWD/daemon"
+```
+
+Keep `bloodwright-core` installed locally: the unscoped `bloodwright` npm package is unrelated.
+
+```sh
+npx bloodwright -s demo run-trace start ./agent-run.json
+npx bloodwright -s demo open 'data:text/html,<title>Release checklist</title><h1>Release checklist</h1><label>Reviewer <input id="reviewer"></label><button onclick="const name = document.getElementById(&quot;reviewer&quot;).value.trim(); if (name) { this.nextElementSibling.textContent = &quot;Approved by &quot; + name; this.textContent = &quot;Approved&quot;; this.disabled = true; }">Approve release</button><p role="status">Pending</p>' --engine chromium
+npx bloodwright -s demo snapshot --interactive
+npx bloodwright -s demo snapshot
+npx bloodwright -s demo fill e3 'Ada Lovelace'
+npx bloodwright -s demo click e4 --json
+npx bloodwright -s demo snapshot --diff
+npx bloodwright -s demo text '[role=status]'
+npx bloodwright -s demo run-trace stop
+npx bloodwright -s demo close
+```
+
+The interactive snapshot finds the controls. The full snapshot includes **Pending** and sets the baseline for the diff; use its latest refs, `e3` for **Reviewer** and `e4` for **Approve release**. The click reports `outcome.status: "succeeded"` and `retrySafe: false`. The diff shows the disabled **Approved** button and the new status; the separate text check prints `Approved by Ada Lovelace`.
+
+`run-trace stop` finalizes `./agent-run.json` with the observations, changes, and action outcomes. In this demo the filled name is redacted in the saved trace, even in the recorded confirmation. See [local agent run traces](#local-agent-run-traces) and [action outcomes](#action-outcomes) for details.
+
 ## Action outcomes
 
 Open, click, fill, type, press, hover, select, back, forward, reload and wait return an `outcome` with `status`, `retrySafe` and `evidence`. Read it in CLI `--json` output, in `structuredContent.outcome` on successful Node MCP responses (and in the JSON text on MCP errors, batches, and native MCP responses), or on the Node `SessionManager` result (on errors, read `ActionError.outcome`). MCP action errors also set `isError`; CLI action errors exit nonzero.

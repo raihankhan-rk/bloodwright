@@ -157,7 +157,7 @@ The [lightweight runner](packages/bloodwright/README.md#lightweight-runner) runs
 - **Direct CDP for the CLI and MCP:** Both now drive the browser over direct CDP by default. Other Playwright selectors (`>>`, `role=`, `:has-text()`, XPath) and Playwright's actionability waits need the optional `playwright` package and `BLOODWRIGHT_DRIVER=playwright`.
 - **Warm and shared browsers:** `bloodwright mcp --warm` keeps a standby browser, and `bloodwright test --share-browser` runs all workers against one browser.
 - **Snapshots and tool schema:** Full-page snapshots of supported plain HTML are built from `DOMSnapshot`, with Chrome's accessibility tree used for everything else, and the MCP tool schema is smaller.
-- **Optional native binaries:** A Blood [driver](driver/README.md) built from source provides a thin CLI and an opt-in `mcp --native` server with fewer tools. npm and PyPI installs need no Blood toolchain.
+- **Optional native binaries:** npm and PyPI ship the Blood [driver](driver/README.md) on supported platforms. It provides a thin CLI and an opt-in `mcp --native` server with fewer tools. The regular Node and Python direct-CDP clients need no Blood toolchain.
 
 ## Also in `0.3.0`
 

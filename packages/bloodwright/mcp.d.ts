@@ -5,6 +5,7 @@ export interface McpDefaults {
   defaultEngine?: OpenOptions['engine'];
   defaultHeadless?: boolean;
   defaultCdpUrl?: string;
+  defaultProfile?: string;
   defaultSession?: string;
   defaultTimeout?: number;
 }

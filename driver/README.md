@@ -1,6 +1,6 @@
 # Native Bloodwright driver
 
-Install the [Blood 0.0.26 release](https://github.com/anomalyco/blood/releases/tag/v0.0.26)
+To build from source, install the [Blood 0.0.26 release](https://github.com/anomalyco/blood/releases/tag/v0.0.26)
 for Linux x86-64, keeping the executable and bundled `std-store` together.
 Native compilation needs Clang 16 or later. `blood.toml` records the driver
 and toolchain version; Blood uses [`package.blood`](package.blood) as its
@@ -29,7 +29,15 @@ the Chrome sandbox cannot run.
 ## Native CLI client
 
 `driver/install.sh` builds the binary and links it as `~/.local/bin/bloodwright`.
-The npm and PyPI packages neither contain nor need it.
+The npm package bundles it for Linux x64/arm64 (glibc 2.36+) and macOS arm64 (macOS
+15+). The PyPI distribution provides platform wheels on those same platforms, and
+a universal wheel without a native binary elsewhere. Neither package needs a Blood
+toolchain at runtime.
+
+Use `bloodwright-core/native` in Node or `bloodwright.find_native_binary()` in Python
+to find the binary. Both look at `BLOODWRIGHT_NATIVE_BIN` first, then the bundled
+binary, then a local checkout build. Python's direct-CDP APIs continue to work
+whether or not a native executable is present.
 
 With a daemon already running, the binary itself serves `open`, `snapshot [--diff]`,
 `click [--force]`, `fill`, `type`, `press`, `hover`, `select`, `text`, `eval`, `back`, `forward`,
@@ -43,7 +51,9 @@ user. `open --profile <dir>` is forwarded to the Node CLI. Linux is the only pla
 
 `build/bloodwright mcp --native [--warm] [--profile <dir>] [--engine auto|chromium]` serves MCP
 over stdio and drives the browser itself over `--remote-debugging-pipe`, without
-Node. It is opt-in: plain `mcp` still runs `cli.js`. The browser comes from
+Node. With the npm CLI, run `bloodwright mcp --native` to use the bundled server;
+if it is unavailable, the CLI reports that on stderr and serves MCP over Node
+direct CDP. Plain `mcp` still runs `cli.js`. The browser comes from
 `BLOODWRIGHT_BROWSER_PATH` or PATH, runs headless with its sandbox on, and gets
 a private temporary profile by default. Use `--profile <dir>` or the `browser_open`
 `profile` argument to persist cookies and site storage across restarts. Close the

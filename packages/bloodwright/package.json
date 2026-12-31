@@ -72,6 +72,10 @@
       "types": "./mcp.d.ts",
       "default": "./mcp.js"
     },
+    "./native": {
+      "types": "./native.d.ts",
+      "default": "./native.js"
+    },
     "./package.json": "./package.json"
   },
   "files": [
@@ -111,6 +115,9 @@
     "daemon.d.ts",
     "mcp.js",
     "mcp.d.ts",
+    "native.js",
+    "native.d.ts",
+    "native",
     "cli-timeout.js",
     "cli.js"
   ],

@@ -115,7 +115,7 @@ test('applies configurable defaults, preserves overrides, and closes sessions on
     input, output,
     defaults: {
       defaultSession: 'fixture', defaultTimeout: 100, defaultEngine: 'chromium',
-      defaultHeadless: false, defaultCdpUrl: 'http://localhost:9222',
+      defaultHeadless: false, defaultCdpUrl: 'http://localhost:9222', defaultProfile: 'default-profile',
     },
     sessionManager: {
       open(options) { calls.push(options); },
@@ -132,10 +132,13 @@ test('applies configurable defaults, preserves overrides, and closes sessions on
   await rpc.call('browser_open', { url: 'about:blank' });
   await rpc.call('browser_open', {
     url: 'about:blank', session: 'another', timeout: 0, engine: 'auto', headless: true, cdpUrl: 'http://localhost:9223',
+    profile: 'custom-profile',
   });
   assert.deepEqual(calls, [
-    { url: 'about:blank', session: 'fixture', timeout: 100, engine: 'chromium', headless: false, cdpUrl: 'http://localhost:9222' },
-    { url: 'about:blank', session: 'another', timeout: 0, engine: 'auto', headless: true, cdpUrl: 'http://localhost:9223' },
+    { url: 'about:blank', session: 'fixture', timeout: 100, engine: 'chromium', headless: false, cdpUrl: 'http://localhost:9222',
+      profile: 'default-profile' },
+    { url: 'about:blank', session: 'another', timeout: 0, engine: 'auto', headless: true, cdpUrl: 'http://localhost:9223',
+      profile: 'custom-profile' },
   ]);
   const evaluated = await rpc.call('browser_eval', { expression: 'fixture' });
   assert.deepEqual(JSON.parse(evaluated.content[0].text), { value: { count: '12345678901234567890', self: '[Circular]' } });

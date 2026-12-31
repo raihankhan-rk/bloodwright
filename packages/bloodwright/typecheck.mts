@@ -5,6 +5,7 @@ import { attachDevTools } from 'bloodwright-core/devtools';
 import { ensureDaemon, getDaemonStatus, sendDaemonRequest, startDaemonServer, stopDaemon } from 'bloodwright-core/daemon';
 import * as directAlias from 'bloodwright-core/direct';
 import { createMcpServer, startMcpServer, type McpOptions } from 'bloodwright-core/mcp';
+import { findNativeBinary, getNativePlatform, NATIVE_PLATFORMS, spawnNativeBinary } from 'bloodwright-core/native';
 import { defineConfig, expect as fastExpect, runTests, test as fastTest, type Clock, type Page, type StorageState, type TestInfo } from 'bloodwright-core/runner';
 import { ActionError, SessionManager, type ActionStatus, type SessionSnapshot } from 'bloodwright-core/session';
 import { diffSnapshots, formatAriaTree, parseRef } from 'bloodwright-core/snapshot';
@@ -72,6 +73,14 @@ export async function checkMcp(options: McpOptions, listen = false): Promise<voi
   const server = listen ? startMcpServer(options) : createMcpServer(options);
   await server.close();
   await server.closed;
+}
+
+export async function checkNative(): Promise<number | null> {
+  const [platform, arch] = NATIVE_PLATFORMS[0].split('-');
+  const target: string = getNativePlatform(platform, arch);
+  const binaryPath = findNativeBinary({ platform, arch });
+  if (!target || !binaryPath) return null;
+  return (await spawnNativeBinary(['--help'], { binaryPath })).code;
 }
 
 export async function checkLaunchOptions(): Promise<void> {

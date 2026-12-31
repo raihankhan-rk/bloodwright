@@ -227,6 +227,7 @@ function openDefaults(args, defaults) {
     engine: args.engine ?? defaults.defaultEngine,
     headless: args.headless ?? defaults.defaultHeadless,
     cdpUrl: args.cdpUrl ?? defaults.defaultCdpUrl,
+    ...(args.profile === undefined && defaults.defaultProfile !== undefined && { profile: defaults.defaultProfile }),
   };
 }
 
@@ -430,7 +431,7 @@ export function createMcpServer({
     close();
   }
 
-  if (warm) {
+  if (warm && defaults.defaultProfile === undefined) {
     sessionManager.warm({
       engine: defaults.defaultEngine, headless: defaults.defaultHeadless, cdpUrl: defaults.defaultCdpUrl,
       timeout: defaults.defaultTimeout,

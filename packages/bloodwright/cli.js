@@ -1,13 +1,15 @@
 #!/usr/bin/env node
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
+import { release } from 'node:os';
 import { resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { batchRequestTimeout } from './cli-timeout.js';
 import { ensureDaemon, getDaemonStatus, sendDaemonRequest, stopDaemon } from './daemon.js';
 import { operationTimeout } from './launcher.js';
 import { startMcpServer } from './mcp.js';
-import { actionError, isAction } from './session.js';
+import { findNativeBinary, getNativePlatform, spawnNativeBinary } from './native.js';
+import { actionError, isAction, SessionManager } from './session.js';
 import manifest from './package.json' with { type: 'json' };
 
 const { version } = manifest;
@@ -29,7 +31,7 @@ const help = `Usage: bloodwright [global options] <command>
   run-trace start <path> [--include-input-values] [--no-redact] | run-trace stop
   status | sessions | close
   daemon start | stop | status
-  mcp [--engine auto|blood|chromium] [--headed] [--cdp-url <url>] [--warm]
+  mcp [--engine auto|blood|chromium] [--headed] [--cdp-url <url>] [--warm] [--native] [--profile <dir>]
   test [paths...] [--config|-c PATH] [--project NAME] [--workers N|PERCENT] [--grep|-g PATTERN] [--durations] [--executable-path PATH] [--headless|--headed] [--no-sandbox] [--share-browser] [--timeout MS]
 
 Targets can be snapshot refs (@e1 or e1), CSS selectors, or text=... selectors.
@@ -94,7 +96,7 @@ const commandOptions = {
   console: ['clear'],
   network: ['clear'],
   cookies: ['all', 'clear'],
-  mcp: [...browserOptions, 'warm'],
+  mcp: [...browserOptions, 'warm', 'native', 'profile'],
   snapshot: ['diff', ...snapshotOptions],
   screenshot: ['full-page'],
   'run-trace start': ['include-input-values', 'no-redact'],
@@ -236,6 +238,16 @@ function humanOutput(method, result) {
 
 let errorContext;
 
+function supportsNativeBundle() {
+  if (process.platform === 'linux') {
+    const version = process.report.getReport().header.glibcVersionRuntime;
+    const [major, minor] = version?.split('.').map(Number) ?? [];
+    return major > 2 || (major === 2 && minor >= 36);
+  }
+  if (process.platform === 'darwin') return Number.parseInt(release(), 10) >= 24;
+  return true;
+}
+
 async function main() {
   const { values, positionals } = parseArgs({
     allowPositionals: true,
@@ -277,6 +289,7 @@ async function main() {
       'no-sandbox': { type: 'boolean' },
       'share-browser': { type: 'boolean' },
       warm: { type: 'boolean' },
+      native: { type: 'boolean' },
     },
   });
   if (values.help || (!positionals.length && !values.version)) {
@@ -342,15 +355,33 @@ async function main() {
       process.exitCode = failed ? 1 : 0;
       return;
     }
-    case 'mcp':
+    case 'mcp': {
+      if (values.native) {
+        const binaryPath = findNativeBinary({ includeBundled: supportsNativeBundle() });
+        if (binaryPath) {
+          const unsupported = ['headed', 'cdp-url', 'session', 'timeout'].find(flag => values[flag] !== undefined);
+          if (unsupported) throw new Error('--' + unsupported + ' is not supported by native MCP');
+          const nativeArgs = ['mcp', '--native'];
+          if (values.warm) nativeArgs.push('--warm');
+          if (values.profile !== undefined) nativeArgs.push('--profile', values.profile);
+          if (values.engine !== undefined) nativeArgs.push('--engine', values.engine);
+          const { code, signal } = await spawnNativeBinary(nativeArgs, { binaryPath });
+          process.exitCode = code ?? (signal === 'SIGINT' ? 130 : signal === 'SIGTERM' ? 143 : 1);
+          return;
+        }
+        process.stderr.write(`bloodwright: native binary unavailable for ${getNativePlatform()}, falling back to Node direct-CDP MCP server\n`);
+      }
       await startMcpServer({
+        sessionManager: values.native ? new SessionManager({ driver: 'direct' }) : undefined,
         warm: values.warm,
         defaults: {
           defaultEngine: values.engine, defaultHeadless: values.headed ? false : undefined,
           defaultCdpUrl: values['cdp-url'], defaultSession: values.session, defaultTimeout: timeout,
+          defaultProfile: values.profile,
         },
       }).closed;
       return;
+    }
     case 'daemon start': result = await ensureDaemon({ daemonDir }); break;
     case 'daemon stop': result = await stopDaemon({ daemonDir }); break;
     case 'daemon status': result = await getDaemonStatus({ daemonDir }); break;

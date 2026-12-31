@@ -31,3 +31,6 @@ playwright = ["playwright>=1.59,<2"]
 [tool.setuptools.packages.find]
 include = ["bloodwright", "bloodwright.*"]
 namespaces = false
+
+[tool.setuptools.package-data]
+bloodwright = ["_native/**/*"]

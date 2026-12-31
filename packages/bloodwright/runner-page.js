@@ -73,6 +73,7 @@ function buildMotionTrackerSource(ev) {
   const activeRafs = new Set();
   const activeShort = new Set();
   const activeIntv = new Set();
+  const canTrackCancellation = id => typeof id === 'number' || typeof id === 'string' || id === null || id === undefined;
   let lastRafAt = -1e9, lastTimerAt = -1e9, lastScrollAt = -1e9, internalDepth = 0;
   let hasHoverListener = false, hasShadow = false;
   if (typeof _addEL === 'function') {
@@ -153,8 +154,9 @@ function buildMotionTrackerSource(ev) {
   }
   if (typeof _caf === 'function') {
     window.cancelAnimationFrame = _preserveMeta(function cancelAnimationFrame(id) {
-      _rApply(_sDel, activeRafs, [id | 0]);
-      return _rApply(_caf, this == null ? window : this, arguments);
+      const result = _rApply(_caf, this == null ? window : this, arguments);
+      if (canTrackCancellation(id)) _rApply(_sDel, activeRafs, [id | 0]);
+      return result;
     }, _caf);
   }
   if (typeof _st === 'function') {
@@ -187,10 +189,13 @@ function buildMotionTrackerSource(ev) {
   }
   if (typeof _ct === 'function') {
     window.clearTimeout = _preserveMeta(function clearTimeout(id) {
-      const n = id | 0;
-      _rApply(_sDel, activeShort, [n]);
-      _rApply(_sDel, activeIntv, [n]);
-      return _rApply(_ct, this == null ? window : this, arguments);
+      const result = _rApply(_ct, this == null ? window : this, arguments);
+      if (canTrackCancellation(id)) {
+        const n = id | 0;
+        _rApply(_sDel, activeShort, [n]);
+        _rApply(_sDel, activeIntv, [n]);
+      }
+      return result;
     }, _ct);
   }
   if (typeof _si === 'function') {
@@ -217,10 +222,13 @@ function buildMotionTrackerSource(ev) {
   }
   if (typeof _ci === 'function') {
     window.clearInterval = _preserveMeta(function clearInterval(id) {
-      const n = id | 0;
-      _rApply(_sDel, activeIntv, [n]);
-      _rApply(_sDel, activeShort, [n]);
-      return _rApply(_ci, this == null ? window : this, arguments);
+      const result = _rApply(_ci, this == null ? window : this, arguments);
+      if (canTrackCancellation(id)) {
+        const n = id | 0;
+        _rApply(_sDel, activeIntv, [n]);
+        _rApply(_sDel, activeShort, [n]);
+      }
+      return result;
     }, _ci);
   }
   internalDepth++;

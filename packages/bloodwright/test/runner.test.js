@@ -1312,6 +1312,36 @@ test('runner fails closed on file: origins, preserves native timer semantics, an
       await page.locator('#shift-btn').click({ timeout: 3000 });
       assert.equal(await page.evaluate(() => window.shiftClicks), 1);
     });
+
+    test('cancels callbacks using native ID conversion and validation', async ({ page }) => {
+      await page.goto(fileUrl);
+      const outcomes = await page.evaluate(async () => {
+        const cases = [
+          [cb => setTimeout(cb, 0), clearTimeout],
+          [cb => setInterval(cb, 0), clearInterval],
+          [requestAnimationFrame, cancelAnimationFrame],
+        ];
+        const results = [];
+        for (const [schedule, cancel] of cases) {
+          cancel(undefined);
+          cancel(null);
+          const invalid = [1n, Symbol()].map(value => {
+            try { cancel(value); } catch (err) { return err instanceof TypeError; }
+            return false;
+          });
+          let ran = false;
+          const id = schedule(() => { ran = true; });
+          let calls = 0;
+          cancel({ valueOf() { return ++calls === 1 ? id : 0; } });
+          await new Promise(resolve => requestAnimationFrame(resolve));
+          await new Promise(resolve => setTimeout(resolve, 25));
+          cancel(id);
+          results.push({ calls, ran, invalid });
+        }
+        return results;
+      });
+      assert.deepEqual(outcomes, Array.from({ length: 3 }, () => ({ calls: 1, ran: false, invalid: [true, true] })));
+    });
   `);
   await writeFile(join(root, 'fixture.html'), `<!doctype html>
     <style>
@@ -1328,5 +1358,5 @@ test('runner fails closed on file: origins, preserves native timer semantics, an
       document.querySelector('#shift-btn').addEventListener('click', () => { window.shiftClicks++; });
     </script>`);
   const { stdout } = await run(path, '--workers', '1', '--executable-path', executablePath);
-  assert.match(stdout, /3 passed, 0 failed, 0 skipped/);
+  assert.match(stdout, /4 passed, 0 failed, 0 skipped/);
 });

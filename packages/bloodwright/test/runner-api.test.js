@@ -23,6 +23,264 @@ async function spec(t, source) {
 
 const run = (path, ...args) => exec(process.execPath, [cli, 'test', path, ...args], { timeout: 40_000 });
 
+test('held modifiers and locator pointer options reach mouse and key events', live, async t => {
+  const path = await spec(t, `
+    import assert from 'node:assert/strict';
+    import { expect, test } from '@playwright/test';
+    test('held and explicit modifiers', async ({ page }) => {
+      await page.setContent('<button style="width:100px;height:80px;border:2px solid">Choose</button>');
+      await page.evaluate(() => {
+        globalThis.events = [];
+        for (const type of ['keydown', 'keyup', 'mousedown', 'mouseup', 'mousemove', 'click']) {
+          document.addEventListener(type, event => {
+            const { key, altKey, ctrlKey, metaKey, shiftKey, offsetX, offsetY } = event;
+            events.push({ type, key, altKey, ctrlKey, metaKey, shiftKey, offsetX, offsetY });
+          });
+        }
+      });
+      const button = page.getByRole('button');
+      const box = await button.boundingBox();
+      await page.keyboard.down('Alt');
+      await page.keyboard.down('Shift');
+      await page.mouse.move(box.x + 10, box.y + 10);
+      await page.mouse.down();
+      await page.mouse.move(box.x + 14, box.y + 10, { steps: 2 });
+      await page.mouse.up();
+      await page.keyboard.press('x');
+      await page.keyboard.up('Shift');
+      await page.keyboard.up('Alt');
+      await button.click({ position: { x: 3, y: 5 }, modifiers: ['ControlOrMeta'] });
+      await button.dblclick({ modifiers: ['Shift'], delay: 1 });
+      await button.click();
+      const events = await page.evaluate(() => events);
+      for (const event of events.filter(event => ['mousedown', 'mouseup', 'mousemove'].includes(event.type)).slice(0, 5)) {
+        assert.equal(event.altKey && event.shiftKey, true);
+      }
+      assert.ok(events.some(event => event.type === 'keydown' && event.key === 'X' && event.altKey && event.shiftKey));
+      assert.ok(events.some(event => event.type === 'keyup' && event.key === 'Shift' && event.altKey && !event.shiftKey));
+      const clicks = events.filter(event => event.type === 'click');
+      assert.deepEqual(clicks.slice(-4).map(event => [event.altKey, event.shiftKey]), [[false, false], [false, true], [false, true], [false, false]]);
+      const positioned = clicks.at(-4);
+      assert.deepEqual([positioned.offsetX, positioned.offsetY], [3, 5]);
+      assert.equal(process.platform === 'darwin' ? positioned.metaKey : positioned.ctrlKey, true);
+      await assert.rejects(button.click({ modifiers: ['mystery'] }), /Unknown key modifier/);
+      await assert.rejects(expect(button).toHaveText(/missing/i, { timeout: 40 }), /toHaveText \\/missing\\/i/);
+    });
+  `);
+  assert.match((await run(path, '--executable-path', executablePath)).stdout, /1 passed, 0 failed, 0 skipped/);
+});
+
+test('locator selector options constrain matches before finding descendants', live, async t => {
+  const path = await spec(t, `
+    import assert from 'node:assert/strict';
+    import { expect, test } from '@playwright/test';
+    test('text filters', async ({ page }) => {
+      await page.setContent('<main><div class="line">RENT = 80 <span>80</span></div>'
+        + '<div class="line">Costs <span>3</span><span>30</span></div></main>');
+      const lines = page.locator('.line');
+      assert.equal(await lines.count(), 2);
+      await expect(page.locator('.line', { hasText: 'rent =' }).locator('span')).toHaveText('80');
+      await expect(page.locator('main').locator('.line', { hasText: 'Costs' }).locator('span', { hasText: /^3$/ })).toHaveText('3');
+      assert.equal(await page.locator('.line', { hasText: 'missing' }).count(), 0);
+      await assert.rejects(lines.textContent(), /Strict locator matched 2 elements/);
+    });
+  `);
+  assert.match((await run(path, '--executable-path', executablePath)).stdout, /1 passed, 0 failed, 0 skipped/);
+});
+
+test('implicit contentinfo and banner roles only apply outside sectioning landmarks', live, async t => {
+  const path = await spec(t, `
+    import { expect, test } from '@playwright/test';
+    test('landmarks', async ({ page }) => {
+      await page.setContent('<header>Site header</header><footer aria-label="Totals">Groceries</footer>'
+        + '<article><header>Article header</header><footer>Article footer</footer></article>');
+      await expect(page.getByRole('banner')).toHaveText('Site header');
+      await expect(page.getByRole('contentinfo', { name: 'Totals' })).toHaveText('Groceries');
+      await expect(page.getByRole('contentinfo', { name: 'Article footer' })).toHaveCount(0);
+    });
+  `);
+  assert.match((await run(path, '--executable-path', executablePath)).stdout, /1 passed, 0 failed, 0 skipped/);
+});
+
+test('a locator can act on an earlier page while another tab is open', live, async t => {
+  const path = await spec(t, `
+    import { expect, test } from '@playwright/test';
+    test('first tab remains actionable', async ({ page, context }) => {
+      await page.setContent('<button onclick="this.textContent=&quot;Clicked&quot;">Click</button>');
+      const other = await context.newPage();
+      await other.setContent('<button>Other tab</button>');
+      await page.getByRole('button').click({ timeout: 1500 });
+      await expect(page.getByRole('button')).toHaveText('Clicked');
+      await expect(other.getByRole('button')).toHaveText('Other tab');
+    });
+  `);
+  assert.match((await run(path, '--executable-path', executablePath)).stdout, /1 passed, 0 failed, 0 skipped/);
+});
+
+test('locator and page selectOption select by value, label and index', live, async t => {
+  const path = await spec(t, `
+    import assert from 'node:assert/strict';
+    import { test } from '@playwright/test';
+    test('select options', async ({ page }) => {
+      await page.setContent('<label>Theme <select><option value="light">Light</option><option value="dark">Dark</option>'
+        + '</select></label><select id="multi" multiple><option value="a">Alpha</option>'
+        + '<option value="b">Beta</option><option value="c">Gamma</option><option disabled value="d">Disabled</option></select>');
+      await page.evaluate(() => {
+        globalThis.events = [];
+        for (const type of ['input', 'change']) document.addEventListener(type, event => events.push(event.type));
+      });
+      assert.deepEqual(await page.getByLabel('Theme').selectOption('dark'), ['dark']);
+      assert.deepEqual(await page.selectOption('label', { label: 'Light' }), ['light']);
+      const multi = page.locator('#multi');
+      assert.deepEqual(await multi.selectOption([{ index: 2 }, { value: 'a' }, 'Beta']), ['a', 'b', 'c']);
+      assert.deepEqual(await multi.selectOption([]), []);
+      assert.equal(await multi.inputValue(), '');
+      assert.deepEqual(await page.evaluate(() => events), ['input', 'change', 'input', 'change', 'input', 'change', 'input', 'change']);
+      await assert.rejects(multi.selectOption({ index: -1 }), /Invalid option selector/);
+      await assert.rejects(multi.selectOption('d', { timeout: 30 }), /matching options not found or disabled/);
+    });
+  `);
+  assert.match((await run(path, '--executable-path', executablePath)).stdout, /1 passed, 0 failed, 0 skipped/);
+});
+
+test('page waits for events, downloads and timeout', live, async t => {
+  const path = await spec(t, `
+    import assert from 'node:assert/strict';
+    import { readFile } from 'node:fs/promises';
+    import { test } from '@playwright/test';
+    test('page events', async ({ page }) => {
+      const loaded = page.waitForEvent('load');
+      await page.goto('data:text/html,<h1>Loaded</h1>');
+      assert.equal(await loaded, page);
+      const message = page.waitForEvent('console', { predicate: event => event.text() === 'second', timeout: 2000 });
+      await page.evaluate(() => { console.log('first'); console.log('second'); });
+      assert.equal((await message).type(), 'log');
+      const dialog = page.waitForEvent('dialog');
+      const prompted = page.evaluate(() => prompt('Name?'));
+      const prompt = await dialog;
+      assert.equal(prompt.message(), 'Name?');
+      await prompt.accept('Answer');
+      assert.equal(await prompted, 'Answer');
+      await page.setContent('<input type="file"><a download="fixture.txt" href="data:text/plain,hello">Save</a>');
+      const chooser = page.waitForEvent('filechooser');
+      await page.click('input');
+      await (await chooser).setFiles({ name: 'upload.txt', mimeType: 'text/plain', buffer: Buffer.from('upload') });
+      assert.equal(await page.evaluate(() => document.querySelector('input').files[0].name), 'upload.txt');
+      const downloading = page.waitForEvent('download', event => event.suggestedFilename() === 'fixture.txt');
+      await page.click('a');
+      const file = await downloading;
+      assert.equal(file.suggestedFilename(), 'fixture.txt');
+      assert.equal(await file.failure(), null);
+      assert.equal(await readFile(await file.path(), 'utf8'), 'hello');
+      await assert.rejects(page.waitForEvent('console', { timeout: 20 }), /Timed out waiting for event: console/);
+      const rejected = page.waitForEvent('console', () => { throw new Error('bad predicate'); });
+      await page.evaluate(() => console.log('predicate'));
+      await assert.rejects(rejected, /bad predicate/);
+      const start = performance.now();
+      await page.waitForTimeout(20);
+      assert.ok(performance.now() - start >= 15);
+      const closing = page.waitForEvent('close');
+      const unfinished = page.waitForEvent('console', { timeout: 0 });
+      await page.close();
+      assert.equal(await closing, page);
+      await assert.rejects(unfinished, /Page closed while waiting for event: console/);
+    });
+    test('another page downloads independently', async ({ page }) => {
+      await page.setContent('<a download="other.txt" href="data:text/plain,world">Save</a>');
+      const pending = page.waitForEvent('download');
+      await page.click('a');
+      const file = await pending;
+      assert.equal(file.suggestedFilename(), 'other.txt');
+      assert.equal(await readFile(await file.path(), 'utf8'), 'world');
+    });
+  `);
+  assert.match((await run(path, '--executable-path', executablePath)).stdout, /2 passed, 0 failed, 0 skipped/);
+  assert.match((await run(path, '--executable-path', executablePath, '--workers', '2', '--share-browser')).stdout,
+    /2 passed, 0 failed, 0 skipped/);
+});
+
+test('locator.fill assigns range, color and date and retains number handling', live, async t => {
+  const path = await spec(t, `
+    import assert from 'node:assert/strict';
+    import { test } from '@playwright/test';
+    test('typed inputs', async ({ page }) => {
+      await page.setContent('<input type="range" min="0" max="2000"><input type="color"><input type="date">'
+        + '<input type="number"><input type="checkbox">');
+      await page.evaluate(() => {
+        globalThis.events = [];
+        for (const event of ['input', 'change']) {
+          document.addEventListener(event, ({ target }) => events.push([target.type, event, target.value]));
+        }
+      });
+      for (const [type, value] of [['range', '1500'], ['color', '#112233'], ['date', '2026-01-15']]) {
+        const input = page.locator('input[type=' + type + ']');
+        await input.fill(value);
+        assert.equal(await input.inputValue(), value);
+      }
+      assert.deepEqual(await page.evaluate(() => events), [
+        ['range', 'input', '1500'], ['range', 'change', '1500'],
+        ['color', 'input', '#112233'], ['color', 'change', '#112233'],
+        ['date', 'input', '2026-01-15'], ['date', 'change', '2026-01-15'],
+      ]);
+      const number = page.locator('[type=number]');
+      await number.fill('42');
+      assert.equal(await number.inputValue(), '42');
+      await number.fill('');
+      assert.equal(await number.inputValue(), '');
+      await assert.rejects(page.locator('[type=date]').fill('tomorrow'), /Invalid value for date input/);
+      await assert.rejects(page.locator('[type=checkbox]').fill('true'), /editable text field/);
+    });
+  `);
+  assert.match((await run(path, '--executable-path', executablePath)).stdout, /1 passed, 0 failed, 0 skipped/);
+});
+
+test('page selector shorthands use locator actions and reads', live, async t => {
+  const path = await spec(t, `
+    import assert from 'node:assert/strict';
+    import { test } from '@playwright/test';
+    test('selector actions', async ({ page }) => {
+      await page.setContent('<input id="entry" placeholder="Type"><input id="toggle" type="checkbox">'
+        + '<input id="file" type="file"><button id="target">Act</button>');
+      await page.evaluate(() => {
+        const button = document.querySelector('button');
+        for (const event of ['click', 'dblclick', 'mouseover', 'custom']) {
+          button.addEventListener(event, () => { button.dataset[event] = 'yes'; });
+        }
+      });
+      await page.hover('#target');
+      await page.click('#target', { timeout: 1000 });
+      await page.dblclick('#target');
+      await page.dispatchEvent('#target', 'custom');
+      for (const name of ['click', 'dblclick', 'mouseover', 'custom']) {
+        assert.equal(await page.getAttribute('#target', 'data-' + name), 'yes');
+      }
+      await page.focus('#entry');
+      assert.equal(await page.evaluate(() => document.activeElement.id), 'entry');
+      assert.equal(await page.inputValue('#entry'), '');
+      await page.fill('#entry', 'a');
+      await page.type('#entry', 'b');
+      await page.press('#entry', 'Backspace');
+      await page.keyboard.press('c');
+      assert.equal(await page.inputValue('#entry', { timeout: 1000 }), 'ac');
+      await page.fill('#entry', '');
+      assert.equal(await page.inputValue('#entry'), '');
+      await page.check('#toggle');
+      assert.equal(await page.evaluate(() => document.querySelector('#toggle').checked), true);
+      await page.uncheck('#toggle');
+      assert.equal(await page.evaluate(() => document.querySelector('#toggle').checked), false);
+      await page.setInputFiles('#file', { name: 'test.txt', mimeType: 'text/plain', buffer: Buffer.from('test') });
+      assert.equal(await page.evaluate(() => document.querySelector('#file').files[0].name), 'test.txt');
+      assert.equal(await page.textContent('#target'), 'Act');
+      assert.equal(await page.innerText('#target'), 'Act');
+      assert.equal(await page.isVisible('#target'), true);
+      assert.equal(await page.isVisible('#missing'), false);
+      await assert.rejects(page.inputValue('#target'), /Locator does not point to an input/);
+      await assert.rejects(page.click('#missing', { timeout: 100 }), /Timed out waiting for/);
+    });
+  `);
+  assert.match((await run(path, '--executable-path', executablePath)).stdout, /1 passed, 0 failed, 0 skipped/);
+});
+
 test('runner value matchers', () => {
   expect(null).toBeNull();
   expect(undefined).not.toBeNull();
@@ -362,6 +620,36 @@ test('runner viewportSize reports the configured viewport and follows resizes', 
   `);
   const { stdout } = await run(path, '--executable-path', executablePath);
   assert.match(stdout, /3 passed, 0 failed, 0 skipped/);
+});
+
+test('browser.newPage uses context options and owns an independent context', live, async t => {
+  const path = await spec(t, `
+    import assert from 'node:assert/strict';
+    import { test } from '@playwright/test';
+    test.use({ baseURL: 'http://owned.invalid' });
+    test('owned page lifecycle', async ({ browser, page: fixturePage }) => {
+      const contexts = async () => (await fixturePage.client.send('Target.getBrowserContexts')).browserContextIds.sort();
+      const before = await contexts();
+      const page = await browser.newPage();
+      const context = page.context();
+      assert.notEqual(context, fixturePage.context());
+      assert.equal(context.browser(), browser);
+      assert.equal((await contexts()).length, before.length + 1);
+      await page.route('**/*', route => route.fulfill({ body: 'owned' }));
+      await page.goto('/relative');
+      assert.equal(page.url(), 'http://owned.invalid/relative');
+      await assert.rejects(context.newPage(), /Please use browser.newContext/);
+      await page.close();
+      await page.close();
+      await assert.rejects(context.newPage(), /Browser context is closed/);
+      assert.deepEqual(await contexts(), before);
+      await assert.rejects(browser.newPage({ timezoneId: 'Not/A_Zone' }), { message: 'Invalid timezone ID: Not/A_Zone' });
+      assert.deepEqual(await contexts(), before);
+      assert.equal(await fixturePage.evaluate(() => 1), 1);
+    });
+  `);
+  const { stdout } = await run(path, '--executable-path', executablePath);
+  assert.match(stdout, /1 passed, 0 failed, 0 skipped/);
 });
 
 test('runner page, keyboard, mouse, locator, and matcher APIs drive a real browser', live, async (t) => {

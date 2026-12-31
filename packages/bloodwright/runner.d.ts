@@ -3,10 +3,11 @@ import type { LaunchOptions } from './direct.js';
 interface Timed { timeout?: number }
 interface TextOptions { exact?: boolean }
 type Text = string | RegExp;
+type SelectOption = string | { value?: string; label?: string; index?: number };
 interface FilePayload { name: string; mimeType: string; buffer: Buffer }
 
 interface Finders {
-  locator(selector: string): Locator;
+  locator(selector: string, options?: { hasText?: Text }): Locator;
   getByRole(role: string, options?: TextOptions & { name?: Text; includeHidden?: boolean }): Locator;
   getByLabel(text: Text, options?: TextOptions): Locator;
   getByText(text: Text, options?: TextOptions): Locator;
@@ -16,6 +17,10 @@ interface Finders {
 
 type MouseButton = 'left' | 'right' | 'middle';
 interface MouseOptions { button?: MouseButton; clickCount?: number }
+interface LocatorPointerOptions extends Timed {
+  modifiers?: readonly ('Alt' | 'Control' | 'ControlOrMeta' | 'Meta' | 'Shift')[];
+  position?: { x: number; y: number };
+}
 interface Mouse {
   move(x: number, y: number, options?: { steps?: number }): Promise<void>;
   down(options?: MouseOptions): Promise<void>;
@@ -72,10 +77,50 @@ export interface Clock {
   setSystemTime(time?: ClockTime): Promise<void>;
 }
 
+type SelectorAction<Method extends (...args: any[]) => unknown> =
+  (selector: string, ...args: Parameters<Method>) => ReturnType<Method>;
+type InitScript<Arg> = string | { path?: string; content?: string } | ((arg: Arg) => unknown);
+
+export interface Download {
+  page(): Page;
+  url(): string;
+  suggestedFilename(): string;
+  path(): Promise<string>;
+  failure(): Promise<string | null>;
+  saveAs(path: string): Promise<void>;
+}
+
+interface PageEvents {
+  close: Page;
+  crash: Page;
+  domcontentloaded: Page;
+  load: Page;
+  framenavigated: { url(): string };
+  console: { type(): string; text(): string; page(): Page };
+  pageerror: Error;
+  dialog: {
+    type(): string;
+    message(): string;
+    defaultValue(): string;
+    accept(promptText?: string): Promise<void>;
+    dismiss(): Promise<void>;
+  };
+  download: Download;
+  filechooser: {
+    page(): Page;
+    isMultiple(): boolean;
+    setFiles(files: Parameters<Locator['setInputFiles']>[0]): Promise<void>;
+  };
+}
+
+type EventPredicate<Event> = (value: Event) => boolean | Promise<boolean>;
+
 export class Page implements Finders {
   private constructor();
   readonly clock: Clock;
   keyboard: {
+    down(key: string): Promise<void>;
+    up(key: string): Promise<void>;
     press(key: string): Promise<void>;
     type(text: string, options?: { delay?: number }): Promise<void>;
     insertText(text: string): Promise<void>;
@@ -90,7 +135,11 @@ export class Page implements Finders {
   }): Promise<void>;
   viewportSize(): { width: number; height: number } | null;
   setViewportSize(size: { width: number; height: number }): Promise<void>;
-  addInitScript<Arg>(script: string | { path?: string; content?: string } | ((arg: Arg) => unknown), arg?: Arg): Promise<void>;
+  addInitScript<Arg>(script: InitScript<Arg>, arg?: Arg): Promise<void>;
+  waitForTimeout(timeout: number): Promise<void>;
+  waitForEvent<Event extends keyof PageEvents>(
+    event: Event, options?: EventPredicate<PageEvents[Event]> | (Timed & { predicate?: EventPredicate<PageEvents[Event]> })
+  ): Promise<PageEvents[Event]>;
   /** Resolves with the first truthy value itself, not a JSHandle. */
   waitForFunction<Result, Arg = undefined>(
     fn: string | ((arg: Arg) => Result), arg?: Arg, options?: Timed
@@ -101,6 +150,23 @@ export class Page implements Finders {
   getByText: Finders['getByText'];
   getByPlaceholder: Finders['getByPlaceholder'];
   getByTestId: Finders['getByTestId'];
+  click: SelectorAction<Locator['click']>;
+  dblclick: SelectorAction<Locator['dblclick']>;
+  dispatchEvent: SelectorAction<Locator['dispatchEvent']>;
+  hover: SelectorAction<Locator['hover']>;
+  focus: SelectorAction<Locator['focus']>;
+  fill: SelectorAction<Locator['fill']>;
+  type: SelectorAction<Locator['type']>;
+  press: SelectorAction<Locator['press']>;
+  setInputFiles: SelectorAction<Locator['setInputFiles']>;
+  check: SelectorAction<Locator['check']>;
+  uncheck: SelectorAction<Locator['uncheck']>;
+  selectOption: SelectorAction<Locator['selectOption']>;
+  textContent: SelectorAction<Locator['textContent']>;
+  innerText: SelectorAction<Locator['innerText']>;
+  inputValue: SelectorAction<Locator['inputValue']>;
+  getAttribute: SelectorAction<Locator['getAttribute']>;
+  isVisible: SelectorAction<Locator['isVisible']>;
   setContent(html: string, options?: Timed): Promise<void>;
   goto(url: string, options?: Timed): Promise<void>;
   reload(options?: Timed): Promise<void>;
@@ -126,10 +192,10 @@ export class Locator implements Finders {
   last(): Locator;
   nth(index: number): Locator;
   filter(options: { hasText: Text }): Locator;
-  click(options?: Timed & MouseOptions & { delay?: number }): Promise<void>;
-  dblclick(options?: Timed & { button?: MouseButton; delay?: number }): Promise<void>;
+  click(options?: LocatorPointerOptions & MouseOptions & { delay?: number }): Promise<void>;
+  dblclick(options?: LocatorPointerOptions & { button?: MouseButton; delay?: number }): Promise<void>;
   dispatchEvent(type: string, eventInit?: Record<string, unknown>, options?: Timed): Promise<void>;
-  hover(options?: Timed): Promise<void>;
+  hover(options?: LocatorPointerOptions): Promise<void>;
   focus(options?: Timed): Promise<void>;
   boundingBox(options?: Timed): Promise<{ x: number; y: number; width: number; height: number } | null>;
   evaluate<Result, Element = any>(fn: (element: Element) => Result): Promise<Awaited<Result>>;
@@ -141,8 +207,9 @@ export class Locator implements Finders {
   pressSequentially(text: string, options?: Timed & { delay?: number }): Promise<void>;
   press(key: string, options?: Timed): Promise<void>;
   setInputFiles(files: string | readonly string[] | FilePayload | readonly FilePayload[], options?: Timed): Promise<void>;
-  check(options?: Timed): Promise<void>;
-  uncheck(options?: Timed): Promise<void>;
+  check(options?: LocatorPointerOptions): Promise<void>;
+  uncheck(options?: LocatorPointerOptions): Promise<void>;
+  selectOption(values: SelectOption | readonly SelectOption[], options?: Timed): Promise<string[]>;
   textContent(options?: Timed): Promise<string | null>;
   innerText(options?: Timed): Promise<string>;
   inputValue(options?: Timed): Promise<string>;
@@ -224,6 +291,9 @@ export interface StorageState {
 }
 export interface RunnerUseOptions {
   viewport?: { width: number; height: number } | null;
+  timezoneId?: string;
+  isMobile?: boolean;
+  defaultBrowserType?: DeviceDescriptor['defaultBrowserType'];
   baseURL?: string;
   colorScheme?: ColorScheme;
   reducedMotion?: ReducedMotion;
@@ -233,10 +303,14 @@ export interface RunnerUseOptions {
 }
 export interface Browser {
   newContext(options?: Omit<RunnerUseOptions, 'headless'>): Promise<BrowserContext>;
+  newPage(options?: Omit<RunnerUseOptions, 'headless'>): Promise<Page>;
 }
 export interface BrowserContext extends Routing {
   browser(): Browser;
   newPage(): Promise<Page>;
+  setOffline(offline: boolean): Promise<void>;
+  grantPermissions(permissions: readonly string[], options?: { origin?: string }): Promise<void>;
+  addInitScript<Arg>(script: InitScript<Arg>, arg?: Arg): Promise<void>;
   storageState(options?: { path?: string }): Promise<StorageState>;
   close(): Promise<void>;
 }
@@ -249,9 +323,13 @@ interface Hook<Fixtures> {
 
 type Setup<Value, Deps> = (deps: Deps, use: (value: Value) => Promise<void>, testInfo: TestInfo) => unknown;
 type FixtureDefinitions<Test, Worker, TestDeps, WorkerDeps> = {
-  [Key in keyof Test]: Test[Key] | Setup<Test[Key], TestDeps> | [Setup<Test[Key], TestDeps>, { scope?: 'test'; auto?: boolean }];
+  [Key in keyof Test]: Test[Key] | Setup<Test[Key], TestDeps>
+    | [Setup<Test[Key], TestDeps>, { scope?: 'test'; auto?: boolean; option?: boolean }]
+    | [Test[Key], { scope?: 'test'; auto?: boolean; option: true }];
 } & {
-  [Key in keyof Worker]: Worker[Key] | Setup<Worker[Key], WorkerDeps> | [Setup<Worker[Key], WorkerDeps>, { scope: 'worker'; auto?: boolean }];
+  [Key in keyof Worker]: Worker[Key] | Setup<Worker[Key], WorkerDeps>
+    | [Setup<Worker[Key], WorkerDeps>, { scope: 'worker'; auto?: boolean; option?: boolean }]
+    | [Worker[Key], { scope: 'worker'; auto?: boolean; option: true }];
 };
 
 type TestType<Test, Worker> = TestDefinition<Test & Worker> & {
@@ -259,7 +337,7 @@ type TestType<Test, Worker> = TestDefinition<Test & Worker> & {
   skip: TestDefinition<Test & Worker> & ((condition?: boolean, description?: string) => void);
   only: TestDefinition<Test & Worker>;
   step<Result>(title: string, body: () => Result): Promise<Awaited<Result>>;
-  use(options: RunnerUseOptions): void;
+  use(options: RunnerUseOptions & Partial<Omit<Test & Worker, 'page' | 'context' | 'browser'>>): void;
   beforeEach: Hook<Test & Worker>;
   afterEach: Hook<Test & Worker>;
   beforeAll: Hook<Test & Worker>;
@@ -268,8 +346,20 @@ type TestType<Test, Worker> = TestDefinition<Test & Worker> & {
     fixtures: FixtureDefinitions<ExtraTest, ExtraWorker, Test & Worker & ExtraTest & ExtraWorker, Worker & ExtraWorker>
   ): TestType<Test & ExtraTest, Worker & ExtraWorker>;
 };
-export const test: TestType<{ page: Page; context: BrowserContext }, { browser: Browser }>;
+export const test: TestType<{ page: Page; context: BrowserContext; isMobile: boolean },
+  { browser: Browser; browserName: DeviceDescriptor['defaultBrowserType'] }>;
 export default test;
+export interface DeviceDescriptor {
+  userAgent: string;
+  viewport: { width: number; height: number };
+  screen?: { width: number; height: number };
+  deviceScaleFactor: number;
+  isMobile: boolean;
+  hasTouch: boolean;
+  defaultBrowserType: 'chromium' | 'firefox' | 'webkit';
+}
+export const devices: Record<string, DeviceDescriptor>;
+
 type Patterns = string | RegExp | (string | RegExp)[];
 export interface RunnerProject {
   name?: string;
@@ -281,7 +371,7 @@ export interface RunnerProject {
   grep?: Patterns;
   grepInvert?: Patterns;
   fullyParallel?: boolean;
-  use?: RunnerUseOptions;
+  use?: RunnerUseOptions & Partial<Omit<DeviceDescriptor, 'viewport'>>;
 }
 export type RunnerWebServer = {
   command: string; cwd?: string; env?: Record<string, string>; timeout?: number; reuseExistingServer?: boolean;

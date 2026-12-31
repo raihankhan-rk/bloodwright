@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
+import { EventEmitter } from 'node:events';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
@@ -7,6 +8,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
+import { PageRoutes } from '../runner-route.js';
 
 const exec = promisify(execFile);
 const cli = fileURLToPath(new URL('../cli.js', import.meta.url));
@@ -20,6 +22,36 @@ async function run(t, source) {
   await writeFile(path, "import { test, expect } from '@playwright/test';\n" + source);
   return exec(process.execPath, [cli, 'test', path, '--timeout', '5000', '--executable-path', chrome], { timeout: 30_000 });
 }
+
+test('a stale interception retires the route without hiding other failures', async () => {
+  const page = Object.assign(new EventEmitter(), { options: {}, isClosed: () => false });
+  const actions = [];
+  const stale = new Error('Invalid InterceptionId.');
+  const rejection = new Error('Unexpected protocol error');
+  let nextError = stale;
+  const routes = new PageRoutes(page, undefined, async (method, params) => {
+    if (method.startsWith('Fetch.') && params?.requestId) {
+      actions.push(method);
+      if (method === 'Fetch.fulfillRequest') throw nextError;
+    }
+  });
+  const request = { requestId: 'paused', request: { url: 'http://example.test/data' } };
+  const handler = route => route.fulfill({ body: 'late' });
+  await routes.routes.route('**/*', handler);
+  await routes.dispatch(request);
+  assert.deepEqual(actions, ['Fetch.fulfillRequest']);
+  assert.deepEqual(routes.errors, []);
+
+  nextError = rejection;
+  await routes.dispatch(request);
+  assert.deepEqual(actions, ['Fetch.fulfillRequest', 'Fetch.fulfillRequest', 'Fetch.failRequest']);
+  assert.deepEqual(routes.errors, [rejection]);
+
+  await routes.routes.route('**/*', () => { throw stale; });
+  await routes.dispatch(request);
+  assert.deepEqual(routes.errors, [rejection, stale]);
+  routes.dispose();
+});
 
 test('routes use page-before-context LIFO, fallbacks, matchers, overrides and removal', live, async t => {
   const server = createServer(async (req, res) => {
@@ -94,6 +126,28 @@ test('routes use page-before-context LIFO, fallbacks, matchers, overrides and re
       expect(await page.evaluate(() => fetch('/abort').then(() => false, () => true))).toBe(true);
       await page.unroute('**/abort', abort);
       expect(await fetchText('/abort')).toEqual([200, 'network']);
+    });
+  `);
+  assert.match(stdout, /1 passed, 0 failed, 0 skipped/);
+});
+
+test('fulfilled cross-origin fetches get default CORS headers without overriding supplied headers', live, async t => {
+  const server = createServer((req, res) => res.end('document'));
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const port = server.address().port;
+  const { stdout } = await run(t, `
+    test('synthetic responses', async ({ page }) => {
+      await page.goto('http://127.0.0.1:${port}/');
+      await page.route('**/rates', route => route.fulfill({ json: { rate: 0.9 } }));
+      const rates = await page.evaluate(() => fetch('http://localhost:${port}/rates', {
+        credentials: 'include',
+      }).then(response => response.json()));
+      expect(rates).toEqual({ rate: 0.9 });
+      await page.route('**/rates', route => route.fulfill({
+        headers: { 'Access-Control-Allow-Origin': 'http://different.test' }, json: { rate: 1 },
+      }));
+      expect(await page.evaluate(() => fetch('http://localhost:${port}/rates').then(() => true, () => false))).toBe(false);
     });
   `);
   assert.match(stdout, /1 passed, 0 failed, 0 skipped/);

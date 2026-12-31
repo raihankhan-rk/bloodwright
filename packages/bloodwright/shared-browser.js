@@ -9,12 +9,30 @@ export function shareBrowser(options, signal) {
   function serve(child) {
     const sessions = new Set();
     const contexts = new Set();
+    const frames = new Map();
+    const downloads = new Set();
     let client;
 
     const reply = message => {
       if (child.connected) child.send({ type: 'cdp', data: JSON.stringify(message) }, () => {});
     };
-    const onEvent = message => { if (sessions.has(message.sessionId)) reply(message); };
+    const onEvent = message => {
+      const { method, params, sessionId } = message;
+      if (sessions.has(sessionId)) {
+        if (method === 'Page.frameNavigated' && !params.frame.parentId) frames.set(sessionId, params.frame.id);
+        reply(message);
+      } else if (method === 'Browser.downloadWillBegin') {
+        if (![...frames.values()].includes(params.frameId)) return;
+        downloads.add(params.guid);
+        reply(message);
+      } else if (method === 'Browser.downloadProgress' && downloads.has(params.guid)) {
+        if (params.state !== 'inProgress') downloads.delete(params.guid);
+        reply(message);
+      } else if (method === 'Target.detachedFromTarget') {
+        sessions.delete(params.sessionId);
+        frames.delete(params.sessionId);
+      }
+    };
     const onDisconnect = () => { if (child.connected) child.send({ type: 'cdp-closed' }, () => {}); };
 
     async function forward(data) {
@@ -30,6 +48,7 @@ export function shareBrowser(options, signal) {
         }
         const result = await client.send(method, params, sessionId);
         if (method === 'Target.attachToTarget') sessions.add(result.sessionId);
+        if (method === 'Page.getFrameTree' && sessions.has(sessionId)) frames.set(sessionId, result.frameTree.frame.id);
         if (method === 'Target.createBrowserContext') contexts.add(result.browserContextId);
         if (method === 'Target.disposeBrowserContext') contexts.delete(params.browserContextId);
         reply({ id, result });

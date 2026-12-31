@@ -7,6 +7,7 @@ import * as directAlias from 'bloodwright-core/direct';
 import { createMcpServer, startMcpServer, type McpOptions } from 'bloodwright-core/mcp';
 import { findNativeBinary, getNativePlatform, NATIVE_PLATFORMS, spawnNativeBinary } from 'bloodwright-core/native';
 import { defineConfig, expect as fastExpect, runTests, test as fastTest, type Clock, type Page, type StorageState, type TestInfo } from 'bloodwright-core/runner';
+import { devices as runnerDevices, type DeviceDescriptor } from 'bloodwright-core/runner';
 import { ActionError, SessionManager, type ActionStatus, type SessionSnapshot } from 'bloodwright-core/session';
 import { diffSnapshots, formatAriaTree, parseRef } from 'bloodwright-core/snapshot';
 
@@ -112,6 +113,9 @@ export async function checkRunner(paths: string[]): Promise<number> {
   return (await runTests(paths, { workers: '50%', headless: true, config: 'playwright.config.ts', project: ['chrome'] })).failed;
 }
 
+const desktop: DeviceDescriptor = runnerDevices['Desktop Chrome'];
+export const deviceProject = defineConfig({ projects: [{ name: 'chromium', use: { ...desktop } }] });
+
 export const runnerConfig = defineConfig({
   testDir: 'tests', testMatch: ['**/*.spec.ts', /example/], testIgnore: '**/manual/**',
   timeout: 30_000, expect: { timeout: 2_000 }, grep: /smoke/, grepInvert: [/slow/], retries: 1,
@@ -185,21 +189,40 @@ fastTest('routing and storage types', async ({ browser, context, page }) => {
   await page.unrouteAll();
   const state: StorageState = await context.storageState({ path: 'fixtures/auth.json' });
   const restored = await browser.newContext({ storageState: state });
+  const owned = await browser.newPage({ timezoneId: 'Asia/Tokyo' });
+  await owned.close();
   await restored.close();
 });
 
 test.use({ bloodwright: { engine: 'chromium', lowMemory: false }, channel: 'chrome' });
 
-const extended = fastTest.extend<{ cart: number[] }, { worker: number }>({
+const extended = fastTest.extend<{ cart: number[]; splash: boolean }, { worker: number }>({
   worker: [async ({}, use, info) => { await use(info.workerIndex); }, { scope: 'worker' }],
   cart: async ({ worker }, use) => { await use([worker]); },
+  splash: [false, { option: true }],
 });
+extended.use({ splash: true });
 extended.afterAll(({ worker }, info: TestInfo) => {
   fastExpect(worker).toBe(info.parallelIndex);
 });
 extended('extended types', ({ cart }, info) => {
   fastExpect(cart[0]).toBe(info.workerIndex);
   fastExpect(info.titlePath.at(-1)).toBe(info.title);
+});
+extended('page shorthand types', async ({ page }) => {
+  await page.click('button', { timeout: 100 });
+  const value: string = await page.inputValue('input', { timeout: 100 });
+  await page.press('input', value);
+});
+fastTest('context settings and page event types', async ({ page, context, isMobile, browserName }) => {
+  const mobile: boolean = isMobile;
+  const browser: 'chromium' | 'firefox' | 'webkit' = browserName;
+  await context.setOffline(mobile);
+  await context.addInitScript(value => { console.log(value); }, browser);
+  await page.waitForTimeout(20);
+  const download = await page.waitForEvent('download', file => file.suggestedFilename() === 'file.txt');
+  const path: string = await download.path();
+  await download.saveAs(path);
 });
 
 test('types', async ({ page, browser }) => {

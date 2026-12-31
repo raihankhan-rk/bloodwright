@@ -196,7 +196,11 @@ export class PageRoutes {
     };
     let handled = false;
     const finish = async (method, params) => {
-      await this.send(method, { requestId, ...params });
+      try {
+        await this.send(method, { requestId, ...params });
+      } catch (error) {
+        if (error.message !== 'Invalid InterceptionId.') throw error;
+      }
       handled = true;
       this.#pending.delete(requestId);
       await this.update();
@@ -240,6 +244,14 @@ export class PageRoutes {
             }
             if (contentType !== undefined) values['content-type'] = contentType;
             if (body !== undefined) values['content-length'] ??= Buffer.byteLength(body).toString();
+            const origin = requestValue.headers().origin;
+            const url = new URL(requestValue.url());
+            if (origin && (url.protocol === 'http:' || url.protocol === 'https:') && url.origin !== origin.trim()
+                && !Object.hasOwn(values, 'access-control-allow-origin')) {
+              values['access-control-allow-origin'] = origin;
+              values['access-control-allow-credentials'] = 'true';
+              values.vary = values.vary ? values.vary + ', Origin' : 'Origin';
+            }
             await finish('Fetch.fulfillRequest', { responseCode: status, responseHeaders: headers(values),
               body: body === undefined ? undefined : encode(body) });
           }),

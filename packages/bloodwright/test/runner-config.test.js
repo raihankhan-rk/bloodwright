@@ -26,6 +26,169 @@ async function fixture(t, files) {
 
 const run = (cwd, ...args) => exec(process.execPath, [cli, 'test', ...args], { cwd, timeout: 30_000 });
 
+test('built-in device and browser fixtures reflect effective use', async t => {
+  const dir = await fixture(t, {
+    'playwright.config.ts': `
+      import { devices } from '@playwright/test';
+      export default { projects: [{ name: 'default' }, { name: 'mobile', use: devices['iPhone 13'] }] };
+    `,
+    'options.spec.ts': `
+      import assert from 'node:assert/strict';
+      import { test } from '@playwright/test';
+      test('project', ({ isMobile, browserName }) => {
+        assert.deepEqual([isMobile, browserName], JSON.parse(process.env.EXPECTED_DEVICE));
+      });
+      test.describe('scoped', () => {
+        test.use({ isMobile: false, defaultBrowserType: 'firefox' });
+        test('overrides project', ({ isMobile, browserName }) => {
+          assert.equal(isMobile, false);
+          assert.equal(browserName, 'firefox');
+        });
+      });
+    `,
+  });
+  for (const [project, expected] of [['default', [false, 'chromium']], ['mobile', [true, 'webkit']]]) {
+    const { stdout } = await exec(process.execPath, [cli, 'test', '--project', project], {
+      cwd: dir, timeout: 30_000, env: { ...process.env, EXPECTED_DEVICE: JSON.stringify(expected) },
+    });
+    assert.match(stdout, /2 passed, 0 failed, 0 skipped/);
+  }
+});
+
+test('context init scripts and offline settings apply to current and future pages', live, async t => {
+  const { port } = await listen(t);
+  const dir = await fixture(t, {
+    'settings.spec.mjs': `
+      import assert from 'node:assert/strict';
+      import { test } from '@playwright/test';
+      const url = 'http://127.0.0.1:${port}';
+      test('current and future pages', async ({ browser, context, page }) => {
+        await page.goto(url);
+        await context.addInitScript(({ value }) => { globalThis.initialized = value; }, { value: 'context' });
+        await context.addInitScript({ path: new URL('./init.txt', import.meta.url) });
+        assert.equal(await page.evaluate(() => globalThis.initialized), undefined);
+        await context.setOffline(true);
+        assert.equal(await page.evaluate(() => navigator.onLine), false);
+        const future = await context.newPage();
+        assert.equal(await future.evaluate(() => navigator.onLine), false);
+        await assert.rejects(future.goto(url), /INTERNET_DISCONNECTED/);
+
+        const other = await browser.newContext({ extraHTTPHeaders: {} });
+        const otherPage = await other.newPage();
+        await otherPage.goto(url);
+        assert.equal(await otherPage.evaluate(() => globalThis.initialized), undefined);
+        assert.equal(await otherPage.evaluate(() => navigator.onLine), true);
+        await other.close();
+        await assert.rejects(other.setOffline(true), /Browser context is closed/);
+        await assert.rejects(other.addInitScript(''), /Browser context is closed/);
+
+        await context.setOffline(false);
+        for (const tab of [page, future]) {
+          await tab.goto(url);
+          assert.deepEqual(await tab.evaluate(() => [globalThis.initialized, globalThis.fromFile, navigator.onLine]),
+            ['context', true, true]);
+        }
+      });
+      test('state does not leak', async ({ page }) => {
+        await page.goto(url);
+        assert.deepEqual(await page.evaluate(() => [typeof globalThis.initialized, navigator.onLine]), ['undefined', true]);
+      });
+    `,
+    'init.txt': 'globalThis.fromFile = true;',
+  });
+  assert.match((await run(dir, '--executable-path', chrome)).stdout, /2 passed, 0 failed, 0 skipped/);
+});
+
+test('context grants Chromium permissions by origin without leaking to other contexts', live, async t => {
+  const { port } = await listen(t);
+  const dir = await fixture(t, {
+    'permissions.spec.mjs': `
+      import assert from 'node:assert/strict';
+      import { test } from '@playwright/test';
+      const url = 'http://127.0.0.1:${port}';
+      const status = (page, name) => page.evaluate(async name => (await navigator.permissions.query({ name })).state, name);
+      test('permissions', async ({ browser, context, page }) => {
+        await context.grantPermissions([]);
+        await context.grantPermissions(['clipboard-read'], { origin: url + '/path' });
+        await context.grantPermissions(['clipboard-write'], { origin: url });
+        await assert.rejects(context.grantPermissions(['unknown']), /Unknown permission: unknown/);
+        await page.goto(url);
+        assert.equal(await status(page, 'clipboard-read'), 'granted');
+        assert.equal(await status(page, 'clipboard-write'), 'granted');
+        const other = await browser.newContext();
+        const tab = await other.newPage();
+        await tab.goto(url);
+        assert.notEqual(await status(tab, 'clipboard-read'), 'granted');
+        await other.close();
+        await assert.rejects(other.grantPermissions(['clipboard-read']), /Browser context is closed/);
+      });
+    `,
+  });
+  assert.match((await run(dir, '--executable-path', chrome)).stdout, /1 passed, 0 failed, 0 skipped/);
+});
+
+test('a Playwright device descriptor can be spread into project use', live, async t => {
+  const dir = await fixture(t, {
+    'playwright.config.ts': `
+      import { defineConfig, devices } from '@playwright/test';
+      export default defineConfig({
+        use: { viewport: { width: 640, height: 480 } },
+        projects: [{ name: 'chromium', use: { ...devices['Desktop Chrome'] } }],
+      });
+    `,
+    'device.spec.ts': `
+      import assert from 'node:assert/strict';
+      import { devices, test } from '@playwright/test';
+      test('device viewport', async ({ page }) => {
+        const viewport = devices['Desktop Chrome'].viewport;
+        assert.deepEqual(page.viewportSize(), viewport);
+        assert.equal(await page.evaluate(() => innerWidth), viewport.width);
+      });
+    `,
+  });
+  const { stdout } = await run(dir, '--project', 'chromium', '--executable-path', chrome);
+  assert.match(stdout, /1 passed, 0 failed, 0 skipped/);
+});
+
+test('timezone follows project, suite and explicit browser context options across pages and navigations', live, async t => {
+  const dir = await fixture(t, {
+    'playwright.config.mjs': `
+      export default { projects: [{ name: 'chromium', use: { timezoneId: 'UTC' } }] };
+    `,
+    'timezone.spec.mjs': `
+      import assert from 'node:assert/strict';
+      import { test } from '@playwright/test';
+      const zone = page => page.evaluate(() => Intl.DateTimeFormat().resolvedOptions().timeZone);
+      test('project default', async ({ page }) => assert.equal(await zone(page), 'UTC'));
+      test.describe('suite override', () => {
+        test.use({ timezoneId: 'America/New_York' });
+        for (const title of ['first suite page', 'same timezone on next test']) {
+          test(title, async ({ page }) => {
+            assert.equal(await zone(page), 'America/New_York');
+            await page.goto('data:text/html,<p>navigation</p>');
+            assert.equal(await zone(page), 'America/New_York');
+          });
+        }
+        test('explicit context override', async ({ browser }) => {
+          const context = await browser.newContext({ timezoneId: 'Asia/Tokyo' });
+          try {
+            assert.equal(await zone(await context.newPage()), 'Asia/Tokyo');
+            assert.equal(await zone(await context.newPage()), 'Asia/Tokyo');
+          } finally {
+            await context.close();
+          }
+          const page = await browser.newPage({ timezoneId: 'UTC' });
+          try { assert.equal(await zone(page), 'UTC'); }
+          finally { await page.close(); }
+        });
+      });
+      test('no timezone leak from suite', async ({ page }) => assert.equal(await zone(page), 'UTC'));
+    `,
+  });
+  const { stdout } = await run(dir, '--project', 'chromium', '--executable-path', chrome);
+  assert.match(stdout, /5 passed, 0 failed, 0 skipped/);
+});
+
 test('config discovery loads TypeScript, filters tests and applies project, fixture and CLI settings', live, async t => {
   const origin = 'https://config.invalid';
   const { server, port } = await listen(t);
@@ -112,8 +275,11 @@ test('explicit CommonJS config supports defineConfig, project selection, reuse a
     'playwright.config.mjs': 'throw new Error("used implicit config")',
     'config/custom.cjs': `
       const { defineConfig } = require('@playwright/test');
+      const { devices } = require('@playwright/test');
+      if (devices['Pixel 7'].defaultBrowserType !== 'chromium') throw new Error('Wrong device');
       module.exports = defineConfig({
         testDir: '../specs', forbidOnly: true,
+        use: { ...devices['Pixel 7'] },
         webServer: [{ command: 'exit 42', port: ${port}, reuseExistingServer: true }],
         projects: [{ name: 'slow', grep: /nomatch/ },
           { name: 'fast', testDir: '../specs/fast' },

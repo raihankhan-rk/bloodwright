@@ -9,15 +9,24 @@ import { MessageChannel } from 'node:worker_threads';
 import { launchDirect } from './direct.js';
 import { shareBrowser, sharedBrowserClient } from './shared-browser.js';
 import { operationTimeout } from './launcher.js';
-import { expect as pageExpect, Page } from './runner-page.js';
+import { DownloadStore, expect as pageExpect, initScriptSource, Page } from './runner-page.js';
 import { Routes } from './runner-route.js';
 import { applyStorageState, saveStorageState } from './runner-storage.js';
 import { assertions, loadConfig, projectOptions, startWebServers, workerCount } from './runner-config.js';
 
 export { Locator, Page } from './runner-page.js';
 export { defineConfig } from './runner-config.js';
+export { devices } from './runner-devices.js';
 
 const hookNames = ['beforeEach', 'afterEach', 'beforeAll', 'afterAll'];
+const permissionTypes = new Map([
+  ['geolocation', 'geolocation'], ['midi', 'midi'], ['midi-sysex', 'midiSysex'], ['notifications', 'notifications'],
+  ['camera', 'videoCapture'], ['microphone', 'audioCapture'], ['background-sync', 'backgroundSync'],
+  ['ambient-light-sensor', 'sensors'], ['accelerometer', 'sensors'], ['gyroscope', 'sensors'], ['magnetometer', 'sensors'],
+  ['clipboard-read', 'clipboardReadWrite'], ['clipboard-write', 'clipboardSanitizedWrite'],
+  ['payment-handler', 'paymentHandler'], ['storage-access', 'storageAccess'], ['local-fonts', 'localFonts'],
+  ['local-network-access', 'localNetworkAccess'], ['screen-wake-lock', 'wakeLockScreen'],
+]);
 const runtime = new AsyncLocalStorage();
 export const expect = Object.assign(actual => pageExpect(actual, false, runtime.getStore()?.signal), { poll: pageExpect.poll });
 const timerHook = createHook({
@@ -54,7 +63,8 @@ function activeSuite() {
 }
 
 function suite(title, mode) {
-  return { title, mode, options: {}, hooks: Object.fromEntries(hookNames.map(name => [name, []])), entries: [] };
+  return { title, mode, options: {}, fixtureOptions: new Map(),
+    hooks: Object.fromEntries(hookNames.map(name => [name, []])), entries: [] };
 }
 
 function define(title, body, mode, fixtures) {
@@ -95,11 +105,18 @@ function createTest(fixtures = new Map()) {
   test.describe.only = (title, body) => describe(title, body, 'only');
   test.describe.serial = (title, body) => describe(title, body, 'serial');
   test.use = options => {
-    const { viewport, baseURL, colorScheme, reducedMotion } = options;
-    for (const key of Object.keys(options)) {
-      if (!['viewport', 'baseURL', 'colorScheme', 'reducedMotion', 'storageState', 'extraHTTPHeaders', 'headless'].includes(key)) {
+    const { viewport, baseURL, colorScheme, reducedMotion, timezoneId } = options;
+    const builtIn = [];
+    const overrides = [];
+    for (const [key, value] of Object.entries(options)) {
+      const optionKey = fixtures.get(key)?.optionKey;
+      const isBuiltIn = ['viewport', 'baseURL', 'colorScheme', 'reducedMotion', 'storageState', 'extraHTTPHeaders',
+        'headless', 'timezoneId', 'isMobile', 'defaultBrowserType'].includes(key);
+      if (!isBuiltIn && !optionKey) {
         throw new Error('Unsupported lightweight runner fixture option: ' + key);
       }
+      if (isBuiltIn) builtIn.push([key, value]);
+      if (optionKey) overrides.push([optionKey, { value }]);
     }
     if (![undefined, null, 'light', 'dark', 'no-preference'].includes(colorScheme)) {
       throw new TypeError('colorScheme must be light, dark, no-preference, or null');
@@ -112,7 +129,10 @@ function createTest(fixtures = new Map()) {
       throw new TypeError('viewport must contain positive integer width and height, or be null');
     }
     if (baseURL !== undefined) new URL(baseURL);
-    Object.assign(activeSuite().options, options);
+    if (timezoneId !== undefined && typeof timezoneId !== 'string') throw new TypeError('timezoneId must be a string');
+    const group = activeSuite();
+    Object.assign(group.options, Object.fromEntries(builtIn));
+    for (const [optionKey, override] of overrides) group.fixtureOptions.set(optionKey, override);
   };
   for (const hook of hookNames) {
     test[hook] = (title, body) => {
@@ -130,13 +150,14 @@ function createTest(fixtures = new Map()) {
         && typeof options === 'object' && !Array.isArray(options)
         && (typeof value[0] === 'function'
           || ['option', 'scope', 'auto', 'box', 'timeout', 'title'].some(key => Object.hasOwn(options, key)));
-      const [valueOrSetup, { scope = inherited?.scope ?? (name === 'browser' ? 'worker' : 'test'), auto = inherited?.auto ?? false } = {}] =
-        isTuple ? value : [value];
+      const [valueOrSetup, { scope = inherited?.scope ?? (name === 'browser' ? 'worker' : 'test'),
+        auto = inherited?.auto ?? false, option = Boolean(inherited?.optionKey) } = {}] = isTuple ? value : [value];
       const setup = typeof valueOrSetup === 'function' ? valueOrSetup : async ({}, use) => use(valueOrSetup);
       if (!['test', 'worker'].includes(scope)) {
         throw new TypeError('Invalid lightweight runner fixture: ' + name);
       }
-      extended.set(name, { setup, scope, auto, inherited });
+      const optionKey = option === true ? inherited?.optionKey ?? {} : undefined;
+      extended.set(name, { setup, scope, auto, inherited, optionKey });
     }
     return createTest(extended);
   };
@@ -403,7 +424,7 @@ function browserOptions({ timeout, shareBrowser: _, expectTimeout: _expect, retr
 function sameEmulationOptions(a = {}, b = {}) {
   const va = a.viewport, vb = b.viewport;
   const sameVp = (va === vb) || (Boolean(va && vb) && va.width === vb.width && va.height === vb.height);
-  return sameVp && a.colorScheme === b.colorScheme && a.reducedMotion === b.reducedMotion;
+  return sameVp && a.colorScheme === b.colorScheme && a.reducedMotion === b.reducedMotion && a.timezoneId === b.timezoneId;
 }
 
 async function execute(units, options, workerIndex, shutdown, shared = false) {
@@ -411,6 +432,7 @@ async function execute(units, options, workerIndex, shutdown, shared = false) {
   const { timeout, retries = 0 } = options;
   const browsers = new Map();
   const browserFixtures = new Map();
+  const activeDownloads = new Set();
   let recycled = null;
   function getBrowser(headless) {
     if (!browsers.has(headless)) {
@@ -428,50 +450,129 @@ async function execute(units, options, workerIndex, shutdown, shared = false) {
     await client?.send('Target.disposeBrowserContext', { browserContextId: slot.browserContextId }).catch(() => {});
   };
   function browserFor(headless) {
-    if (!browserFixtures.has(headless)) browserFixtures.set(headless, {
-      newContext: pageOptions => newContext(browserFixtures.get(headless), headless, pageOptions),
-    });
+    if (!browserFixtures.has(headless)) {
+      const createContext = (pageOptions, ownsPage) => newContext(browser, headless, {
+        ...options.use, ...runtime.getStore()?.pageOptions, ...pageOptions,
+      }, { ownsPage }).then(result => result.context);
+      const browser = {
+        newContext: pageOptions => createContext(pageOptions, false),
+        async newPage(pageOptions) {
+          const context = await createContext(pageOptions, true);
+          try { return await context.newPage(); }
+          catch (error) {
+            await context.close().catch(() => {});
+            throw error;
+          }
+        },
+      };
+      browserFixtures.set(headless, browser);
+    }
     return browserFixtures.get(headless);
   }
-  async function newContext(browserValue, headless, pageOptions = {}) {
+  async function newContext(browserValue, headless, pageOptions, { ownsPage, slot } = {}) {
     const client = await getBrowser(headless);
-    const { browserContextId } = await client.send('Target.createBrowserContext', { disposeOnDetach: true });
+    const { frameId } = slot ? await slot.ready : {};
+    const { browserContextId } = slot ?? await client.send('Target.createBrowserContext', { disposeOnDetach: true });
+    const settings = { timeout, engine: options.engine, executablePath: options.executablePath, ...pageOptions };
+    const getScope = () => runtime.getStore();
     const pages = new Set();
-    const routes = new Routes(pageOptions.baseURL, () => Promise.all([...pages].map(page => page.routing.update())));
-    const createPage = contextRoutes => Page.create(client, browserContextId, {
-      timeout, engine: options.engine, executablePath: options.executablePath, ...pageOptions,
-    }, () => runtime.getStore(), contextRoutes);
+    const livePages = () => [...pages].filter(page => !page.isClosed());
+    const routes = new Routes(pageOptions.baseURL, () => Promise.all(livePages().map(page => page.routing.update())));
+    const downloads = new DownloadStore(client, browserContextId, livePages);
+    const scripts = [];
+    const grantedPermissions = new Map();
+    let granting = Promise.resolve();
+    let offline, primary, routesTouched = false;
     let closing;
+    let opened = 0;
     const context = {
       browser: () => browserValue,
       async newPage() {
         if (closing) throw new Error('Browser context is closed');
-        const page = await createPage(routes);
+        if (ownsPage && opened) throw new Error('Please use browser.newContext()');
+        const first = opened++ === 0;
+        const page = first && slot
+          ? Page.fromSession(client, slot.targetId, slot.sessionId, frameId, settings, getScope, routes,
+            slot.motionEv, slot.motionPromise, slot.isoWorld, slot.isoInstalled)
+          : await Page.create(client, browserContextId, settings, getScope, routes, ownsPage ? () => context.close() : undefined);
+        if (first) primary = page;
+        if (closing) {
+          page.dispose();
+          throw new Error('Browser context is closed');
+        }
         pages.add(page);
         page.context = () => context;
-        await page.routing.update();
+        page.enableDownloads = () => {
+          activeDownloads.add(downloads);
+          return downloads.enable();
+        };
+        try {
+          await Promise.all([
+            ...scripts.map(source => page.addInitScript(source)),
+            ...(offline === undefined ? [] : [page.setOffline(offline)]),
+            page.routing.update(),
+          ]);
+        } catch (error) {
+          await page.close().catch(() => {});
+          throw error;
+        }
         return page;
       },
-      route: (...args) => routes.route(...args),
-      unroute: (...args) => routes.unroute(...args),
-      unrouteAll: () => routes.unrouteAll(),
+      async setOffline(value) {
+        if (closing) throw new Error('Browser context is closed');
+        offline = Boolean(value);
+        await Promise.all(livePages().map(page => page.setOffline(offline)));
+      },
+      async grantPermissions(permissions, { origin } = {}) {
+        if (closing) throw new Error('Browser context is closed');
+        const key = origin === undefined ? undefined : new URL(origin).origin;
+        const requested = permissions.map(permission => {
+          if (!permissionTypes.has(permission)) throw new Error('Unknown permission: ' + permission);
+          return permissionTypes.get(permission);
+        });
+        const operation = granting.then(async () => {
+          const combined = [...new Set([...(grantedPermissions.get(key) ?? []), ...requested])];
+          await client.send('Browser.grantPermissions', { permissions: combined, browserContextId, origin: key });
+          grantedPermissions.set(key, combined);
+        });
+        granting = operation.catch(() => {});
+        return operation;
+      },
+      async addInitScript(script, arg) {
+        const source = await initScriptSource(script, arg);
+        if (closing) throw new Error('Browser context is closed');
+        scripts.push(source);
+        await Promise.all(livePages().map(page => page.addInitScript(source)));
+      },
+      route: (...args) => { routesTouched = true; return routes.route(...args); },
+      unroute: (...args) => { routesTouched = true; return routes.unroute(...args); },
+      unrouteAll: () => { routesTouched = true; return routes.unrouteAll(); },
       storageState: options => saveStorageState(client, browserContextId, pages, options),
       close() {
         return closing ??= (async () => {
           for (const page of pages) page.dispose();
-          await client.send('Target.disposeBrowserContext', { browserContextId });
+          try { await client.send('Target.disposeBrowserContext', { browserContextId }); }
+          finally {
+            activeDownloads.delete(downloads);
+            await downloads.close();
+          }
           checkErrors([...pages].flatMap(page => page.routing.errors));
         })();
       },
     };
     if (pageOptions.storageState !== undefined) {
-      try { await applyStorageState(client, browserContextId, () => createPage(), pageOptions.storageState); }
+      try {
+        await applyStorageState(client, browserContextId,
+          () => Page.create(client, browserContextId, settings, getScope), pageOptions.storageState);
+      }
       catch (error) {
         await context.close().catch(() => {});
         throw error;
       }
     }
-    return context;
+    return { context, browserContextId, client, headless, getPrimary: () => primary,
+      canRecycle: () => !closing && opened === 1 && !routesTouched && !scripts.length && !grantedPermissions.size && offline === undefined
+        && Boolean(primary?.isRecyclable()) && primary.routing.errors.length === 0 };
   }
   let closeError;
   const closeBrowser = async () => {
@@ -484,7 +585,9 @@ async function execute(units, options, workerIndex, shutdown, shared = false) {
       });
       await client?.close();
     }));
-    checkErrors(closed.filter(result => result.status === 'rejected').map(result => result.reason));
+    const cleaned = await Promise.allSettled([...activeDownloads].map(downloads => downloads.close()));
+    activeDownloads.clear();
+    checkErrors([...closed, ...cleaned].filter(result => result.status === 'rejected').map(result => result.reason));
   };
   shutdown.cleanups.push(closeBrowser);
   const workerCache = new Map();
@@ -506,6 +609,7 @@ async function execute(units, options, workerIndex, shutdown, shared = false) {
     let managedContext = null;
 
     const pageOptions = Object.assign({ timeout }, options.use, ...entry.groups.map(group => group.options));
+    const fixtureOptions = new Map(entry.groups.flatMap(group => [...group.fixtureOptions]));
     const headless = options.cliHeadless ?? pageOptions.headless ?? options.headless ?? true;
     const defaultBrowser = browserFor(headless);
     function getContext(browserFixture) {
@@ -513,121 +617,18 @@ async function execute(units, options, workerIndex, shutdown, shared = false) {
         shutdown.signal.throwIfAborted();
         const recyclableOpts = pageOptions.storageState === undefined && pageOptions.extraHTTPHeaders === undefined;
         if (browserFixture === defaultBrowser && recyclableOpts) {
-          const client = await getBrowser(headless);
           const slot = recycled;
+          recycled = null;
           if (slot && slot.headless === headless && sameEmulationOptions(slot.pageOptions, pageOptions)) {
-            recycled = null;
             try {
-              const { frameId } = await slot.ready;
-              let primaryUsed = false;
-              let extraPages = false;
-              let primaryPage = null;
-              let explicitClose = false;
-              let routesTouched = false;
-              const pages = new Set();
-              const routes = new Routes(pageOptions.baseURL, () => Promise.all([...pages].map(p => p.routing.update())));
-              let closing;
-              const ctx = {
-                browser: () => defaultBrowser,
-                async newPage() {
-                  if (closing) throw new Error('Browser context is closed');
-                  if (!primaryUsed) {
-                    primaryUsed = true;
-                    const p = Page.fromSession(
-                      client, slot.targetId, slot.sessionId, frameId,
-                      { timeout, engine: options.engine, executablePath: options.executablePath, ...pageOptions },
-                      () => runtime.getStore(),
-                      routes,
-                      slot.motionEv, slot.motionPromise, slot.isoWorld, slot.isoInstalled,
-                    );
-                    primaryPage = p;
-                    pages.add(p);
-                    p.context = () => ctx;
-                    await p.routing.update();
-                    return p;
-                  }
-                  extraPages = true;
-                  const p = await Page.create(client, slot.browserContextId, {
-                    timeout, engine: options.engine, executablePath: options.executablePath, ...pageOptions,
-                  }, () => runtime.getStore(), routes);
-                  pages.add(p);
-                  p.context = () => ctx;
-                  await p.routing.update();
-                  return p;
-                },
-                route: (...args) => { routesTouched = true; return routes.route(...args); },
-                unroute: (...args) => { routesTouched = true; return routes.unroute(...args); },
-                unrouteAll: () => { routesTouched = true; return routes.unrouteAll(); },
-                storageState: opts => saveStorageState(client, slot.browserContextId, pages, opts),
-                close() {
-                  explicitClose = true;
-                  return closing ??= (async () => {
-                    for (const p of pages) p.dispose();
-                    await client.send('Target.disposeBrowserContext', { browserContextId: slot.browserContextId });
-                    checkErrors([...pages].flatMap(p => p.routing.errors));
-                  })();
-                },
-              };
-              managedContext = {
-                browserContextId: slot.browserContextId,
-                client,
-                headless,
-                getPrimary: () => primaryPage,
-                canRecycle: () => !explicitClose && !extraPages && !routesTouched
-                  && Boolean(primaryPage?.isRecyclable()) && primaryPage.routing.errors.length === 0,
-              };
-              return context = ctx;
+              managedContext = await newContext(defaultBrowser, headless, pageOptions, { slot });
+              return context = managedContext.context;
             } catch {
-              await client.send('Target.disposeBrowserContext', { browserContextId: slot.browserContextId }).catch(() => {});
+              await disposeRecycled(slot);
             }
-          } else if (slot) {
-            recycled = null;
-            void disposeRecycled(slot);
-          }
-          const { browserContextId } = await client.send('Target.createBrowserContext', { disposeOnDetach: true });
-          let primaryPage = null;
-          let extraPages = false;
-          let explicitClose = false;
-          let routesTouched = false;
-          const pages = new Set();
-          const routes = new Routes(pageOptions.baseURL, () => Promise.all([...pages].map(p => p.routing.update())));
-          let closing;
-          const ctx = {
-            browser: () => defaultBrowser,
-            async newPage() {
-              if (closing) throw new Error('Browser context is closed');
-              const p = await Page.create(client, browserContextId, {
-                timeout, engine: options.engine, executablePath: options.executablePath, ...pageOptions,
-              }, () => runtime.getStore(), routes);
-              if (!primaryPage) primaryPage = p;
-              else extraPages = true;
-              pages.add(p);
-              p.context = () => ctx;
-              await p.routing.update();
-              return p;
-            },
-            route: (...args) => { routesTouched = true; return routes.route(...args); },
-            unroute: (...args) => { routesTouched = true; return routes.unroute(...args); },
-            unrouteAll: () => { routesTouched = true; return routes.unrouteAll(); },
-            storageState: opts => saveStorageState(client, browserContextId, pages, opts),
-            close() {
-              explicitClose = true;
-              return closing ??= (async () => {
-                for (const p of pages) p.dispose();
-                await client.send('Target.disposeBrowserContext', { browserContextId });
-                checkErrors([...pages].flatMap(p => p.routing.errors));
-              })();
-            },
-          };
-          managedContext = {
-            browserContextId,
-            client,
-            headless,
-            getPrimary: () => primaryPage,
-            canRecycle: () => !explicitClose && !extraPages && !routesTouched
-              && Boolean(primaryPage?.isRecyclable()) && primaryPage.routing.errors.length === 0,
-          };
-          return context = ctx;
+          } else if (slot) void disposeRecycled(slot);
+          managedContext = await newContext(defaultBrowser, headless, pageOptions);
+          return context = managedContext.context;
         }
         return context = await browserFixture.newContext(pageOptions);
       }));
@@ -638,6 +639,11 @@ async function execute(units, options, workerIndex, shutdown, shared = false) {
       const definition = previous?.name === name ? previous.definition.inherited : fixtures.get(name);
       runtime.getStore().signal.throwIfAborted();
       if (!definition) {
+        if (name === 'browserName' || name === 'isMobile') {
+          if (worker && name === 'isMobile') throw new Error('Worker fixture cannot depend on test fixture: ' + name);
+          const value = name === 'browserName' ? pageOptions.defaultBrowserType ?? 'chromium' : Boolean(pageOptions.isMobile ?? false);
+          return { instance: value, value };
+        }
         if (name === 'browser') {
           await runtime.getStore().withoutDeadline(() => runtime.exit(() => getBrowser(headless)));
           const browserValue = browserFor(headless);
@@ -660,6 +666,8 @@ async function execute(units, options, workerIndex, shutdown, shared = false) {
         throw new Error('Unknown fixture: ' + name);
       }
       if (worker && definition.scope !== 'worker') throw new Error('Worker fixture cannot depend on test fixture: ' + name);
+      const override = fixtureOptions.get(definition.optionKey);
+      if (override?.value !== undefined) return { instance: override, value: override.value };
       if (chain.some(item => item.definition === definition)) {
         throw new Error('Fixture dependency cycle: ' + [...chain.map(item => item.name), name].join(' -> '));
       }
@@ -688,13 +696,15 @@ async function execute(units, options, workerIndex, shutdown, shared = false) {
 
     return {
       async auto(scope, fixtures = entry.fixtures) {
+        runtime.getStore().pageOptions = pageOptions;
         for (const [name, definition] of fixtures) {
           if (definition.scope === scope && definition.auto) await resolveFixture(name, fixtures);
         }
       },
       async invoke(callback, fixtures = entry.fixtures) {
+        runtime.getStore().pageOptions = pageOptions;
         const args = [];
-        const names = fixtureNames(callback) ?? ['page', ...fixtures.keys()];
+        const names = fixtureNames(callback) ?? [...new Set(['page', 'isMobile', 'browserName', ...fixtures.keys()])];
         for (const name of names) args.push([name, (await resolveFixture(name, fixtures)).value]);
         runtime.getStore().signal.throwIfAborted();
         return callback(Object.fromEntries(args), info);

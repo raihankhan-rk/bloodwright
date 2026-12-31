@@ -93,6 +93,51 @@ test('runner keeps array fixture values distinct from fixture option tuples', as
   assert.match((await run(path)).stdout, /1 passed, 0 failed, 0 skipped/);
 });
 
+test('test.use scopes custom options and leaves unrelated fixtures unchanged', async t => {
+  const { root, path } = await spec(t, `
+    import assert from 'node:assert/strict';
+    import { test, child, unrelated } from './options';
+    assert.throws(() => test.use({ typo: true }), /Unsupported lightweight runner fixture option: typo/);
+    assert.throws(() => test.use({ ordinary: true }), /Unsupported lightweight runner fixture option: ordinary/);
+    test.use({ flag: true, labels: ['file'] });
+    child('file', ({ flag, labels, combined }) => {
+      assert.deepEqual([flag, labels, combined], [true, ['file'], 'file']);
+    });
+    test.describe('nested', () => {
+      test.use({ flag: false, labels: [] });
+      test('overrides', ({ flag, labels, combined }) => {
+        assert.deepEqual([flag, labels, combined], [false, [], '']);
+      });
+      test.describe('reset', () => {
+        test.use({ labels: undefined });
+        test('default', ({ labels, combined }) => {
+          assert.deepEqual([labels, combined], [['default'], 'default']);
+        });
+      });
+    });
+    test('file values restored', ({ flag, combined }) => assert.deepEqual([flag, combined], [true, 'file']));
+    unrelated('same name is independent', ({ flag }) => assert.equal(flag, 'unrelated'));
+  `);
+  await writeFile(join(root, 'options.ts'), `
+    import { test as base } from '@playwright/test';
+    export const test = base.extend({
+      flag: [false, { option: true }],
+      ordinary: false,
+      labels: [['default'], { option: true, scope: 'worker' }],
+      combined: [async ({ labels }, use) => { await use(labels.join('/')); }, { scope: 'worker' }],
+    });
+    export const child = test.extend({ flag: false });
+    export const unrelated = base.extend({ flag: ['unrelated', { option: true }] });
+  `);
+  await writeFile(join(root, 'other.spec.ts'), `
+    import assert from 'node:assert/strict';
+    import { test } from './options';
+    test('file defaults', ({ flag, labels }) => assert.deepEqual([flag, labels], [false, ['default']]));
+  `);
+  assert.equal((await run(path, '--workers', '1')).stdout.trim(), '5 passed, 0 failed, 0 skipped');
+  assert.equal((await run(root, '--workers', '2')).stdout.trim(), '6 passed, 0 failed, 0 skipped');
+});
+
 test('runner overrides built-in fixtures and accepts option values', live, async (t) => {
   const { path } = await spec(t, `
     import assert from 'node:assert/strict';
@@ -379,6 +424,7 @@ test('runner pipelines independent session setup only after creating and attachi
   const commands = calls.slice(2);
   assert.deepEqual(commands.map(call => call.method), [
     'Page.enable', 'Page.setLifecycleEventsEnabled', 'Page.getFrameTree', 'Target.setAutoAttach', 'Runtime.enable',
+    'Emulation.setFocusEmulationEnabled',
     'Emulation.setDeviceMetricsOverride', 'Emulation.setEmulatedMedia',
   ]);
   assert(commands.every(call => call.sessionId === 'session'));

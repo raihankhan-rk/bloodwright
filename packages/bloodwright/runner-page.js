@@ -1,9 +1,11 @@
 import { randomBytes } from 'node:crypto';
-import { readFile, stat } from 'node:fs/promises';
-import { resolve } from 'node:path';
+import { mkdtempSync } from 'node:fs';
+import { copyFile, readFile, rm, stat } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { isDeepStrictEqual } from 'node:util';
-import { DirectPage } from './direct-session.js';
+import { DirectPage, modifierMask } from './direct-session.js';
 import { operationTimeout } from './launcher.js';
 import { matchesAriaSnapshot, parseAriaSnapshot } from './runner-aria.js';
 import { PageRoutes } from './runner-route.js';
@@ -298,7 +300,7 @@ async function poll(probe, timeout, message, signal, strict = false, intervals) 
   throw new Error(typeof message === 'function' ? message() : message);
 }
 
-async function inspect({ selectors, operation, value, remaining, previous, motionEv, readKey }) {
+async function inspect({ selectors, operation, value, remaining, previous, motionEv, readKey, position }) {
   const normalize = text => String(text ?? '').replace(/\s+/g, ' ').trim();
   const match = (text, query) => {
     text = normalize(text);
@@ -337,6 +339,10 @@ async function inspect({ selectors, operation, value, remaining, previous, motio
     const explicit = el.getAttribute('role')?.trim().split(/\s+/)[0];
     if (explicit) return explicit;
     if (/^H[1-6]$/.test(el.tagName)) return 'heading';
+    if (el.tagName === 'FOOTER' || el.tagName === 'HEADER') {
+      return el.parentElement?.closest('article, aside, main, nav, section, [role="article"], [role="complementary"], [role="main"], [role="navigation"], [role="region"]')
+        ? 'generic' : el.tagName === 'FOOTER' ? 'contentinfo' : 'banner';
+    }
     if (el.matches('a:not([href]),area:not([href])')) return;
     if (el.tagName === 'SELECT') return el.multiple || el.size > 1 ? 'listbox' : 'combobox';
     if (el.tagName === 'INPUT') {
@@ -412,7 +418,7 @@ async function inspect({ selectors, operation, value, remaining, previous, motio
     return target;
   }
   if (nodes.length !== 1) return { count: nodes.length };
-  const [el] = nodes;
+  let [el] = nodes;
   if (operation === 'css') {
     const style = getComputedStyle(el);
     return { count: 1, css: style.getPropertyValue(value) || String(style[value] ?? '') };
@@ -440,13 +446,47 @@ async function inspect({ selectors, operation, value, remaining, previous, motio
       attribute: value === undefined ? undefined : el.getAttribute(value) };
   }
   const blocked = reason => ({ count: 1, reason });
+  if (operation === 'selectOption') el = el.closest('label')?.control ?? el;
   if (operation !== 'hover' && !enabled(el)) return blocked('element disabled');
   if (operation === 'focus') {
     el.focus?.();
     return el.contains(document.activeElement) ? { count: 1 } : blocked('element not focusable');
   }
   if (!visible(el)) return blocked('element not visible');
+  if (operation === 'selectOption') {
+    if (el.localName !== 'select') throw new Error('Locator does not point to a select element');
+    const remaining = new Set(value);
+    const selected = [];
+    for (const option of el.options) {
+      if (option.matches(':disabled')) continue;
+      const matches = [...remaining].filter(criteria => Object.entries(criteria).every(([key, expected]) =>
+        key === 'valueOrLabel' ? option.value === expected || option.label === expected : option[key] === expected));
+      if (!matches.length) continue;
+      selected.push(option);
+      if (!el.multiple) {
+        remaining.clear();
+        break;
+      }
+      for (const criteria of matches) remaining.delete(criteria);
+    }
+    if (remaining.size) return blocked('matching options not found or disabled');
+    el.selectedIndex = -1;
+    for (const option of selected) option.selected = true;
+    el.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
+    el.dispatchEvent(new Event('change', { bubbles: true }));
+    return { count: 1, values: selected.map(option => option.value) };
+  }
   if (operation === 'fill') {
+    if (!el.readOnly && el.matches('input:is([type=color],[type=date],[type=datetime-local],[type=month],[type=range],[type=time],[type=week])')) {
+      const probe = el.cloneNode();
+      probe.value = value;
+      if (probe.value !== value && el.type !== 'range') throw new Error('Invalid value for ' + el.type + ' input: ' + value);
+      el.focus();
+      el.value = value;
+      el.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
+      el.dispatchEvent(new Event('change', { bubbles: true }));
+      return { count: 1, assigned: true };
+    }
     if (el.readOnly || !(el.isContentEditable || el.matches('textarea, input:not([type]), input:is([type=text],[type=search],[type=url],[type=tel],[type=email],[type=password],[type=number])'))) {
       throw new Error('Locator does not point to an editable text field');
     }
@@ -470,6 +510,7 @@ async function inspect({ selectors, operation, value, remaining, previous, motio
     return [x, y, width, height];
   }
   function clickPoint([x, y, width, height]) {
+    if (position) return { x: x + el.clientLeft + position.x, y: y + el.clientTop + position.y };
     let left = Math.max(0, x), right = Math.min(innerWidth, x + width);
     let top = Math.max(0, y), bottom = Math.min(innerHeight, y + height);
     if (left >= right || top >= bottom) return;
@@ -822,42 +863,43 @@ class Mouse {
   }
 
   #dispatch(type, params) {
-    return this.page.send('Input.dispatchMouseEvent', { x: this.#x, y: this.#y, type, buttons: this.#buttons, ...params });
+    return this.page.send('Input.dispatchMouseEvent', { x: this.#x, y: this.#y, type, buttons: this.#buttons,
+      ...params, modifiers: params?.modifiers ?? this.page.modifiers });
   }
 
-  async move(x, y, { steps = 1 } = {}) {
+  async move(x, y, { steps = 1, modifiers } = {}) {
     const fromX = this.#x, fromY = this.#y;
     const button = Object.keys(buttonBits).find(name => this.#buttons & buttonBits[name]) ?? 'none';
     for (let step = 1; step <= steps; step++) {
       this.#x = fromX + (x - fromX) * step / steps;
       this.#y = fromY + (y - fromY) * step / steps;
-      await this.#dispatch('mouseMoved', { button });
+      await this.#dispatch('mouseMoved', { button, modifiers });
     }
   }
 
-  down({ button = 'left', clickCount = 1 } = {}) {
+  down({ button = 'left', clickCount = 1, modifiers } = {}) {
     this.#buttons |= buttonBits[button];
-    return this.#dispatch('mousePressed', { button, clickCount });
+    return this.#dispatch('mousePressed', { button, clickCount, modifiers });
   }
 
-  up({ button = 'left', clickCount = 1 } = {}) {
+  up({ button = 'left', clickCount = 1, modifiers } = {}) {
     this.#buttons &= ~buttonBits[button];
-    return this.#dispatch('mouseReleased', { button, clickCount });
+    return this.#dispatch('mouseReleased', { button, clickCount, modifiers });
   }
 
-  async click(x, y, { button, clickCount = 1, delay: hold = 0, fastPipeline = false } = {}) {
+  async click(x, y, { button, clickCount = 1, delay: hold = 0, fastPipeline = false, modifiers = this.page.modifiers } = {}) {
     const btn = button === undefined ? 'left' : button;
     if (!hold && (clickCount === 1 || (fastPipeline && clickCount === 2)) && Object.hasOwn(buttonBits, btn)) {
       const moveBtn = Object.keys(buttonBits).find(name => this.#buttons & buttonBits[name]) ?? 'none';
       let buttons = this.#buttons;
       const cmds = [
-        ['Input.dispatchMouseEvent', { x, y, type: 'mouseMoved', buttons, button: moveBtn }],
+        ['Input.dispatchMouseEvent', { x, y, type: 'mouseMoved', buttons, button: moveBtn, modifiers }],
       ];
       for (let count = 1; count <= clickCount; count++) {
         buttons |= buttonBits[btn];
-        cmds.push(['Input.dispatchMouseEvent', { x, y, type: 'mousePressed', buttons, button: btn, clickCount: count }]);
+        cmds.push(['Input.dispatchMouseEvent', { x, y, type: 'mousePressed', buttons, button: btn, clickCount: count, modifiers }]);
         buttons &= ~buttonBits[btn];
-        cmds.push(['Input.dispatchMouseEvent', { x, y, type: 'mouseReleased', buttons, button: btn, clickCount: count }]);
+        cmds.push(['Input.dispatchMouseEvent', { x, y, type: 'mouseReleased', buttons, button: btn, clickCount: count, modifiers }]);
       }
       await this.page.sendBatch(cmds);
       this.#x = x;
@@ -865,19 +907,19 @@ class Mouse {
       this.#buttons = buttons;
       return;
     }
-    await this.move(x, y);
+    await this.move(x, y, { modifiers });
     for (let count = 1; count <= clickCount; count++) {
-      await this.down({ button, clickCount: count });
+      await this.down({ button, clickCount: count, modifiers });
       if (hold) await delay(hold, undefined, { signal: this.page.signal });
-      await this.up({ button, clickCount: count });
+      await this.up({ button, clickCount: count, modifiers });
     }
   }
 
-  async downUp({ button = 'left', clickCount = 1 } = {}) {
+  async downUp({ button = 'left', clickCount = 1, modifiers = this.page.modifiers } = {}) {
     let buttons = this.#buttons | buttonBits[button];
-    const downParams = { x: this.#x, y: this.#y, type: 'mousePressed', buttons, button, clickCount };
+    const downParams = { x: this.#x, y: this.#y, type: 'mousePressed', buttons, button, clickCount, modifiers };
     buttons &= ~buttonBits[button];
-    const upParams = { x: this.#x, y: this.#y, type: 'mouseReleased', buttons, button, clickCount };
+    const upParams = { x: this.#x, y: this.#y, type: 'mouseReleased', buttons, button, clickCount, modifiers };
     await this.page.sendBatch([
       ['Input.dispatchMouseEvent', downParams],
       ['Input.dispatchMouseEvent', upParams],
@@ -893,6 +935,11 @@ class Mouse {
 const scriptSource = (fn, arg) => typeof fn === 'function'
   ? '(' + fn.toString() + ')(' + (JSON.stringify(arg) ?? 'undefined') + ')' : fn;
 
+export async function initScriptSource(script, arg) {
+  if (typeof script === 'object') script = script.content ?? await readFile(script.path, 'utf8');
+  return scriptSource(script, arg);
+}
+
 function decode(result) {
   const special = result.unserializableValue;
   if (special?.endsWith('n')) return BigInt(special.slice(0, -1));
@@ -901,6 +948,50 @@ function decode(result) {
 
 function thrown(exceptionDetails) {
   return new Error(exceptionDetails.exception?.description ?? exceptionDetails.text);
+}
+
+async function callElement(page, objectId, fn, arg) {
+  const { result, exceptionDetails } = await page.send('Runtime.callFunctionOn', {
+    objectId,
+    functionDeclaration: 'function (arg) { return (' + fn.toString() + ')(this, arg); }',
+    arguments: [{ value: arg }], awaitPromise: true, returnByValue: true, userGesture: true,
+  });
+  if (exceptionDetails) throw thrown(exceptionDetails);
+  return decode(result);
+}
+
+async function setFiles(page, files, getElement) {
+  const items = Array.isArray(files) ? files : [files];
+  let paths, payloads, directory = false;
+  if (items.length > 0 && items.every(item => typeof item === 'string')) {
+    paths = items.map(item => resolve(item));
+    const entries = await Promise.all(paths.map(path => stat(path)));
+    directory = entries.some(entry => entry.isDirectory());
+    if (directory && paths.length > 1) throw new Error('Expected a single directory path');
+  } else {
+    payloads = items.map(item => {
+      if (typeof item?.name !== 'string' || typeof item.mimeType !== 'string' || !Buffer.isBuffer(item.buffer)) {
+        throw new TypeError('Expected file paths or file payloads with name, mimeType, and buffer');
+      }
+      return { name: item.name, mimeType: item.mimeType, base64: item.buffer.toString('base64') };
+    });
+  }
+  const objectId = await getElement({ hasFiles: items.length > 0, multiple: items.length > 1, directory });
+  try {
+    if (paths) await page.send('DOM.setFileInputFiles', { files: paths, objectId });
+    else await callElement(page, objectId, (input, payloads) => {
+      const transfer = new DataTransfer();
+      for (const { name, mimeType, base64 } of payloads) {
+        const bytes = Uint8Array.from(atob(base64), char => char.charCodeAt(0));
+        transfer.items.add(new File([bytes], name, { type: mimeType }));
+      }
+      input.files = transfer.files;
+      input.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
+      input.dispatchEvent(new Event('change', { bubbles: true }));
+    }, payloads);
+  } finally {
+    await page.release(objectId);
+  }
 }
 
 const inspectSource = '(' + inspect + ')';
@@ -917,8 +1008,64 @@ function mediaParams({ media, colorScheme, reducedMotion }) {
   };
 }
 
+export class DownloadStore {
+  #directory;
+  #enabled;
+  #pending = new Map();
+
+  constructor(client, browserContextId, pages) {
+    this.client = client;
+    this.browserContextId = browserContextId;
+    this.pages = pages;
+  }
+
+  #event = ({ method, params }) => {
+    if (method === 'Browser.downloadWillBegin') {
+      const page = this.pages().find(page => page.sessionInfo().frameId === params.frameId);
+      if (!page) return;
+      const { guid, url, suggestedFilename } = params;
+      const { promise, resolve } = Promise.withResolvers();
+      this.#pending.set(guid, resolve);
+      const file = join(this.#directory, guid);
+      const path = async () => {
+        const failure = await promise;
+        if (failure) throw new Error('Download failed: ' + failure);
+        return file;
+      };
+      page.emit('download', {
+        page: () => page, url: () => url, suggestedFilename: () => suggestedFilename,
+        path, failure: () => promise,
+        async saveAs(destination) { await copyFile(await path(), destination); },
+      });
+    } else if (method === 'Browser.downloadProgress' && params.state !== 'inProgress') {
+      this.#pending.get(params.guid)?.(params.state === 'completed' ? null : params.state);
+      this.#pending.delete(params.guid);
+    }
+  };
+
+  enable() {
+    if (!this.#enabled) {
+      this.#directory = mkdtempSync(join(tmpdir(), 'bloodwright-download-'));
+      this.client.on('event', this.#event);
+      this.#enabled = this.client.send('Browser.setDownloadBehavior', {
+        browserContextId: this.browserContextId, behavior: 'allowAndName', downloadPath: this.#directory, eventsEnabled: true,
+      });
+    }
+    return this.#enabled;
+  }
+
+  async close() {
+    if (!this.#directory) return;
+    this.client.off('event', this.#event);
+    for (const resolve of this.#pending.values()) resolve('Browser context closed');
+    this.#pending.clear();
+    await rm(this.#directory, { recursive: true, force: true });
+  }
+}
+
 export class Page extends DirectPage {
   #clock;
+  #closeContext;
   #inspector;
   #viewport;
   #motionEv = '_m' + randomBytes(5).toString('hex');
@@ -960,6 +1107,28 @@ export class Page extends DirectPage {
         this.#inspector = undefined;
         if (inspector) void inspector.then(id => this.release(id), () => {});
       }
+      if (method === 'Page.loadEventFired') this.emit('load', this);
+      else if (method === 'Page.domContentEventFired') this.emit('domcontentloaded', this);
+      else if (method === 'Inspector.targetCrashed') this.emit('crash', this);
+      else if (method === 'Runtime.exceptionThrown') this.emit('pageerror', thrown(params.exceptionDetails));
+      else if (method === 'Runtime.consoleAPICalled') this.emit('console', {
+        type: () => params.type,
+        text: () => params.args.map(arg => arg.value ?? arg.unserializableValue ?? arg.description ?? '').join(' '),
+        page: () => this,
+      });
+      else if (method === 'Page.javascriptDialogOpening') this.emit('dialog', {
+        type: () => params.type, message: () => params.message, defaultValue: () => params.defaultPrompt,
+        accept: promptText => this.send('Page.handleJavaScriptDialog', { accept: true, promptText }),
+        dismiss: () => this.send('Page.handleJavaScriptDialog', { accept: false }),
+      });
+      else if (method === 'Page.fileChooserOpened' && params.backendNodeId !== undefined) this.emit('filechooser', {
+        page: () => this, isMultiple: () => params.mode === 'selectMultiple',
+        setFiles: files => setFiles(this, files, async ({ multiple }) => {
+          if (multiple && params.mode !== 'selectMultiple') throw new Error('File input does not support multiple files');
+          const { object } = await this.send('DOM.resolveNode', { backendNodeId: params.backendNodeId });
+          return object.objectId;
+        }),
+      });
     });
     Object.assign(this.keyboard, {
       insertText: text => this.send('Input.insertText', { text }),
@@ -984,13 +1153,14 @@ export class Page extends DirectPage {
     finally { pending?.delete(step); }
   }
 
-  static async create(client, contextId, options, getScope, contextRoutes) {
+  static async create(client, contextId, options, getScope, contextRoutes, closeContext) {
     const { targetId } = await client.send('Target.createTarget', { url: 'about:blank', browserContextId: contextId });
     const page = new Page(client, targetId, options, getScope, contextRoutes);
+    page.#closeContext = closeContext;
     try {
       const viewport = options.viewport === undefined ? { width: 1280, height: 720 } : options.viewport;
       page.#viewport = viewport && { width: viewport.width, height: viewport.height };
-      const commands = [['Runtime.enable', {}]];
+      const commands = [['Runtime.enable', {}], ['Emulation.setFocusEmulationEnabled', { enabled: true }]];
       if (viewport) commands.push(['Emulation.setDeviceMetricsOverride', {
         ...viewport, deviceScaleFactor: 1, mobile: false,
       }]);
@@ -1002,11 +1172,20 @@ export class Page extends DirectPage {
       }
       if (options.extraHTTPHeaders) commands.push(['Network.enable', {}]);
       await page.attach(commands);
+      const { timezoneId } = options;
+      if (timezoneId) {
+        try { await page.send('Emulation.setTimezoneOverride', { timezoneId }); }
+        catch (error) {
+          if (error.message.includes('Invalid timezone')) throw new Error('Invalid timezone ID: ' + timezoneId, { cause: error });
+          if (!error.message.includes('Timezone override is already in effect')) throw error;
+        }
+      }
       if (options.extraHTTPHeaders) await page.send('Network.setExtraHTTPHeaders', { headers: options.extraHTTPHeaders });
       await page.routing.update();
       return page;
     } catch (error) {
       page.dispose();
+      await client.send('Target.closeTarget', { targetId }).catch(() => {});
       throw error;
     }
   }
@@ -1113,7 +1292,7 @@ export class Page extends DirectPage {
   isRecyclable() {
     if (this.#tainted || this.isClosed() || !this.#isChromium()) return false;
     if (this.options.storageState !== undefined || this.options.extraHTTPHeaders !== undefined) return false;
-    if (this.mouse.hasPressedButtons()) return false;
+    if (this.mouse.hasPressedButtons() || this.hasPressedKeys()) return false;
     if (Object.hasOwn(this.client, 'send')) return false;
     const { sessionId, frameId, sawSubframe, sawNonHttpOrigin } = this.sessionInfo();
     if (sawSubframe || sawNonHttpOrigin) return false;
@@ -1153,7 +1332,7 @@ export class Page extends DirectPage {
 
   async close() {
     this.#tainted = true;
-    return super.close();
+    return this.#closeContext ? this.#closeContext() : super.close();
   }
 
   send(method, params) {
@@ -1180,8 +1359,10 @@ export class Page extends DirectPage {
   }
 
   dispose() {
+    if (this.isClosed()) return;
     this.routing.dispose();
     super.dispose();
+    this.emit('close', this);
   }
 
   async evaluate(expression, arg) {
@@ -1297,9 +1478,69 @@ export class Page extends DirectPage {
   }
 
   async addInitScript(script, arg) {
+    await this.#addInitScript(await initScriptSource(script, arg));
+  }
+
+  setOffline(offline) {
     this.#tainted = true;
-    if (typeof script === 'object') script = script.content ?? await readFile(script.path, 'utf8');
-    await this.#addInitScript(scriptSource(script, arg));
+    return this.send('Network.emulateNetworkConditions', {
+      offline, latency: 0, downloadThroughput: -1, uploadThroughput: -1,
+    });
+  }
+
+  waitForTimeout(timeout) {
+    return delay(operationTimeout(timeout), undefined, { signal: this.signal });
+  }
+
+  waitForEvent(event, options = {}) {
+    const { predicate, timeout = this.options.timeout } = typeof options === 'function' ? { predicate: options } : options;
+    const ms = operationTimeout(timeout);
+    const signal = this.signal;
+    const promise = this.trackStep('page.waitForEvent(' + JSON.stringify(event) + ')', () => new Promise((resolve, reject) => {
+      let timer;
+      let settled = false;
+      const finish = (err, value) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        this.off(event, receive);
+        this.off('close', closed);
+        this.off('crash', crashed);
+        this.client.off('disconnect', closed);
+        signal?.removeEventListener('abort', abort);
+        if (event === 'filechooser' && !this.listenerCount(event) && !this.isClosed()) {
+          void super.send('Page.setInterceptFileChooserDialog', { enabled: false }).catch(() => {});
+        }
+        if (err !== null) reject(err);
+        else resolve(value);
+      };
+      const receive = async value => {
+        try { if (!predicate || await predicate(value)) finish(null, value); }
+        catch (error) { finish(error); }
+      };
+      const closed = () => finish(new Error('Page closed while waiting for event: ' + event));
+      const crashed = () => finish(new Error('Page crashed while waiting for event: ' + event));
+      const abort = () => finish(signal.reason);
+      if (this.isClosed()) return closed();
+      if (signal?.aborted) return abort();
+      this.on(event, receive);
+      if (event !== 'close') this.once('close', closed);
+      if (event !== 'crash') this.once('crash', crashed);
+      this.client.once('disconnect', closed);
+      signal?.addEventListener('abort', abort, { once: true });
+      if (ms) timer = setTimeout(() => finish(new Error('Timed out waiting for event: ' + event)), ms);
+      if (event === 'download') {
+        this.#tainted = true;
+        try { this.enableDownloads().catch(finish); }
+        catch (error) { finish(error); }
+      }
+      if (event === 'filechooser') {
+        this.#tainted = true;
+        this.send('Page.setInterceptFileChooserDialog', { enabled: true }).catch(finish);
+      }
+    }));
+    void promise.catch(() => {});
+    return promise;
   }
 
   async #addInitScript(source) {
@@ -1345,12 +1586,32 @@ export class Page extends DirectPage {
       + document.documentElement.outerHTML);
   }
 
-  locator(css) { return new Locator(this).locator(css); }
+  locator(css, options) { return new Locator(this).locator(css, options); }
   getByRole(role, options) { return new Locator(this).getByRole(role, options); }
   getByLabel(text, options) { return new Locator(this).getByLabel(text, options); }
   getByText(text, options) { return new Locator(this).getByText(text, options); }
   getByPlaceholder(text, options) { return new Locator(this).getByPlaceholder(text, options); }
   getByTestId(id) { return new Locator(this).getByTestId(id); }
+
+  click(selector, options) { return this.locator(selector).click(options); }
+  dblclick(selector, options) { return this.locator(selector).dblclick(options); }
+  dispatchEvent(selector, type, eventInit, options) { return this.locator(selector).dispatchEvent(type, eventInit, options); }
+  hover(selector, options) { return this.locator(selector).hover(options); }
+  focus(selector, options) { return this.locator(selector).focus(options); }
+  fill(selector, value, options) { return this.locator(selector).fill(value, options); }
+  type(selector, text, options) { return this.locator(selector).type(text, options); }
+  press(selector, key, options) {
+    return typeof key === 'string' ? this.locator(selector).press(key, options) : super.press(selector, key, options);
+  }
+  setInputFiles(selector, files, options) { return this.locator(selector).setInputFiles(files, options); }
+  check(selector, options) { return this.locator(selector).check(options); }
+  uncheck(selector, options) { return this.locator(selector).uncheck(options); }
+  selectOption(selector, values, options) { return this.locator(selector).selectOption(values, options); }
+  textContent(selector, options) { return this.locator(selector).textContent(options); }
+  innerText(selector, options) { return this.locator(selector).innerText(options); }
+  inputValue(selector, options) { return this.locator(selector).inputValue(options); }
+  getAttribute(selector, name, options) { return this.locator(selector).getAttribute(name, options); }
+  isVisible(selector) { return this.locator(selector).isVisible(); }
 }
 
 export class Locator {
@@ -1367,7 +1628,7 @@ export class Locator {
   last() { return this.nth(-1); }
   nth(index) { return this.#add('nth', undefined, { index }); }
   filter({ hasText } = {}) { return hasText === undefined ? this : this.#add('filter', textQuery(hasText)); }
-  locator(css) { return this.#add('css', css); }
+  locator(css, options) { return this.#add('css', css).filter(options); }
   getByRole(role, { name, exact, includeHidden } = {}) {
     return this.#add('role', role, { name: name === undefined ? undefined : textQuery(name, exact), includeHidden });
   }
@@ -1403,15 +1664,17 @@ export class Locator {
     return this.#retry(() => this.inspect(operation, value, readKey ? { readKey } : undefined), timeout, step);
   }
 
-  async #click(operation, value, { timeout = this.page.options.timeout, delay: hold = 0, clickCount = 1, button = 'left' } = {}, step) {
+  async #click(operation, value, { timeout = this.page.options.timeout, delay: hold = 0, clickCount = 1, button = 'left',
+    modifiers, position } = {}, step) {
+    const mask = modifiers === undefined ? this.page.modifiers : modifierMask(modifiers);
     const deadline = hold && timeout ? performance.now() + timeout : Infinity;
     const hit = await this.#retry(async remaining => {
-      const state = await this.inspect(operation, value, { remaining: Number.isFinite(remaining) ? remaining : undefined });
+      const state = await this.inspect(operation, value, { position, remaining: Number.isFinite(remaining) ? remaining : undefined });
       if (!state.point) return state;
       if (state.fastPipeline && operation !== 'hover' && hold === 0 && (clickCount === 1 || clickCount === 2)) {
         return state;
       }
-      await this.page.mouse.move(state.point.x, state.point.y);
+      await this.page.mouse.move(state.point.x, state.point.y, { modifiers: mask });
       const moved = await this.inspect(operation, value, {
         previous: state,
         remaining: Number.isFinite(remaining) ? remaining : undefined,
@@ -1422,16 +1685,16 @@ export class Locator {
     if (!point || operation === 'hover') return;
     const { mouse } = this.page;
     if (fastPipeline && hold === 0 && (clickCount === 1 || clickCount === 2)) {
-      await mouse.click(point.x, point.y, { button, clickCount, fastPipeline: true });
+      await mouse.click(point.x, point.y, { button, clickCount, fastPipeline: true, modifiers: mask });
       return;
     }
     if (operation === 'click' && hold === 0 && clickCount === 1) {
-      await mouse.downUp({ button });
+      await mouse.downUp({ button, modifiers: mask });
     } else {
       const timedOut = () => new Error('Timed out waiting for ' + step.label);
       for (let count = 1; count <= clickCount; count++) {
         if (performance.now() >= deadline) throw timedOut();
-        await mouse.down({ button, clickCount: count });
+        await mouse.down({ button, clickCount: count, modifiers: mask });
         try {
           const remaining = deadline - performance.now();
           if (hold && remaining > 0) {
@@ -1439,7 +1702,7 @@ export class Locator {
           }
           if (remaining <= 0 || hold >= remaining || performance.now() >= deadline) throw timedOut();
         } finally {
-          await mouse.up({ button, clickCount: count });
+          await mouse.up({ button, clickCount: count, modifiers: mask });
         }
       }
     }
@@ -1511,21 +1774,11 @@ export class Locator {
     }, timeout, () => 'Timed out waiting for ' + step.label + ': ' + step.reason, this.page.signal);
   }
 
-  async #callElement(objectId, fn, arg) {
-    const { result, exceptionDetails } = await this.page.send('Runtime.callFunctionOn', {
-      objectId,
-      functionDeclaration: 'function (arg) { return (' + fn.toString() + ')(this, arg); }',
-      arguments: [{ value: arg }], awaitPromise: true, returnByValue: true, userGesture: true,
-    });
-    if (exceptionDetails) throw thrown(exceptionDetails);
-    return decode(result);
-  }
-
   evaluate(fn, arg, { timeout = this.page.options.timeout } = {}) {
     return this.#step('evaluate', async step => {
       const objectId = await this.#element('element', undefined, timeout, step);
       try {
-        return await this.#callElement(objectId, fn, arg);
+        return await callElement(this.page, objectId, fn, arg);
       } finally {
         await this.page.release(objectId);
       }
@@ -1533,45 +1786,14 @@ export class Locator {
   }
 
   setInputFiles(files, { timeout = this.page.options.timeout } = {}) {
-    return this.#step('setInputFiles', async step => {
-      const items = Array.isArray(files) ? files : [files];
-      let paths, payloads, directory = false;
-      if (items.length > 0 && items.every(item => typeof item === 'string')) {
-        paths = items.map(item => resolve(item));
-        const entries = await Promise.all(paths.map(path => stat(path)));
-        directory = entries.some(entry => entry.isDirectory());
-        if (directory && paths.length > 1) throw new Error('Expected a single directory path');
-      } else {
-        payloads = items.map(item => {
-          if (typeof item?.name !== 'string' || typeof item.mimeType !== 'string' || !Buffer.isBuffer(item.buffer)) {
-            throw new TypeError('Expected file paths or file payloads with name, mimeType, and buffer');
-          }
-          return { name: item.name, mimeType: item.mimeType, base64: item.buffer.toString('base64') };
-        });
-      }
-      const objectId = await this.#element('file-input', {
-        hasFiles: items.length > 0, multiple: items.length > 1, directory,
-      }, timeout, step);
-      try {
-        if (paths) await this.page.send('DOM.setFileInputFiles', { files: paths, objectId });
-        else await this.#callElement(objectId, (input, payloads) => {
-          const transfer = new DataTransfer();
-          for (const { name, mimeType, base64 } of payloads) {
-            const bytes = Uint8Array.from(atob(base64), char => char.charCodeAt(0));
-            transfer.items.add(new File([bytes], name, { type: mimeType }));
-          }
-          input.files = transfer.files;
-          input.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
-          input.dispatchEvent(new Event('change', { bubbles: true }));
-        }, payloads);
-      } finally {
-        await this.page.release(objectId);
-      }
-    });
+    return this.#step('setInputFiles', step =>
+      setFiles(this.page, files, value => this.#element('file-input', value, timeout, step)));
   }
   fill(value, options) {
     return this.#step('fill', async step => {
-      await this.#find('fill', undefined, options, step);
+      if (typeof value !== 'string') throw new TypeError('Locator.fill expects a string');
+      const state = await this.#find('fill', value, options, step);
+      if (state.assigned) return;
       if (value) await this.page.send('Input.insertText', { text: value });
       else await this.page.press('Backspace');
     });
@@ -1627,6 +1849,23 @@ export class Locator {
   }
   check(options) { return this.#check(true, options); }
   uncheck(options) { return this.#check(false, options); }
+  selectOption(values, options) {
+    return this.#step('selectOption', async step => {
+      const criteria = (Array.isArray(values) ? values : [values]).map(value => {
+        if (typeof value === 'string') return { valueOrLabel: value };
+        if (!value || typeof value !== 'object' || Array.isArray(value)) throw new TypeError('Invalid option selector');
+        const { value: optionValue, label, index } = value;
+        if ((optionValue === undefined || typeof optionValue === 'string')
+            && (label === undefined || typeof label === 'string')
+            && (index === undefined || Number.isInteger(index) && index >= 0)
+            && [optionValue, label, index].some(part => part !== undefined)) {
+          return Object.fromEntries(Object.entries({ value: optionValue, label, index }).filter(([, part]) => part !== undefined));
+        }
+        throw new TypeError('Invalid option selector');
+      });
+      return (await this.#find('selectOption', criteria, options, step)).values;
+    });
+  }
   #read(method, key, attribute, options) {
     return this.#step(method, async step => (await this.#find('read', attribute, { ...options, readKey: key }, step))[key]);
   }
@@ -1709,7 +1948,8 @@ function matchesObject(actual, expected) {
   return Boolean(actual) && typeof actual === 'object' && enumerableKeys(expected)
     .every(key => key in actual && matchesObject(actual[key], expected[key]));
 }
-const format = (value) => JSON.stringify(value, (_, item) => typeof item === 'bigint' ? item + 'n' : item) ?? String(value);
+const format = (value) => value instanceof RegExp ? String(value)
+  : JSON.stringify(value, (_, item) => typeof item === 'bigint' ? item + 'n' : item instanceof RegExp ? String(item) : item) ?? String(value);
 
 async function toPass(callback, negated, signal, { timeout = 0, intervals = [100, 250, 500, 1_000] } = {}) {
   let failed = false, lastError;

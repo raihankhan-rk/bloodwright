@@ -134,23 +134,41 @@ export async function launchDirectSession(options) {
   return browser;
 }
 
+const platformModifier = process.platform === 'darwin' ? 'Meta' : 'Control';
+const modifierBits = { Alt: 1, Control: 2, Meta: 4, Shift: 8, ControlOrMeta: platformModifier === 'Meta' ? 4 : 2 };
+
+export function modifierMask(modifiers) {
+  let mask = 0;
+  for (const modifier of modifiers) {
+    if (!Object.hasOwn(modifierBits, modifier)) throw new Error('Unknown key modifier: ' + modifier);
+    mask |= modifierBits[modifier];
+  }
+  return mask;
+}
+
 export class DirectPage extends EventEmitter {
   #session;
   #sessionIdValue;
   #childSessions = new Map();
-  #frame = {};
+  #frame = { url: () => this.url() };
   #frameId;
   #url = 'about:blank';
   #visitedOrigins = new Set();
   #sawSubframe = false;
   #sawNonHttpOrigin = false;
   #lifetime = new AbortController();
+  #pressedKeys = new Set();
+  #modifiers = 0;
 
   constructor(client, targetId) {
     super();
     this.client = client;
     this.targetId = targetId;
-    this.keyboard = { press: (key, onDispatch) => this.press(key, undefined, onDispatch) };
+    this.keyboard = {
+      press: (key, onDispatch) => this.press(key, undefined, onDispatch),
+      down: key => this.#changeKey(key, true),
+      up: key => this.#changeKey(key, false),
+    };
   }
 
   async #autoAttach(sessionId) {
@@ -185,7 +203,7 @@ export class DirectPage extends EventEmitter {
       }
       if (method === 'Target.detachedFromTarget') this.#detachChild(params.sessionId);
       if (parentSessionId !== sessionId) return;
-      if (method === 'Page.javascriptDialogOpening' && params.hasBrowserHandler !== false) {
+      if (method === 'Page.javascriptDialogOpening' && params.hasBrowserHandler !== false && !this.listenerCount('dialog')) {
         void this.client.send('Page.handleJavaScriptDialog', { accept: false }, sessionId).catch(() => {});
       }
       if (method === 'Page.frameNavigated') {
@@ -460,7 +478,7 @@ export class DirectPage extends EventEmitter {
     const { object: { objectId } } = await send('DOM.resolveNode', { backendNodeId });
     const page = sessionId === undefined ? this : {
       send,
-      press: (chord, _, onDispatch) => this.press(chord, sessionId, onDispatch),
+      press: (chord, _, onDispatch) => DirectPage.prototype.press.call(this, chord, sessionId, onDispatch),
       typeKeys: (keys, _, onDispatch) => this.typeKeys(keys, sessionId, onDispatch),
     };
     try {
@@ -472,6 +490,26 @@ export class DirectPage extends EventEmitter {
 
   release(objectId) {
     return this.send('Runtime.releaseObject', { objectId }).catch(() => {});
+  }
+
+  get modifiers() { return this.#modifiers; }
+  hasPressedKeys() { return this.#pressedKeys.size !== 0; }
+
+  #changeKey(key, down) {
+    if (key === 'ControlOrMeta') key = platformModifier;
+    const events = this.#keyEvents(key);
+    const [pressed, released] = events;
+    const id = pressed.code ?? pressed.key;
+    const bit = Object.hasOwn(modifierBits, key) ? modifierBits[key] : 0;
+    if (down) {
+      const autoRepeat = this.#pressedKeys.has(id);
+      this.#pressedKeys.add(id);
+      this.#modifiers |= bit;
+      return this.send('Input.dispatchKeyEvent', { ...pressed, modifiers: pressed.modifiers | bit, autoRepeat });
+    }
+    this.#pressedKeys.delete(id);
+    this.#modifiers &= ~bit;
+    return this.send('Input.dispatchKeyEvent', { ...released, modifiers: released.modifiers & ~bit });
   }
 
   async press(chord, sessionId, onDispatch) {
@@ -493,14 +531,10 @@ export class DirectPage extends EventEmitter {
   }
 
   #keyEvents(chord) {
-    const modifiers = { Alt: 1, Control: 2, ControlOrMeta: process.platform === 'darwin' ? 4 : 2, Meta: 4, Shift: 8 };
     const parts = chord === '+' ? ['+'] : chord.replace(/\+\+$/, '+PLUS').split('+');
-    const key = parts.pop().replace(/^PLUS$/, '+');
-    let mask = 0;
-    for (const part of parts) {
-      if (!Object.hasOwn(modifiers, part)) throw new Error('Unknown key modifier: ' + part);
-      mask |= modifiers[part];
-    }
+    const last = parts.pop().replace(/^PLUS$/, '+');
+    const key = last === 'ControlOrMeta' ? platformModifier : last;
+    const mask = this.#modifiers | modifierMask(parts);
     const codes = {
       Backspace: 8, Tab: 9, Enter: 13, Shift: 16, Control: 17, Alt: 18, Escape: 27, ' ': 32,
       PageUp: 33, PageDown: 34, End: 35, Home: 36, ArrowLeft: 37, ArrowUp: 38, ArrowRight: 39,

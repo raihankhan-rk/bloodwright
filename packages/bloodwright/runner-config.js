@@ -7,6 +7,7 @@ import { availableParallelism } from 'node:os';
 import { dirname, isAbsolute, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
+import { devices } from './runner-devices.js';
 import { globPattern } from './runner-route.js';
 
 const names = ['ts', 'mts', 'js', 'mjs', 'cjs'].map(ext => 'playwright.config.' + ext);
@@ -60,7 +61,7 @@ export async function loadConfig(explicit, setLoaderActive) {
 export function loadCommonJSConfig(path) {
   const require = Module.prototype.require;
   Module.prototype.require = function (specifier) {
-    if (specifier === '@playwright/test' || specifier === 'bloodwright-core/test') return { defineConfig };
+    if (specifier === '@playwright/test' || specifier === 'bloodwright-core/test') return { defineConfig, devices };
     return require.apply(this, arguments);
   };
   try { return createRequire(path)(path); }

@@ -10,7 +10,6 @@ import { inspect } from 'node:util';
 import { constants, createBrotliDecompress, createGunzip, createUnzip } from 'node:zlib';
 import { getDomain } from 'tldts';
 import { operationTimeout } from './launcher.js';
-import { loadCertificates } from './runner-certificates.js';
 import { cookieFilter, filterCookies, toProtocolCookie } from './runner-cookies.js';
 import { AbortError, TimeoutError } from './runner-events.js';
 import { headerObject } from './runner-network.js';
@@ -365,7 +364,10 @@ export class APIRequestContext {
   }
 
   // Read on first use, because most suites have none.
-  #certificates() { return this.#options.certificates ??= loadCertificates(this.#options.clientCertificates); }
+  #certificates() {
+    const { clientCertificates } = this.#options;
+    return this.#options.certificates ??= clientCertificates && import('./runner-certificates.js').then(({ loadCertificates }) => loadCertificates(clientCertificates));
+  }
 
   async #allCookies() {
     return this.#browser ? this.#browser.get() : [...this.#cookies.values()];

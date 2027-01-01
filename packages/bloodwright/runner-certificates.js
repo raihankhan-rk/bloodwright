@@ -115,6 +115,8 @@ async function refuse(browser, protocol, error) {
   const session = performServerHandshake(socket);
   session.on('error', () => browser.destroy());
   session.once('stream', stream => {
+    // The browser can cancel its request before it is read.
+    if (stream.destroyed) return session.close();
     stream.on('error', () => {});
     stream.once('close', () => session.close());
     stream.respond({ ':status': 503, 'content-type': 'text/html' });

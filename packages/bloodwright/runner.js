@@ -2240,8 +2240,9 @@ async function runPhases({ resolved, overrides, known, suites, phases, options, 
 }
 
 async function run(paths, { config: configPath, list = false, lastFailed, lastFailedFile, testList, testListInvert, passWithNoTests, onlyChanged, noDeps,
-  project: selected, grep, grepInvert, shardWeights, durations = false, headless: cliHeadless, overrides: given = {}, workers, timeout, ...launch }, shutdown) {
-  const overrides = { ...given, ...defined({ workers, timeout }) };
+  project: selected, grep, grepInvert, shardWeights, durations = false, headless: cliHeadless, overrides: given = {}, workers, timeout,
+  updateSnapshots, ignoreSnapshots, ...launch }, shutdown) {
+  const overrides = { ...given, ...defined({ workers, timeout, updateSnapshots, ignoreSnapshots }) };
   const loaded = await loadConfig(configPath, setLoaderActive);
   const resolved = resolveConfig(loaded, overrides);
   resolved.repeatEach = overrides.repeatEach;

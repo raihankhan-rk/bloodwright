@@ -124,6 +124,11 @@ function linkProjects(projects) {
  * `project` are what Playwright exposes as `testInfo.config` and `testInfo.project`.
  */
 export function resolveConfig({ config, root, path }, overrides = {}) {
+  const updateSnapshots = first(overrides.updateSnapshots, config.updateSnapshots);
+  if (updateSnapshots !== undefined && !(updateSnapshots === 'default' && overrides.updateSnapshots === 'default')
+    && !['all', 'changed', 'missing', 'none'].includes(updateSnapshots)) {
+    throw new Error('updateSnapshots must be one of all, changed, missing or none');
+  }
   if (overrides.projects && config.projects) {
     throw new Error('Cannot use --browser option when configuration file defines projects. Specify browserName in the projects instead.');
   }
@@ -188,7 +193,7 @@ export function resolveConfig({ config, root, path }, overrides = {}) {
       projects: all, filteredProjects: all, quiet: first(overrides.quiet, config.quiet, false),
       reporter: overrides.reporter ?? (typeof config.reporter === 'string' ? [[config.reporter]] : first(config.reporter, [['list']])),
       reportSlowTests: first(config.reportSlowTests, { max: 5, threshold: 300_000 }), shard: first(overrides.shard, config.shard, null),
-      tags, updateSnapshots: first(overrides.updateSnapshots, config.updateSnapshots, 'default'),
+      tags, updateSnapshots: updateSnapshots ?? 'default',
       updateSourceMethod: first(overrides.updateSourceMethod, config.updateSourceMethod, 'patch'), version: playwrightVersion,
       workers: workerCount(overrides.workers ?? config.workers), webServer: Array.isArray(config.webServer) ? null : config.webServer ?? null,
     },

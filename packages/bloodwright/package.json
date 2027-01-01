@@ -103,6 +103,8 @@
     "runner-proxy.js",
     "runner-steps.js",
     "runner-test-info.js",
+    "runner-snapshots.js",
+    "runner-png.js",
     "runner-aria.js",
     "runner-clock.js",
     "runner-expect.js",

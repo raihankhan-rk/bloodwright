@@ -57,10 +57,24 @@ test('config settings that could change a result are rejected, and output settin
     assert.throws(() => load({ [key]: value }), new RegExp('does not support these config settings: ' + key + '\\.'));
   }
   assert.throws(() => load({ expect: { toMatchAriaSnapshot: { children: 'equal' } }, webServer: { ...server, ignoreHTTPSErrors: true } }),
-    /settings: expect\.toMatchAriaSnapshot, webServer\.ignoreHTTPSErrors\./);
+    /settings: webServer\.ignoreHTTPSErrors\./);
   assert.deepEqual(load({ repeatEach: 1, maxFailures: 0, shard: null, failOnFlakyTests: false, tag: [], quiet: false, projects: [{ dependencies: [] }] }), []);
   assert.deepEqual(load({ reporter: 'html', outputDir: 'results', webServer: { ...server, stdout: 'pipe' },
-    projects: [{ name: 'a', ignoreSnapshots: true }, { snapshotDir: 'b' }] }), ['reporter', 'webServer.stdout', 'project.ignoreSnapshots']);
+    projects: [{ name: 'a', ignoreSnapshots: true }, { snapshotDir: 'b' }] }), ['reporter', 'webServer.stdout']);
+});
+
+test('snapshot CLI overrides preserve the default and distinguish all from changed', async () => {
+  const { testArguments } = await import('../cli-test.js');
+  const loaded = { config: { updateSnapshots: 'none', ignoreSnapshots: true, projects: [{ ignoreSnapshots: false }] }, root: process.cwd() };
+  const fromArgs = (...args) => resolveConfig(loaded, testArguments(args).options.overrides);
+  assert.equal(fromArgs().config.updateSnapshots, 'none');
+  assert.equal(fromArgs().projects[0].project.ignoreSnapshots, false);
+  for (const flag of ['--update-snapshots', '-u']) assert.equal(fromArgs(flag).config.updateSnapshots, 'all');
+  assert.equal(fromArgs('-u', 'changed').config.updateSnapshots, 'changed');
+  assert.equal(fromArgs('--update-snapshots=default').config.updateSnapshots, 'default');
+  assert.equal(fromArgs('--ignore-snapshots').projects[0].project.ignoreSnapshots, true);
+  assert.throws(() => fromArgs('--update-snapshots=invalid'), /--update-snapshots must be one of/);
+  assert.throws(() => resolveConfig({ ...loaded, config: { updateSnapshots: 'invalid' } }), /updateSnapshots must be one of/);
 });
 
 test('config use sets custom fixture options, below later fixtures and test.use', async t => {

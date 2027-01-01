@@ -683,6 +683,7 @@ interface AsymmetricMatchers {
   stringMatching(sample: Text): AsymmetricMatcher;
 }
 interface GenericAssertions<R> {
+  toMatchSnapshot(nameOrOptions?: SnapshotName | (SnapshotComparisonOptions & { name?: SnapshotName }), options?: SnapshotComparisonOptions): R;
   toBe(value: unknown): R;
   toBeCloseTo(expected: number, numDigits?: number): R;
   toBeDefined(): R;
@@ -708,6 +709,12 @@ interface GenericAssertions<R> {
   toThrowError(expected?: unknown): R;
 }
 type AssertionOptions = Timed & { signal?: AbortSignal };
+type SnapshotName = string | readonly string[];
+type SnapshotComparisonOptions = { threshold?: number; maxDiffPixels?: number; maxDiffPixelRatio?: number };
+type ScreenshotAssertionOptions = Omit<ElementScreenshotOptions, 'path' | 'type' | 'quality'> & SnapshotComparisonOptions & {
+  name?: SnapshotName; fullPage?: boolean; clip?: { x: number; y: number; width: number; height: number };
+  stylePath?: string | readonly string[];
+};
 type CaseOptions = AssertionOptions & { ignoreCase?: boolean };
 type TextAssertionOptions = CaseOptions & { useInnerText?: boolean };
 interface LocatorAssertions {
@@ -738,9 +745,13 @@ interface LocatorAssertions {
   toHaveValue(value: Text, options?: AssertionOptions): Promise<void>;
   toHaveValues(values: readonly Text[], options?: AssertionOptions): Promise<void>;
   toMatchAriaSnapshot(expected: string, options?: AssertionOptions): Promise<void>;
+  toMatchAriaSnapshot(options?: AssertionOptions & { name?: string }): Promise<void>;
+  toHaveScreenshot(nameOrOptions?: SnapshotName | ScreenshotAssertionOptions, options?: ScreenshotAssertionOptions): Promise<void>;
 }
 interface PageAssertions {
   toMatchAriaSnapshot(expected: string, options?: AssertionOptions): Promise<void>;
+  toMatchAriaSnapshot(options?: AssertionOptions & { name?: string }): Promise<void>;
+  toHaveScreenshot(nameOrOptions?: SnapshotName | ScreenshotAssertionOptions, options?: ScreenshotAssertionOptions): Promise<void>;
   toHaveTitle(title: Text, options?: AssertionOptions): Promise<void>;
   toHaveURL(url: Text | { test(url: string): boolean } | ((url: URL) => boolean), options?: CaseOptions): Promise<void>;
 }
@@ -845,7 +856,7 @@ export interface TestInfo {
   attach(name: string, options?: AttachOptions): Promise<void>;
   outputPath(...segments: string[]): string;
   snapshotPath(...name: string[]): string;
-  snapshotPath(name: string, options: { kind?: 'snapshot' | 'screenshot' | 'aria' }): string;
+  snapshotPath(...nameAndOptions: [...string[], { kind?: 'snapshot' | 'screenshot' | 'aria' }]): string;
   setTimeout(timeout: number): void;
   skip: Modifier;
   fixme: Modifier;
@@ -1211,12 +1222,17 @@ export interface RunnerProject {
   grep?: Patterns;
   grepInvert?: Patterns;
   fullyParallel?: boolean;
+  ignoreSnapshots?: boolean;
   metadata?: Record<string, unknown>;
   outputDir?: string;
   snapshotDir?: string;
   snapshotPathTemplate?: string;
   respectGitIgnore?: boolean;
-  expect?: Timed & { toPass?: Timed & { intervals?: readonly number[] } };
+  expect?: Timed & {
+    toPass?: Timed & { intervals?: readonly number[] }; toMatchSnapshot?: SnapshotComparisonOptions;
+    toHaveScreenshot?: ScreenshotAssertionOptions & { pathTemplate?: string };
+    toMatchAriaSnapshot?: { pathTemplate?: string; children?: 'contain' | 'equal' | 'deep-equal' };
+  };
   workers?: number | `${number}%`;
   webServer?: RunnerWebServer | RunnerWebServer[];
   /** Projects that must pass before this one starts. */
@@ -1234,6 +1250,7 @@ export type RunnerWebServer = {
 } & ({ url: string; port?: never } | { port: number; url?: never });
 export interface RunnerConfig extends Omit<RunnerProject, 'dependencies' | 'teardown' | 'default'> {
   failOnFlakyTests?: boolean;
+  updateSnapshots?: 'all' | 'changed' | 'missing' | 'none';
   forbidOnly?: boolean;
   globalSetup?: string | string[];
   globalTeardown?: string | string[];
@@ -1254,6 +1271,8 @@ export interface RunTestsOptions extends LaunchOptions {
   grep?: Patterns;
   durations?: boolean;
   shareBrowser?: boolean;
+  updateSnapshots?: RunnerConfig['updateSnapshots'];
+  ignoreSnapshots?: boolean;
 }
 /** Runs specs once per process. Start a new process for another run. Rejects with the first error outside any test. */
 export function runTests(paths?: string[], options?: RunTestsOptions): Promise<{

@@ -240,7 +240,7 @@ export async function inspectAcrossFrames(page, args, { returnByValue = true, us
       if (metaRes.exceptionDetails) throw thrown(metaRes.exceptionDetails);
       const metas = decode(metaRes.result);
       if (!metas.length) return [];
-      if (metas.length > 1 && prefixSelectors !== anyHost && !manyElements.has(args.operation)) {
+      if (metas.length > 1 && !prefixSelectors.includes(anyHost[0]) && !manyElements.has(args.operation)) {
         throw new Error('strict mode violation: frame locator resolved to ' + metas.length + ' elements');
       }
       const other = metas.find(meta => typeof meta === 'string');
@@ -281,6 +281,9 @@ export async function inspectAcrossFrames(page, args, { returnByValue = true, us
         });
       }
       return children;
+    } catch (error) {
+      if (isTransientFrameError(error)) return [];
+      throw error;
     } finally {
       await page.release(arrayObjectId, parentCtx.sessionId);
     }
@@ -295,22 +298,24 @@ export async function inspectAcrossFrames(page, args, { returnByValue = true, us
     return frame;
   }
 
-  async function withFramesBelow(frame, oopifs) {
-    const children = await stepIntoFrames(frame, anyHost, oopifs);
+  async function withFramesBelow(frame, oopifs, hosts = anyHost) {
+    const children = await stepIntoFrames(frame, hosts, oopifs);
     return [frame, ...(await Promise.all(children.map(child => withFramesBelow(child, oopifs)))).flat()];
   }
 
-  /** The only frame with a match, when the selector can start in any of the frames below `start`. */
-  async function anyFrame(start, segments, tail, oopifs) {
+  /** The only frame with a match, when the selector can start in any of the frames below `start`, within the element of a handle when `scope` has one. */
+  async function anyFrame(start, scope, segments, tail, oopifs) {
     const found = new Map();
-    for (const candidate of await withFramesBelow(start, oopifs)) {
-      const frame = await enter(candidate, segments, oopifs);
-      if (frame) found.set(frame.frameId, frame);
+    for (const candidate of await withFramesBelow(start, oopifs, [...scope, ...anyHost])) {
+      const [first = tail, ...rest] = segments;
+      const scoped = candidate === start ? [...scope, ...first] : first;
+      const frame = await enter(candidate, segments.length ? [Object.assign(scoped.slice(), { frameId: first.frameId }), ...rest] : [], oopifs);
+      if (frame) found.set(frame.frameId, { frame, selectors: candidate === start && !segments.length ? scoped : tail });
     }
     const frames = [...found.values()];
     if (frames.length < 2) return frames[0];
-    const counts = await Promise.all(frames.map(frame =>
-      evalInspect(frame, { selectors: tail, operation: 'count' }, { byValue: true, gesture: false })
+    const counts = await Promise.all(frames.map(({ frame, selectors }) =>
+      evalInspect(frame, { selectors, operation: 'count' }, { byValue: true, gesture: false })
         .catch(error => { if (isTransientFrameError(error)) return 0; throw error; })));
     const matches = frames.filter((_, index) => counts[index]);
     if (matches.length > 1) throw new Error('frameLocator() matched elements in multiple frames.');
@@ -325,14 +330,17 @@ export async function inspectAcrossFrames(page, args, { returnByValue = true, us
     const any = selectors.findIndex(({ kind }) => kind === 'anyFrame');
     const segments = splitFrameSegments(selectors.slice(any + 1));
     const tail = segments.pop();
-    let frame;
+    let frame, last = tail;
     if (any === -1) frame = await enter(top, segments, oopifs);
     else {
-      const start = await enter(top, splitFrameSegments(selectors.slice(0, any)).slice(0, -1), oopifs);
-      frame = start && await anyFrame(start, segments, tail, oopifs);
+      const path = splitFrameSegments(selectors.slice(0, any));
+      const scope = path.pop();
+      const start = await enter(top, path, oopifs);
+      const found = start && await anyFrame(start, scope, segments, tail, oopifs);
+      if (found) ({ frame, selectors: last } = found);
     }
     if (!frame) return tail[0]?.kind === 'element' ? staleElement(operation, { ...extraArgs, selectors: tail }) : nothing();
-    try { return await evalInspect(frame, { ...extraArgs, selectors: tail, operation }); }
+    try { return await evalInspect(frame, { ...extraArgs, selectors: last, operation }); }
     catch (error) {
       if (isTransientFrameError(error)) return nothing();
       throw error;

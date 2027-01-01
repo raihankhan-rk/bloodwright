@@ -640,7 +640,10 @@ async function inspect({ selectors, operation, value, remaining, previous, motio
     if (readKey === 'checked') return { count: 1, checked: checked(el) };
     if (readKey === 'value') return { count: 1, value: el.matches('input,textarea,select') ? el.value : undefined };
     if (readKey === 'attribute') return { count: 1, attribute: value === undefined ? undefined : el.getAttribute(value) };
-    if (readKey === 'innerText') return { count: 1, innerText: el.innerText ?? textOf(el) };
+    if (readKey === 'innerText') {
+      if (el.namespaceURI !== 'http://www.w3.org/1999/xhtml') throw new Error('Node is not an HTMLElement');
+      return { count: 1, innerText: el.innerText };
+    }
     if (readKey === 'innerHTML') return { count: 1, innerHTML: el.innerHTML };
     const bounds = () => {
       if (el.nodeType === Node.TEXT_NODE) {
@@ -1164,6 +1167,7 @@ const isNative = list => list.every(({ simples }) => simples.every(({ selector }
 function selectorError(steps) {
   // Steps with an id lead to the `Frame` that the selector belongs to, and are not part of the selector.
   steps = steps.slice(rootLength(steps));
+  if (steps[0]?.kind === 'element' && steps[1]?.kind === 'anyFrame') steps = steps.slice(1);
   if (steps[0]?.kind === 'anyFrame') {
     steps = steps.slice(1);
     if (!steps.length) return new Error('Selector cannot be empty after frameLocator(), while parsing selector internal:control=any-frame');

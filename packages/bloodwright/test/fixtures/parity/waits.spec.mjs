@@ -72,6 +72,8 @@ test('goBack and goForward return the response, or null when there is none', asy
   expect([back.url(), back.status()]).toEqual([url + '/a', 200]);
   const forward = await page.goForward({ waitUntil: 'commit' });
   expect([forward.url(), forward.status()]).toEqual([url + '/b', 200]);
+  // Playwright can fail to read the history while Chrome still changes pages after a commit.
+  await page.waitForLoadState();
   expect(await page.goForward()).toBe(null);
   await page.goto(url + '/b#x');
   expect(await page.goBack()).toBe(null);

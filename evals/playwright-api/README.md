@@ -1,8 +1,8 @@
 # Playwright API coverage
 
-This measures `bloodwright test`, the standalone runner that works without Playwright, on `main` at commit `9848b73` against Playwright `1.66.1`. `main` can have runner APIs that the latest npm release lacks. It does not measure the `bloodwright-core/compat` and `bloodwright-core/test` adapters, which run on an installed Playwright.
+This measures `bloodwright test`, the standalone runner that works without Playwright, on `main` at commit `6c330cc` against Playwright `1.66.1`. `main` can have runner APIs that the latest npm release lacks. It does not measure the `bloodwright-core/compat` and `bloodwright-core/test` adapters, which run on an installed Playwright.
 
-**Of 1,010 public APIs and behaviors checked, Bloodwright supports 859, partly supports 4, and lacks 147.**
+**Of 1,010 public APIs and behaviors checked, Bloodwright supports 898, partly supports 3, and lacks 109.**
 
 On Playwright's own page tests, run at commit dfdecc9, 512 of the 2,440 that pass on stock Playwright pass on Bloodwright (21%).
 
@@ -18,10 +18,10 @@ On Playwright's own page tests, run at commit dfdecc9, 512 of the 2,440 that pas
 | Network and API requests | 100 | 0 | 1 | 101 |
 | Context, browser, launch | 152 | 1 | 14 | 167 |
 | Assertions | 76 | 2 | 3 | 81 |
-| Test declarations, testInfo, fixtures | 76 | 0 | 1 | 77 |
-| Config, projects, use options, loading | 77 | 0 | 34 | 111 |
-| CLI and reporters | 3 | 1 | 53 | 57 |
-| **Total** | **859** | **4** | **147** | **1010** |
+| Test declarations, testInfo, fixtures | 77 | 0 | 0 | 77 |
+| Config, projects, use options, loading | 95 | 0 | 16 | 111 |
+| CLI and reporters | 23 | 0 | 34 | 57 |
+| **Total** | **898** | **3** | **109** | **1010** |
 
 <!-- counts:end -->
 
@@ -127,7 +127,7 @@ The [page-tests](page-tests) directory holds the scripts for the cross-check abo
 
 <!-- apis:start -->
 
-### Missing (147)
+### Missing (109)
 
 - **Locator:** `page`, `allInnerTexts`, `and`, `within`, `visible`, `normalize`, `describe`, `description`, `blur`, `clear`, `dragTo`, `drop`, `waitForFunction`, `ariaSnapshot`, `ariaSnapshotJSON`, `getByAltText`, `getByTitle`
 - **FrameLocator:** `getByAltText`, `getByTitle`
@@ -144,28 +144,26 @@ The [page-tests](page-tests) directory holds the scripts for the cross-check abo
 - **LocatorAssertions:** `toHaveScreenshot`
 - **PageAssertions:** `toHaveScreenshot`
 - **SnapshotAssertions:** `toMatchSnapshot`
-- **Isolation:** `worker-restart-after-failure`
 - **UseOption:** `browserName`, `screenshot`, `trace`, `video`
-- **TestConfig:** `repeatEach`, `maxFailures`, `globalSetup`, `globalTeardown`, `preserveOutput`, `quiet`, `reportSlowTests`, `globalTimeout`, `respectGitIgnore`, `retryStrategy`, `tag`, `updateSnapshots`, `ignoreSnapshots`, `failOnFlakyTests`, `captureGitInfo`, `build`, `reporter`, `tsconfig`, `shard`
-- **TestProject:** `dependencies`, `teardown`, `repeatEach`, `ignoreSnapshots`, `respectGitIgnore`, `workers`, `webServer`
+- **TestConfig:** `quiet`, `reportSlowTests`, `updateSnapshots`, `ignoreSnapshots`, `build`, `reporter`, `tsconfig`
+- **TestProject:** `ignoreSnapshots`
 - **Loader:** `cjs-require`, `ts-decorators`, `json-import`, `jsx-type-module-js`
-- **CLI:** `--grep-invert`, `--retries`, `--list`, `--max-failures`, `-x`, `--repeat-each`, `--forbid-only`, `--fully-parallel`, `--pass-with-no-tests`, `--shard`, `--global-timeout`, `--quiet`, `--output`, `--no-deps`, `--update-snapshots`, `--ignore-snapshots`, `--trace`, `--tsconfig`, `--fail-on-flaky-tests`, `--browser`, `--shuffle`, `--test-list`, `--only-changed`, `--last-failed`, `file-filter`, `file:line`, `--reporter`
+- **CLI:** `--list`, `--quiet`, `--update-snapshots`, `--ignore-snapshots`, `--trace`, `--tsconfig`, `--only-changed`, `--reporter`
 - **Reporter:** `onBegin`, `onTestBegin`, `onTestEnd`, `onStepBegin`, `onStepEnd`, `onStdOut`, `onStdErr`, `onEnd`, `onExit`, `printsToStdio`, `preprocess`, `onError`
 - **Suite:** `allTests`, `entries`, `project`, `titlePath`
 - **TestCase:** `ok`, `outcome`, `titlePath`
 - **TestRun:** `exclude`, `fail`, `fixme`, `mode`, `skip`, `skipSharding`
 - **TestStep:** `titlePath`
 
-### Partial (4)
+### Partial (3)
 
 | API | Failed checks |
 |---|---|
 | `BrowserType.connect` | playwright-server |
 | `LocatorAssertions.toMatchAriaSnapshot` | name-file |
 | `PageAssertions.toMatchAriaSnapshot` | name-file |
-| `CLI.--workers` | basic use |
 
-### Supported (859)
+### Supported (898)
 
 - **Locator:** `click`, `dblclick`, `hover`, `tap`, `check`, `uncheck`, `setChecked`, `fill`, `focus`, `press`, `type`, `selectOption`, `setInputFiles`, `dispatchEvent`, `getAttribute`, `innerHTML`, `innerText`, `textContent`, `inputValue`, `isChecked`, `isDisabled`, `isEditable`, `isEnabled`, `isHidden`, `isVisible`, `screenshot`, `boundingBox`, `scrollIntoViewIfNeeded`, `selectText`, `count`, `all`, `allTextContents`, `first`, `last`, `nth`, `or`, `filter`, `locator`, `toString`, `pressSequentially`, `elementHandle`, `elementHandles`, `evaluate`, `evaluateAll`, `evaluateHandle`, `highlight`, `hideHighlight`, `waitFor`, `contentFrame`, `frameLocator`, `getByLabel`, `getByPlaceholder`, `getByText`, `getByTestId`, `getByRole`
 - **FrameLocator:** `getByLabel`, `getByPlaceholder`, `getByText`, `getByTestId`, `getByRole`, `frameLocator`, `locator`, `first`, `last`, `nth`, `owner`
@@ -221,11 +219,11 @@ The [page-tests](page-tests) directory holds the scripts for the cross-check abo
 - **TestStepInfo:** `annotations`, `attach`, `skip`, `titlePath`
 - **WorkerInfo:** `project`, `config`, `workerIndex`, `parallelIndex`
 - **Fixture:** `page`, `context`, `browserName`, `request`, `playwright`, `browser`
-- **Isolation:** `unhandled-rejection`, `exit`, `timeout-pending-action`, `leaked-context`
+- **Isolation:** `unhandled-rejection`, `exit`, `worker-restart-after-failure`, `timeout-pending-action`, `leaked-context`
 - **UseOption:** `viewport`, `contrast`, `reducedMotion`, `colorScheme`, `forcedColors`, `deviceScaleFactor`, `locale`, `timezoneId`, `userAgent`, `permissions`, `hasTouch`, `bypassCSP`, `ignoreHTTPSErrors`, `screen`, `contextOptions`, `acceptDownloads`, `serviceWorkers`, `clientCertificates`, `locateOnlyVisible`, `headless`, `channel`, `defaultBrowserType`, `reuseContext`, `isMobile`, `launchOptions`, `proxy`, `storageState`, `extraHTTPHeaders`, `baseURL`, `httpCredentials`, `offline`, `javaScriptEnabled`, `testIdAttribute`, `connectOptions`, `navigationTimeout`, `geolocation`, `actionTimeout`
-- **TestConfig:** `grep`, `grepInvert`, `timeout`, `retries`, `workers`, `fullyParallel`, `forbidOnly`, `expect`, `testMatch`, `testIgnore`, `testDir`, `webServer`, `metadata`, `name`, `outputDir`, `snapshotDir`, `snapshotPathTemplate`, `updateSourceMethod`
-- **TestProject:** `name`, `use`, `retries`, `timeout`, `fullyParallel`, `testIgnore`, `testMatch`, `testDir`, `metadata`, `outputDir`, `expect`, `snapshotDir`, `snapshotPathTemplate`, `grep`, `grepInvert`, `default`
+- **TestConfig:** `grep`, `grepInvert`, `timeout`, `retries`, `repeatEach`, `workers`, `fullyParallel`, `forbidOnly`, `maxFailures`, `expect`, `testMatch`, `testIgnore`, `testDir`, `globalSetup`, `globalTeardown`, `webServer`, `metadata`, `name`, `outputDir`, `preserveOutput`, `globalTimeout`, `respectGitIgnore`, `retryStrategy`, `snapshotDir`, `snapshotPathTemplate`, `tag`, `updateSourceMethod`, `failOnFlakyTests`, `captureGitInfo`, `shard`
+- **TestProject:** `name`, `use`, `dependencies`, `teardown`, `retries`, `timeout`, `repeatEach`, `fullyParallel`, `testIgnore`, `testMatch`, `testDir`, `metadata`, `outputDir`, `expect`, `snapshotDir`, `snapshotPathTemplate`, `respectGitIgnore`, `workers`, `grep`, `grepInvert`, `webServer`, `default`
 - **Loader:** `ts-extensionless`, `ts-index-dir`, `ts-param-props`, `namespace-enum`, `type-import`, `import-playwright`
-- **CLI:** `--grep`, `--timeout`, `--project`
+- **CLI:** `--grep-invert`, `--workers`, `--grep`, `--retries`, `--timeout`, `--max-failures`, `--project`, `-x`, `--repeat-each`, `--forbid-only`, `--fully-parallel`, `--pass-with-no-tests`, `--shard`, `--global-timeout`, `--output`, `--no-deps`, `--fail-on-flaky-tests`, `--browser`, `--shuffle`, `--test-list`, `--last-failed`, `file-filter`, `file:line`
 
 <!-- apis:end -->

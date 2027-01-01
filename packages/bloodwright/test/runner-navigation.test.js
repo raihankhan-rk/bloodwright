@@ -71,6 +71,45 @@ test('fill survives redirects between sites', live, async t => {
   assert.match(stdout, /1 passed, 0 failed, 0 skipped/);
 });
 
+// Not run on Playwright: it only passes there when the modules are faster than its own steps.
+test('a click after a navigation waits for the module scripts that the page is starting', live, async t => {
+  const root = await mkdtemp(join(tmpdir(), 'bloodwright-modules-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const path = join(root, 'modules.spec.mjs');
+  await writeFile(path, `
+    import { createServer } from 'node:http';
+    import { test, expect } from '@playwright/test';
+    let server, origin;
+    test.beforeAll(async () => {
+      server = createServer((request, response) => {
+        const { pathname } = new URL(request.url, 'http://x');
+        if (pathname === '/hangs.js') return;
+        if (pathname.endsWith('.js')) {
+          response.setHeader('content-type', 'text/javascript');
+          const source = pathname === '/start.js' ? 'import("/app.js")' : \`
+            if (location.pathname === '/moves') document.body.style.paddingTop = '200px';
+            document.querySelector('button').onclick = event => { event.target.textContent = 'clicked'; };\`;
+          setTimeout(() => response.end(source), pathname === '/app.js' ? 100 : 0);
+          return;
+        }
+        response.setHeader('content-type', 'text/html');
+        response.end('<link rel="modulepreload" href="/start.js"><button>ready</button><script>import("/start.js")'
+          + (pathname === '/hangs' ? ';import("/hangs.js")' : '') + '</script>');
+      });
+      await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+      origin = 'http://127.0.0.1:' + server.address().port;
+    });
+    test.afterAll(() => { server.closeAllConnections(); server.close(); });
+    for (const path of ['/', '/moves', '/hangs']) test('click on ' + path, async ({ page }) => {
+      await page.goto(origin + path);
+      await page.locator('button').click({ timeout: 2_000 });
+      await expect(page.locator('button')).toHaveText('clicked', { timeout: 1_000 });
+    });
+  `);
+  const { stdout } = await promisify(execFile)(process.execPath, [cli, 'test', path, '--executable-path', chrome]);
+  assert.match(stdout, /3 passed, 0 failed/);
+});
+
 const navigationStates = `
   import { createServer } from 'node:http';
   import { test, expect } from '@playwright/test';

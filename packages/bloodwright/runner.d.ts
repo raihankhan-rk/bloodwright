@@ -775,6 +775,16 @@ export interface RunnerUseOptions {
   ignoreHTTPSErrors?: boolean;
   httpCredentials?: HTTPCredentials | HTTPCredentials[];
   navigationTimeout?: number;
+  /** Browser launch options; replaces the config's launchOptions for the file. Top-level in the file only. */
+  launchOptions?: Pick<LaunchOptions, 'args' | 'channel' | 'chromiumSandbox' | 'env' | 'executablePath'
+    | 'ignoreDefaultArgs' | 'timeout' | 'headless'> & {
+      artifactsDir?: string;
+      downloadsPath?: string;
+      proxy?: { server: string; bypass?: string; username?: string; password?: string };
+      slowMo?: number;
+    };
+  /** Installed browser to run; replaces the config's channel for the file. Top-level in the file only. */
+  channel?: LaunchOptions['channel'];
   /** Makes selector-based page methods throw when more than one element matches. */
   strictSelectors?: boolean;
   /** The attribute that `getByTestId` reads. Separate several names with commas. */
@@ -782,8 +792,8 @@ export interface RunnerUseOptions {
 }
 export interface Browser {
   version(): string;
-  newContext(options?: Omit<RunnerUseOptions, 'headless'>): Promise<BrowserContext>;
-  newPage(options?: Omit<RunnerUseOptions, 'headless'>): Promise<Page>;
+  newContext(options?: Omit<RunnerUseOptions, 'headless' | 'launchOptions' | 'channel'>): Promise<BrowserContext>;
+  newPage(options?: Omit<RunnerUseOptions, 'headless' | 'launchOptions' | 'channel'>): Promise<Page>;
 }
 export interface AttachedBrowser extends Browser {
   /** Closes owned contexts and detaches from the external browser. */

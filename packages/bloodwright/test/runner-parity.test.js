@@ -26,7 +26,7 @@ for (const spec of (await readdir(directory)).filter(name => name.endsWith('.spe
       testDir: directory, testMatch: spec, timeout: 20_000, workers: 2, outputDir: join(scratch, 'results'), reporter: 'line',
       use: { launchOptions: { executablePath } },
     }));
-    const run = args => exec(process.execPath, [...args, '-c', config], { timeout: 115_000, maxBuffer: 2 ** 26 })
+    const run = args => exec(process.execPath, [...args, '-c', config], { timeout: 115_000, maxBuffer: 2 ** 26, env: { ...process.env, PARITY_BROWSER: executablePath } })
       .then(({ stdout }) => stdout, error => assert.fail(error.stdout + error.stderr));
     const expected = passed(await run([stock, 'test']));
     assert.ok(expected > 0);

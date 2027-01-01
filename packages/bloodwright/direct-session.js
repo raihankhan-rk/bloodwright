@@ -6,6 +6,18 @@ import { operationTimeout } from './launcher.js';
 
 const typingBatch = 64;
 const rejectedNavigation = /^net::ERR_(?:NAME_NOT_RESOLVED|CONNECTION_REFUSED|ADDRESS_UNREACHABLE|INTERNET_DISCONNECTED|INVALID_URL|BLOCKED_BY_CLIENT|(?:CERT|SSL)_[A-Z0-9_]+)$/;
+const lifecycleEvents = new Map([
+  ['domcontentloaded', 'DOMContentLoaded'],
+  ['load', 'load'],
+  ['networkidle', 'networkIdle'],
+]);
+
+export function navigationWaitUntil(waitUntil = 'load') {
+  if (waitUntil !== 'commit' && !lifecycleEvents.has(waitUntil)) {
+    throw new Error('waitUntil: expected one of (load|domcontentloaded|networkidle|commit)');
+  }
+  return waitUntil;
+}
 
 function deadline(timeout) {
   const milliseconds = operationTimeout(timeout);
@@ -134,6 +146,34 @@ export async function launchDirectSession(options) {
   return browser;
 }
 
+// The US keyboard by physical key: key code, key, key with Shift, location, key code with Shift.
+const physicalKeys = {
+  ...Object.fromEntries([...'ABCDEFGHIJKLMNOPQRSTUVWXYZ'].map(letter => ['Key' + letter, [letter.charCodeAt(0), letter.toLowerCase(), letter]])),
+  ...Object.fromEntries([...')!@#$%^&*('].map((shifted, digit) => ['Digit' + digit, [48 + digit, String(digit), shifted]])),
+  Backquote: [192, '`', '~'], Minus: [189, '-', '_'], Equal: [187, '=', '+'], Backslash: [220, '\\', '|'],
+  BracketLeft: [219, '[', '{'], BracketRight: [221, ']', '}'], Semicolon: [186, ';', ':'], Quote: [222, "'", '"'],
+  Comma: [188, ',', '<'], Period: [190, '.', '>'], Slash: [191, '/', '?'],
+  ShiftLeft: [16, 'Shift', , 1], ShiftRight: [16, 'Shift', , 2], ControlLeft: [17, 'Control', , 1], ControlRight: [17, 'Control', , 2],
+  AltLeft: [18, 'Alt', , 1], AltRight: [18, 'Alt', , 2], MetaLeft: [91, 'Meta', , 1], MetaRight: [92, 'Meta', , 2],
+  CapsLock: [20, 'CapsLock'], ContextMenu: [93, 'ContextMenu'], PrintScreen: [44, 'PrintScreen'], ScrollLock: [145, 'ScrollLock'],
+  Pause: [19, 'Pause'], NumLock: [144, 'NumLock'],
+  AudioVolumeMute: [173, 'AudioVolumeMute'], AudioVolumeDown: [174, 'AudioVolumeDown'], AudioVolumeUp: [175, 'AudioVolumeUp'],
+  MediaTrackNext: [176, 'MediaTrackNext'], MediaTrackPrevious: [177, 'MediaTrackPrevious'], MediaPlayPause: [179, 'MediaPlayPause'],
+  NumpadDivide: [111, '/', , 3], NumpadMultiply: [106, '*', , 3], NumpadSubtract: [109, '-', , 3], NumpadAdd: [107, '+', , 3],
+  NumpadEnter: [13, 'Enter', , 3], NumpadDecimal: [46, 'Delete', '.', 3, 110],
+  ...Object.fromEntries([[45, 'Insert'], [35, 'End'], [40, 'ArrowDown'], [34, 'PageDown'], [37, 'ArrowLeft'], [12, 'Clear'], [39, 'ArrowRight'],
+    [36, 'Home'], [38, 'ArrowUp'], [33, 'PageUp']].map(([code, key], digit) => ['Numpad' + digit, [code, key, String(digit), 3, 96 + digit]])),
+};
+
+function physicalKeyEvents(code, mask) {
+  const [keyCode, plain, shifted, location = 0, shiftedKeyCode = keyCode] = physicalKeys[code];
+  const shift = mask & 8 && shifted;
+  const key = shift ? shifted : plain;
+  const text = mask & 7 ? undefined : key === 'Enter' ? '\r' : key.length === 1 ? key : undefined;
+  const params = { key, code, modifiers: mask, windowsVirtualKeyCode: shift ? shiftedKeyCode : keyCode, location, isKeypad: location === 3 };
+  return [{ ...params, type: text ? 'keyDown' : 'rawKeyDown', text }, { ...params, type: 'keyUp' }];
+}
+
 const platformModifier = process.platform === 'darwin' ? 'Meta' : 'Control';
 const modifierBits = { Alt: 1, Control: 2, Meta: 4, Shift: 8, ControlOrMeta: platformModifier === 'Meta' ? 4 : 2 };
 
@@ -233,7 +273,10 @@ export class DirectPage extends EventEmitter {
         const { sessionId: childId, targetInfo: { targetId, url } } = params;
         this.#sawSubframe = true;
         const commands = this.frameCommands();
-        const ready = Promise.allSettled([
+        const child = { sessionId: childId, targetId, frameId: targetId, url, parentSessionId };
+        this.#childSessions.set(childId, child);
+        // frameAttached() enables the runtime, which a command can need.
+        child.ready = Promise.allSettled([
           this.#autoAttach(childId),
           this.frameAttached(childId, targetId),
           ...(this.#colorScheme === undefined ? [] : [this.#setColorScheme(childId, this.#colorScheme)]),
@@ -241,9 +284,6 @@ export class DirectPage extends EventEmitter {
           // The frame waits, so that its first script already sees the emulation.
           ...(params.waitingForDebugger ? [this.client.send('Runtime.runIfWaitingForDebugger', {}, childId)] : []),
         ]);
-        this.#childSessions.set(childId, {
-          sessionId: childId, targetId, frameId: targetId, url, parentSessionId, ready,
-        });
       }
       if (method === 'Target.detachedFromTarget') {
         this.#detachWorker(params.sessionId);
@@ -443,13 +483,17 @@ export class DirectPage extends EventEmitter {
 
   title() { return this.evaluate('document.title'); }
 
-  async #navigate(action, timeout) {
+  /** Resolves to the loader ID of the new document, undefined within the same document, or null when there is nowhere to go. */
+  async #navigate(action, timeout, waitUntil = 'load') {
+    waitUntil = navigationWaitUntil(waitUntil);
+    const lifecycleEvent = lifecycleEvents.get(waitUntil);
     const milliseconds = operationTimeout(timeout);
     await this.attach();
     const signal = milliseconds
       ? AbortSignal.any([this.#lifetime.signal, AbortSignal.timeout(milliseconds)])
       : this.#lifetime.signal;
     let matches = () => false;
+    const commits = [];
     const events = [];
     const { promise, resolve, reject } = Promise.withResolvers();
     void promise.catch(() => {});
@@ -457,12 +501,16 @@ export class DirectPage extends EventEmitter {
     void cancelled.promise.catch(() => {});
     const onProtocol = (method, params) => {
       if ((params?.frameId ?? params?.frame?.id) !== this.#frameId) return;
+      if (method === 'Page.frameNavigated') commits.push(params.frame.loaderId);
       if (method !== 'Page.navigatedWithinDocument'
-          && !(method === 'Page.lifecycleEvent' && params.name === 'load')
-          && !(method === 'Page.frameNavigated' && params.type === 'BackForwardCacheRestore')) return;
-      if (matches(method, params)) resolve();
+          && !(method === 'Page.lifecycleEvent' && params.name === lifecycleEvent)
+          && !(method === 'Page.frameNavigated'
+            && (waitUntil === 'commit' || params.type === 'BackForwardCacheRestore'))) return;
+      if (matches(method, params)) resolve(method);
       else events.push([method, params]);
     };
+    // What came before the command belongs to an earlier navigation.
+    const forget = () => { commits.length = events.length = 0; };
     const onAbort = () => {
       const reason = this.isClosed() ? signal.reason
         : Object.assign(new Error('Timeout ' + milliseconds + 'ms exceeded'), { name: 'TimeoutError' });
@@ -473,43 +521,64 @@ export class DirectPage extends EventEmitter {
     signal.addEventListener('abort', onAbort, { once: true });
     try {
       signal.throwIfAborted();
-      const navigation = await Promise.race([action(), cancelled.promise]);
+      const navigation = await Promise.race([action(signal, forget), cancelled.promise]);
       if (navigation?.errorText) throw new Error(navigation.errorText);
       if (navigation?.isDownload) throw new Error('Navigation started a download');
-      matches = navigation === undefined
-        ? () => true
-        : (method, params) => navigation.loaderId
-          ? method === 'Page.lifecycleEvent' && params.loaderId === navigation.loaderId
-          : method === 'Page.navigatedWithinDocument';
-      if (!events.some(args => matches(...args))) await promise;
+      if (!navigation) return null;
+      const { loaderId, sameDocument } = navigation;
+      // The page that is replaced can still send events, and the new one can redirect before it gets to the state.
+      matches = (method, params) => {
+        if (method === 'Page.navigatedWithinDocument') return Boolean(sameDocument?.(params.url));
+        const first = loaderId ? commits.indexOf(loaderId) : 0;
+        return first >= 0 && commits.includes(params.loaderId ?? params.frame.loaderId, first);
+      };
+      const [method] = events.find(args => matches(...args)) ?? [await promise];
+      return method === 'Page.navigatedWithinDocument' ? undefined : loaderId ?? commits[0];
     } finally {
       signal.removeEventListener('abort', onAbort);
       this.off('protocol', onProtocol);
     }
   }
 
-  goto(url, { timeout, onDispatch, onRejected } = {}) {
+  // Chrome refuses these commands for a moment while a committed page takes over from the last one.
+  async #sendToActive(signal, forget, method, params, onDispatch) {
+    for (let attempt = 1; ; attempt++) {
+      forget();
+      try { return await this.send(method, params, onDispatch); }
+      catch (error) {
+        if (attempt === 50 || !error.message.includes('Not attached to an active page')) throw error;
+        await delay(20, undefined, { signal });
+      }
+    }
+  }
+
+  goto(url, { timeout, waitUntil, referer, onDispatch, onRejected } = {}) {
     return this.#navigate(async () => {
-      const navigation = await this.send('Page.navigate', { url }, onDispatch);
+      const navigation = await this.send('Page.navigate', referer === undefined ? { url } : { url, referrer: referer, referrerPolicy: 'unsafeUrl' }, onDispatch);
       if (!navigation.isDownload && rejectedNavigation.test(navigation.errorText)) onRejected?.();
-      return navigation;
-    }, timeout);
+      return navigation.loaderId ? navigation : { ...navigation, sameDocument: () => true };
+    }, timeout, waitUntil);
   }
 
-  reload({ timeout, onDispatch } = {}) {
-    return this.#navigate(async () => { await this.send('Page.reload', undefined, onDispatch); }, timeout);
+  reload({ timeout, waitUntil, onDispatch } = {}) {
+    return this.#navigate(async (signal, forget) => {
+      await this.#sendToActive(signal, forget, 'Page.reload', undefined, onDispatch);
+      return {};
+    }, timeout, waitUntil);
   }
 
-  async #history(offset, timeout, onDispatch) {
-    const { currentIndex, entries } = await this.send('Page.getNavigationHistory');
-    const entry = entries[currentIndex + offset];
-    if (entry) await this.#navigate(async () => {
-      await this.send('Page.navigateToHistoryEntry', { entryId: entry.id }, onDispatch);
-    }, timeout);
+  async #history(offset, { timeout, waitUntil, onDispatch } = {}) {
+    return this.#navigate(async (signal, forget) => {
+      const { currentIndex, entries } = await this.#sendToActive(signal, forget, 'Page.getNavigationHistory');
+      const entry = entries[currentIndex + offset];
+      if (!entry) return;
+      await this.#sendToActive(signal, forget, 'Page.navigateToHistoryEntry', { entryId: entry.id }, onDispatch);
+      return { sameDocument: url => url === entry.url };
+    }, timeout, waitUntil);
   }
 
-  goBack({ timeout, onDispatch } = {}) { return this.#history(-1, timeout, onDispatch); }
-  goForward({ timeout, onDispatch } = {}) { return this.#history(1, timeout, onDispatch); }
+  goBack(options) { return this.#history(-1, options); }
+  goForward(options) { return this.#history(1, options); }
 
   setViewportSize({ width, height }) {
     return this.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
@@ -582,7 +651,7 @@ export class DirectPage extends EventEmitter {
     const events = this.#keyEvents(key);
     const [pressed, released] = events;
     const id = pressed.code ?? pressed.key;
-    const bit = Object.hasOwn(modifierBits, key) ? modifierBits[key] : 0;
+    const bit = Object.hasOwn(modifierBits, pressed.key) ? modifierBits[pressed.key] : 0;
     if (down) {
       const autoRepeat = this.#pressedKeys.has(id);
       this.#pressedKeys.add(id);
@@ -643,6 +712,7 @@ export class DirectPage extends EventEmitter {
       '\\': 'Backslash', '|': 'Backslash', ']': 'BracketRight', '}': 'BracketRight',
       "'": 'Quote', '"': 'Quote',
     };
+    if (Object.hasOwn(physicalKeys, key)) return physicalKeyEvents(key, mask);
     const value = key === 'Space' ? ' ' : mask & 8 && /^[a-z]$/.test(key) ? key.toUpperCase() : key;
     const char = [...value].length === 1;
     const namedVirtualKey = Object.hasOwn(codes, value) ? codes[value]

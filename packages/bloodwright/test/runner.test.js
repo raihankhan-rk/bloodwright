@@ -1,16 +1,17 @@
 import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
-import { once } from 'node:events';
+import { EventEmitter, once } from 'node:events';
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { test } from 'node:test';
-import { setTimeout as delay } from 'node:timers/promises';
+import { setImmediate, setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { expect, Page } from 'bloodwright-core/runner';
+import { watchTargets } from '../runner-targets.js';
 
 const exec = promisify(execFile);
 const cli = fileURLToPath(new URL('../cli.js', import.meta.url));
@@ -725,32 +726,39 @@ test('runner locator timeouts distinguish missing, invisible, disabled, and cove
 
 test('runner pipelines independent session setup only after creating and attaching the page', async () => {
   const calls = [];
-  const client = {
-    on() {},
-    off() {},
+  const client = Object.assign(new EventEmitter(), {
     send(method, params, sessionId) {
       const pending = Promise.withResolvers();
       calls.push({ method, params, sessionId, ...pending });
       return pending.promise;
     },
-  };
+  });
   const opening = Page.create(client, 'context', { colorScheme: 'dark' }, () => undefined);
-  assert.deepEqual(calls.map(call => call.method), ['Target.createTarget']);
-  assert.equal(calls[0].params.browserContextId, 'context');
-  calls[0].resolve({ targetId: 'target' });
-  await Promise.resolve();
-  assert.deepEqual(calls.map(call => call.method), ['Target.createTarget', 'Target.attachToTarget']);
-  calls[1].resolve({ sessionId: 'session' });
-  await Promise.resolve();
+  assert.deepEqual(calls.map(call => call.method), ['Target.setAutoAttach']);
+  calls[0].resolve({});
+  await setImmediate();
+  assert.deepEqual(calls.map(call => call.method), ['Target.setAutoAttach', 'Target.createTarget']);
+  assert.equal(calls[1].params.browserContextId, 'context');
+  calls[1].resolve({ targetId: 'target' });
+  await setImmediate();
+  assert.equal(calls.length, 2);
+  watchTargets(client).watch('context', () => {});
+  client.emit('event', { method: 'Target.attachedToTarget', params: {
+    sessionId: 'session', targetInfo: { targetId: 'target', browserContextId: 'context', url: '' },
+  } });
+  await setImmediate();
   const commands = calls.slice(2);
   assert.deepEqual(commands.map(call => call.method), [
     'Page.enable', 'Page.setLifecycleEventsEnabled', 'Page.getFrameTree', 'Target.setAutoAttach', 'Runtime.enable',
-    'Emulation.setFocusEmulationEnabled',
+    'Network.enable', 'Log.enable', 'Emulation.setFocusEmulationEnabled',
     'Emulation.setDeviceMetricsOverride', 'Emulation.setEmulatedMedia',
   ]);
   assert(commands.every(call => call.sessionId === 'session'));
   for (const call of commands) call.resolve(call.method === 'Page.getFrameTree'
     ? { frameTree: { frame: { id: 'main', url: 'about:blank' } } } : {});
+  await setImmediate();
+  assert.deepEqual(calls.slice(2 + commands.length).map(call => call.method), ['Runtime.runIfWaitingForDebugger']);
+  calls.at(-1).resolve({});
   const page = await opening;
   assert.equal(page.url(), 'about:blank');
   page.dispose();
@@ -1628,6 +1636,38 @@ test('runner recycled contexts clear storage, cookies, and history between tests
   `);
   const { stdout } = await run(path, '--workers', '1', '--executable-path', executablePath);
   assert.match(stdout, /2 passed, 0 failed, 0 skipped/);
+});
+
+test('runner reuses the page between tests and applies each test\'s navigationTimeout', live, async t => {
+  const server = createServer((req, res) => { res.setHeader('content-type', 'text/html'); res.end('<p>page</p>'); });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => server.close());
+  const origin = `http://127.0.0.1:${server.address().port}`;
+  const { path } = await spec(t, `
+    import assert from 'node:assert/strict';
+    import { test } from '@playwright/test';
+    const targets = new Set();
+    test.afterEach(({ page }) => { targets.add(page.targetId); });
+    test('first', async ({ page }) => { await page.goto(${JSON.stringify(origin)}); });
+    test('second', async ({ page }) => {
+      await page.goto(${JSON.stringify(origin)});
+      assert.ok(targets.has(page.targetId));
+    });
+    test.describe('short', () => {
+      test.use({ navigationTimeout: 70 });
+      test('third', async ({ page }) => {
+        assert.ok(targets.has(page.targetId));
+        await assert.rejects(page.waitForURL(/never/), /70ms/);
+      });
+    });
+    test('fourth', async ({ page }) => {
+      assert.ok(targets.has(page.targetId));
+      await assert.rejects(page.waitForURL(/never/, { timeout: 90 }), /90ms/);
+      await page.goto(${JSON.stringify(origin)});
+    });
+  `);
+  const { stdout } = await run(path, '--workers', '1', '--executable-path', executablePath);
+  assert.match(stdout, /4 passed, 0 failed, 0 skipped/);
 });
 
 test('runner fails closed on file: origins, preserves native timer semantics, and waits for hover CSS transitions', live, async (t) => {

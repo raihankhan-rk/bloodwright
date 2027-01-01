@@ -1,6 +1,7 @@
 import { argumentSource, decodeResult, encodeArgument, functionSource, resultSource } from './runner-serialize.js';
 import { poll, within } from './runner-page.js';
 import { operationTimeout } from './launcher.js';
+import { TimeoutError } from './runner-events.js';
 
 const lostContext = /Cannot find context|Could not find object with given id|Execution context was destroyed|Inspected target navigated or closed|Promise was collected/;
 
@@ -253,7 +254,7 @@ export class Frame {
     const deadline = ms ? performance.now() + ms : Infinity;
     for (;;) {
       const remaining = ms ? deadline - performance.now() : null;
-      if (ms && remaining <= 0) throw new Error('Timed out waiting for function');
+      if (ms && remaining <= 0) throw new TimeoutError('Timed out waiting for function');
       try {
         const attempt = this.target().then(target => evaluateIn(this.#page, { ...target, frame: this, arg, byValue: false },
           argument => '(' + waitForTruthy + ')(() => ' + callSource(fn, argument) + ', ' + interval + ', ' + remaining + ')'));

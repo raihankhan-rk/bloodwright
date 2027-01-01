@@ -38,7 +38,6 @@ function encode(value, replace) {
       const kind = Object.prototype.toString.call(item).slice(8, -1);
       return tag('t', [kind, bytes(new Uint8Array(item.buffer, item.byteOffset, item.byteLength))]);
     }
-    if (is(item, 'ArrayBuffer')) return tag('b', bytes(new Uint8Array(item)));
     if (seen.has(item)) return tag('s', seen.get(item));
     seen.set(item, seen.size);
     if (Array.isArray(item)) {
@@ -99,7 +98,6 @@ function decode(value, handles) {
       return error;
     }
     if (kind === 't') return new globalThis[data[0]](bytes(data[1]));
-    if (kind === 'b') return bytes(data);
     if (kind === 's') return seen[data];
     if (kind === 'h') return handles[data];
     if (kind === 'o') return object(data);

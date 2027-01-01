@@ -16,6 +16,9 @@ test('evaluate copies values in both directions', async ({ page }) => {
   expect(result.types).toEqual(['Date', 'URL', 'RegExp', 'BigInt', 'Number', 'Number', 'Number', 'Undefined', 'Null', 'Array',
     'Uint8Array', 'Array', 'Object', 'Object']);
 
+  expect(await page.evaluate(() => ({ buffer: new ArrayBuffer(3) }))).toStrictEqual({ buffer: {} });
+  expect(await page.evaluate(buffer => Object.prototype.toString.call(buffer), new ArrayBuffer(3))).toBe('[object Object]');
+
   const circular = await page.evaluate(() => { const item = {}; item.self = item; return item; });
   expect(circular.self === circular).toBe(true);
   const error = await page.evaluate(() => new TypeError('inside'));

@@ -2,12 +2,14 @@ import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
+import { createServer as createSecureServer } from 'node:https';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { projectOptions } from '../runner-config.js';
+import { checkContextOptions } from '../runner-options.js';
 
 const exec = promisify(execFile);
 const cli = fileURLToPath(new URL('../cli.js', import.meta.url));
@@ -60,8 +62,8 @@ test('config settings that could change a result are rejected, and output settin
     webServer: server, workers: 1 })) {
     assert.throws(() => load({ projects: [{ [key]: value }] }), new RegExp('settings: project\\.' + key + '\\.'));
   }
-  assert.throws(() => load({ expect: { toPass: { timeout: 1 } }, webServer: { ...server, ignoreHTTPSErrors: true } }),
-    /settings: expect\.toPass, webServer\.ignoreHTTPSErrors\./);
+  assert.throws(() => load({ expect: { toMatchAriaSnapshot: { children: 'equal' } }, webServer: { ...server, ignoreHTTPSErrors: true } }),
+    /settings: expect\.toMatchAriaSnapshot, webServer\.ignoreHTTPSErrors\./);
   assert.equal(warn.mock.callCount(), 0);
 
   load({ repeatEach: 1, maxFailures: 0, shard: null, failOnFlakyTests: false, tag: [], quiet: false, projects: [{ dependencies: [] }] });
@@ -102,6 +104,164 @@ test('config use sets custom fixture options, below later fixtures and test.use'
   for (const workers of ['1', '2']) assert.match((await run(dir, '--workers', workers)).stdout, /3 passed, 0 failed/);
   await assert.rejects(exec(process.execPath, [cli, 'test', '--workers', '2'], { cwd: dir, env: { ...process.env, PATTERN: '1' } }),
     /use\.pattern must be plain JSON data/);
+});
+
+test('use, context and launch options without an effect are rejected, or warn when they only change output', async t => {
+  const warn = t.mock.method(console, 'warn', () => {});
+  const load = use => projectOptions({ projects: [{ use }] }, process.cwd(), undefined, /\.spec\.js$/);
+  const proxy = { server: 'http://proxy.example' };
+  const context = { acceptDownloads: false, bypassCSP: true, clientCertificates: [{ origin: 'https://a.example' }], contrast: 'more',
+    forcedColors: 'active', locateOnlyVisible: true, proxy, serviceWorkers: 'block' };
+  const rejected = { ...context, actionTimeout: 1, browserName: 'firefox', connectOptions: { wsEndpoint: 'ws://a.example' },
+    defaultBrowserType: 'webkit', reuseContext: true, testIdAttribute: 'data-id' };
+  for (const [key, value] of Object.entries(rejected)) {
+    assert.throws(() => load({ [key]: value }), new RegExp('settings: use\\.' + key + '\\.'));
+  }
+  assert.throws(() => load({ contextOptions: { recordHar: { path: 'a.har' } } }), /settings: use\.contextOptions\.recordHar\./);
+  assert.throws(() => load({ launchOptions: { slowMo: 1, proxy } }), /settings: use\.launchOptions\.proxy, use\.launchOptions\.slowMo\./);
+  for (const [key, value] of Object.entries({ ...context, recordVideo: { dir: 'a' } })) {
+    assert.throws(() => checkContextOptions({ [key]: value }), new RegExp('Unsupported browser context options: ' + key));
+  }
+  load({ browserName: 'chromium', actionTimeout: 0, trace: 'off', acceptDownloads: true, contextOptions: { bypassCSP: false } });
+  assert.equal(warn.mock.callCount(), 0);
+  load({ trace: 'on', screenshot: 'on', launchOptions: { tracesDir: 'a' } });
+  assert.deepEqual(warn.mock.calls.map(call => call.arguments[0]),
+    ['bloodwright test ignores these config settings: use.screenshot, use.trace, use.launchOptions.tracesDir']);
+
+  const dir = await fixture(t, {
+    'playwright.config.mjs': 'export default {};',
+    'a.spec.mjs': `
+      import { test } from '@playwright/test';
+      test.use({ trace: 'on', browserName: 'chromium' });
+      test('runs', () => {});
+    `,
+    'b.spec.mjs': `import { test } from '@playwright/test';\ntest.use({ bypassCSP: true });\ntest('never runs', () => {});`,
+  });
+  const { stdout, stderr } = await run(dir, 'a.spec.mjs');
+  assert.match(stdout, /1 passed, 0 failed/);
+  assert.match(stderr, /ignores this test\.use\(\) option: trace/);
+  await assert.rejects(run(dir, 'b.spec.mjs'), /Unsupported lightweight runner fixture option: bypassCSP/);
+});
+
+test('use, context and launch options reach the browser', live, async t => {
+  const dir = await fixture(t, {
+    'playwright.config.mjs': `
+      import { devices } from '@playwright/test';
+      export default { projects: [
+        { name: 'options', testMatch: /options/, use: {
+          locale: 'de-DE', offline: true, viewport: { width: 400, height: 700 }, screen: { width: 410, height: 800 },
+          contextOptions: { deviceScaleFactor: 2, hasTouch: true, locale: 'fr-FR' },
+          launchOptions: { args: ['--user-agent=from-launch-args'] },
+        } },
+        { name: 'mobile', testMatch: /mobile/, use: devices['Pixel 5'] },
+      ] };
+    `,
+    'options.spec.mjs': `
+      import assert from 'node:assert/strict';
+      import { test } from '@playwright/test';
+      const read = () => ({ locale: navigator.language, number: (1.5).toLocaleString(), online: navigator.onLine, ratio: devicePixelRatio,
+        touch: navigator.maxTouchPoints > 0, screen: [screen.width, screen.height] });
+      const expected = { locale: 'de-DE', number: '1,5', online: false, ratio: 2, touch: true, screen: [410, 800] };
+      test('fixtures', async ({ page, context }) => {
+        assert.equal(await page.evaluate(() => navigator.userAgent), 'from-launch-args');
+        assert.deepEqual(await page.evaluate(read), expected);
+        assert.deepEqual(await (await context.newPage()).evaluate(read), expected);
+        await page.setViewportSize({ width: 500, height: 600 });
+        assert.deepEqual(await page.evaluate(() => [innerWidth, devicePixelRatio]), [500, 2]);
+      });
+      test.describe('suite', () => {
+        test.use({ locale: 'en-GB', offline: false, deviceScaleFactor: 1, hasTouch: false, screen: undefined });
+        test('overrides', async ({ page }) => {
+          assert.deepEqual(await page.evaluate(read),
+            { locale: 'en-GB', number: '1.5', online: true, ratio: 1, touch: false, screen: [400, 700] });
+        });
+      });
+      test('own context', async ({ browser }) => {
+        const context = await browser.newContext({ locale: 'es-ES', deviceScaleFactor: 3 });
+        assert.deepEqual(await (await context.newPage()).evaluate(() => [navigator.language, devicePixelRatio]), ['es-ES', 3]);
+        await context.close();
+        await assert.rejects(browser.newContext({ bypassCSP: true }), /Unsupported browser context options: bypassCSP/);
+        await assert.rejects(browser.newPage({ recordVideo: { dir: 'a' } }), /recordVideo/);
+      });
+    `,
+    'mobile.spec.mjs': `
+      import assert from 'node:assert/strict';
+      import { devices, test } from '@playwright/test';
+      test('device', async ({ page }) => {
+        const device = devices['Pixel 5'];
+        assert.deepEqual(await page.evaluate(() => [navigator.userAgent, devicePixelRatio, navigator.maxTouchPoints > 0,
+          matchMedia('(pointer: coarse)').matches, screen.orientation.type]),
+        [device.userAgent, device.deviceScaleFactor, true, true, 'portrait-primary']);
+      });
+    `,
+  });
+  for (const workers of ['1', '2']) assert.match((await run(dir, '--workers', workers, '--executable-path', chrome)).stdout, /4 passed, 0 failed/);
+});
+
+test('httpCredentials and navigationTimeout apply from config use and new contexts', live, async t => {
+  const server = createServer((request, response) => {
+    if (request.url === '/slow') return;
+    const allowed = request.headers.authorization === 'Basic ' + Buffer.from('user:pass').toString('base64');
+    response.writeHead(allowed ? 200 : 401, { 'www-authenticate': 'Basic realm="test"' }).end('body');
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const baseURL = 'http://127.0.0.1:' + server.address().port;
+  const dir = await fixture(t, {
+    'playwright.config.mjs': `export default { use: { baseURL: '${baseURL}', httpCredentials: { username: 'user', password: 'pass' }, navigationTimeout: 300 } };`,
+    'auth.spec.mjs': `
+      import assert from 'node:assert/strict';
+      import { test } from '@playwright/test';
+      test('fixtures', async ({ page, request }) => {
+        assert.equal((await page.goto('/')).status(), 200);
+        assert.equal((await request.get('/')).status(), 200);
+        await assert.rejects(page.goto('/slow'), { name: 'TimeoutError' });
+      });
+      test.describe('override', () => {
+        test.use({ httpCredentials: { username: 'user', password: 'wrong' } });
+        test('wrong password', async ({ page }) => { assert.equal((await page.goto('/')).status(), 401); });
+      });
+      test('new context', async ({ browser }) => {
+        const context = await browser.newContext({ httpCredentials: { username: 'user', password: 'pass' } });
+        assert.equal((await (await context.newPage()).goto('${baseURL}/')).status(), 200);
+        await context.close();
+      });
+    `,
+  });
+  assert.match((await run(dir, '--executable-path', chrome)).stdout, /3 passed, 0 failed/);
+});
+
+test('ignoreHTTPSErrors opens a page with a self-signed certificate', live, async t => {
+  const dir = await fixture(t, {
+    'playwright.config.mjs': 'export default {};',
+    'https.spec.mjs': `
+      import assert from 'node:assert/strict';
+      import { test } from '@playwright/test';
+      test('rejected by default', async ({ page }) => { await assert.rejects(page.goto(process.env.ORIGIN), /ERR_CERT/); });
+      test.describe('ignored', () => {
+        test.use({ ignoreHTTPSErrors: true });
+        test('loads', async ({ page, context }) => {
+          await page.goto(process.env.ORIGIN);
+          assert.equal(await page.title(), 'secure');
+          assert.equal((await context.request.get(process.env.ORIGIN)).status(), 200);
+        });
+      });
+      test('rejected again', async ({ page }) => { await assert.rejects(page.goto(process.env.ORIGIN), /ERR_CERT/); });
+    `,
+  });
+  const [key, cert] = [join(dir, 'key.pem'), join(dir, 'cert.pem')];
+  try {
+    await exec('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1', '-subj', '/CN=localhost', '-keyout', key, '-out', cert]);
+  } catch (error) {
+    if (error.code === 'ENOENT') return t.skip('openssl is not installed');
+    throw error;
+  }
+  const server = createSecureServer({ key: await readFile(key), cert: await readFile(cert) }, (_, res) => res.end('<title>secure</title>'));
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => server.close());
+  const { stdout } = await exec(process.execPath, [cli, 'test', '--executable-path', chrome],
+    { cwd: dir, timeout: 30_000, env: { ...process.env, ORIGIN: 'https://localhost:' + server.address().port } });
+  assert.match(stdout, /3 passed, 0 failed/);
 });
 
 test('baseURL fixture reflects config, project and suite use', async t => {
@@ -162,7 +322,7 @@ test('built-in device and browser fixtures reflect effective use', async t => {
   const dir = await fixture(t, {
     'playwright.config.ts': `
       import { devices } from '@playwright/test';
-      export default { projects: [{ name: 'default' }, { name: 'mobile', use: devices['iPhone 13'] }] };
+      export default { projects: [{ name: 'default' }, { name: 'mobile', use: devices['Pixel 5'] }] };
     `,
     'options.spec.ts': `
       import assert from 'node:assert/strict';
@@ -171,15 +331,15 @@ test('built-in device and browser fixtures reflect effective use', async t => {
         assert.deepEqual([isMobile, browserName], JSON.parse(process.env.EXPECTED_DEVICE));
       });
       test.describe('scoped', () => {
-        test.use({ isMobile: false, defaultBrowserType: 'firefox' });
+        test.use({ isMobile: false });
         test('overrides project', ({ isMobile, browserName }) => {
           assert.equal(isMobile, false);
-          assert.equal(browserName, 'firefox');
+          assert.equal(browserName, 'chromium');
         });
       });
     `,
   });
-  for (const [project, expected] of [['default', [false, 'chromium']], ['mobile', [true, 'webkit']]]) {
+  for (const [project, expected] of [['default', [false, 'chromium']], ['mobile', [true, 'chromium']]]) {
     const { stdout } = await exec(process.execPath, [cli, 'test', '--project', project], {
       cwd: dir, timeout: 30_000, env: { ...process.env, EXPECTED_DEVICE: JSON.stringify(expected) },
     });
@@ -378,7 +538,7 @@ test('config discovery loads TypeScript, filters tests and applies project, fixt
         expect(await page.evaluate(() => matchMedia('(prefers-color-scheme: dark)').matches)).toBe(true);
         expect(await page.evaluate(() => matchMedia('(prefers-reduced-motion: reduce)').matches)).toBe(true);
         expect(await page.evaluate(() => localStorage.getItem('role'))).toBe('config');
-        await assert.rejects(expect.poll(() => 0).toBe(1), /Expected polled/);
+        await assert.rejects(expect.poll(() => 0).toBe(1), /Timeout \\d+ms exceeded/);
         expect(info.retry).toBe(1);
       });
       test('smoke independent', ({}, info) => expect(info.retry).toBe(0));

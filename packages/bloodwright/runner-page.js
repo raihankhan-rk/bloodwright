@@ -5,13 +5,12 @@ import { STATUS_CODES } from 'node:http';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { isDeepStrictEqual } from 'node:util';
+import { inspect as formatValue } from 'node:util';
 import { DirectPage, modifierMask } from './direct-session.js';
 import { operationTimeout } from './launcher.js';
 import { matchesAriaSnapshot, parseAriaSnapshot } from './runner-aria.js';
 import { closedMessage, manageListeners, TimeoutError, waitForEvent } from './runner-events.js';
 import { globUrlMatcher, PageRoutes } from './runner-route.js';
-import { assertions } from './runner-config.js';
 import { userAgentMetadata } from './runner-emulation.js';
 import { answerBinding, bindingChannel, disposable, installBinding } from './runner-bindings.js';
 import { Clock } from './runner-clock.js';
@@ -270,7 +269,6 @@ function buildMotionTrackerSource(ev) {
 })()`;
 }
 
-const assertionTimeout = () => assertions.getStore() ?? 5_000;
 const normalize = value => String(value ?? '').replace(/\s+/g, ' ').trim();
 
 function matches(actual, expected, contains = false) {
@@ -295,11 +293,19 @@ export async function within(promise, ms, signal) {
   }
 }
 
+const contextLost = /Could not find object with given id|Cannot find context with|context was destroyed|navigated or closed|No node found for given backend id|Document is not active/i;
+
+/** Resolves with undefined when a navigation replaces the document that the probe was reading. */
+async function unlessNavigated(probe) {
+  try { return await probe(); }
+  catch (error) { if (!contextLost.test(error.message)) throw error; }
+}
+
 // `strict` fails a probe that has not passed by the deadline, for probes that run user code.
-export async function poll(probe, timeout, message, signal, strict = false, intervals) {
+export async function poll(probe, timeout, message, signal, strict = false) {
   const ms = operationTimeout(timeout);
   const deadline = ms ? performance.now() + ms : Infinity;
-  for (let attemptIndex = 0, interval = 8;; attemptIndex++, interval = Math.min(100, interval * 2)) {
+  for (let interval = 8;; interval = Math.min(100, interval * 2)) {
     signal?.throwIfAborted();
     const attempt = probe(deadline - performance.now());
     // A page that is busy or navigating can hold an attempt past the deadline.
@@ -308,8 +314,7 @@ export async function poll(probe, timeout, message, signal, strict = false, inte
     if (result !== undefined && (!strict || performance.now() < deadline)) return result;
     const remaining = deadline - performance.now();
     if (remaining <= 0) break;
-    const pause = intervals ? intervals[attemptIndex] ?? intervals.at(-1) ?? 1_000 : interval;
-    await delay(Math.min(pause, remaining), undefined, { signal });
+    await delay(Math.min(interval, remaining), undefined, { signal });
     if (performance.now() >= deadline) break;
   }
   throw new TimeoutError(typeof message === 'function' ? message() : message);
@@ -416,6 +421,12 @@ async function inspect({ selectors, operation, value, remaining, previous, motio
     }
     return roles[el.tagName];
   }
+  function ariaLevel(el) {
+    const [, native] = /^H([1-6])$/.exec(el.tagName) ?? [];
+    if (native) return Number(native);
+    const level = ['heading', 'listitem', 'row', 'treeitem'].includes(role(el)) ? Number(el.getAttribute('aria-level')) : 0;
+    return Number.isInteger(level) && level > 0 ? level : 0;
+  }
   // Content that the browser skips, as in a closed details element, can still have a size and visible styles.
   const skipped = el => !Element.prototype.checkVisibility.call(el);
   function visible(el) {
@@ -451,7 +462,7 @@ async function inspect({ selectors, operation, value, remaining, previous, motio
   function select(selectors) {
     let nodes = [document];
     for (const selector of selectors) {
-      const { kind, query, index, name, includeHidden } = selector;
+      const { kind, query, index, name, includeHidden, level } = selector;
       if (kind === 'or') {
         nodes = [...new Set([...nodes, ...select(query)])].sort((a, b) => {
           if (a === b) return 0;
@@ -490,6 +501,7 @@ async function inspect({ selectors, operation, value, remaining, previous, motio
       } else {
         nodes = [...new Set(nodes.flatMap(el => queryOpenRoots(el, '*')))].filter(el => {
           if (kind === 'role') return role(el) === query && (includeHidden || !ariaHidden(el))
+            && (level === undefined || ariaLevel(el) === level)
             && (!name || match(accessibleName(el, query), name));
           if (kind === 'label') return match(label(el), query) && (el.labels?.length
             || el.hasAttribute('aria-label') || el.hasAttribute('aria-labelledby'));
@@ -1590,7 +1602,7 @@ export class Page extends DirectPage {
       this.#observe(method, params, sessionId, worker);
     });
     Object.assign(this.keyboard, {
-      insertText: text => this.send('Input.insertText', { text }),
+      insertText: text => this.#insertText(text),
       type: async (text, { delay: pause = 0, signal = this.signal } = {}) => {
         for (const char of text) {
           signal?.throwIfAborted();
@@ -1744,6 +1756,17 @@ export class Page extends DirectPage {
   frames() { return [this.mainFrame(), ...this.#childFrames.values()]; }
   evaluateHandle(expression, arg) { return this.mainFrame().evaluateHandle(expression, arg); }
 
+  // Chrome never answers when a navigation to another process replaces the document that was getting the text.
+  async #insertText(text) {
+    const { promise: navigated, resolve } = Promise.withResolvers();
+    const onProtocol = (method, params) => {
+      if (method === 'Page.frameNavigated' && !params.frame.parentId) resolve();
+    };
+    this.on('protocol', onProtocol);
+    try { await Promise.race([this.send('Input.insertText', { text }), navigated]); }
+    finally { this.off('protocol', onProtocol); }
+  }
+
   get clock() { return this.#clock; }
   get signal() { return this.getScope()?.signal; }
 
@@ -1771,9 +1794,7 @@ export class Page extends DirectPage {
       const viewport = options.viewport === undefined ? { width: 1280, height: 720 } : options.viewport;
       page.#viewport = viewport && { width: viewport.width, height: viewport.height };
       const commands = [['Runtime.enable', {}], ['Network.enable', {}], ['Log.enable', {}], ['Emulation.setFocusEmulationEnabled', { enabled: true }]];
-      if (viewport) commands.push(['Emulation.setDeviceMetricsOverride', {
-        ...viewport, deviceScaleFactor: 1, mobile: false,
-      }]);
+      if (viewport) commands.push(['Emulation.setDeviceMetricsOverride', page.metrics(viewport)]);
       const { colorScheme, reducedMotion } = options;
       if (colorScheme !== undefined || reducedMotion !== undefined) {
         if (colorScheme !== undefined) page.media.colorScheme = colorScheme;
@@ -2083,7 +2104,18 @@ export class Page extends DirectPage {
     return this.#frameContexts.get(key);
   }
 
-  async inspect(args, { returnByValue = true, userGesture = true } = {}) {
+  // One-shot reads have no retry loop of their own, and a redirect can replace several documents in a row.
+  async inspect(args, options) {
+    for (let attempt = 1; ; attempt++) {
+      try { return await this.#inspect(args, options); }
+      catch (error) {
+        if (attempt === 10 || this.isClosed() || !contextLost.test(error.message)) throw error;
+        await delay(attempt, undefined, { signal: this.signal });
+      }
+    }
+  }
+
+  async #inspect(args, { returnByValue = true, userGesture = true } = {}) {
     const payload = this.#motionPromise ? { ...args, motionEv: this.#motionEv } : args;
     if (hasFrameSelector(args.selectors)) {
       return inspectAcrossFrames(this, payload, { returnByValue, userGesture }, { inspectSource, decode: remoteValue, thrown });
@@ -2157,7 +2189,7 @@ export class Page extends DirectPage {
   async setViewportSize({ width, height }) {
     this.#tainted = true;
     this.#viewport = { width, height };
-    await this.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
+    await this.send('Emulation.setDeviceMetricsOverride', this.metrics({ width, height }));
   }
 
   async addInitScript(script, arg) {
@@ -2226,10 +2258,23 @@ export class Page extends DirectPage {
     void answerBinding(this, name => this.#bindings.get(name) ?? this.context().bindings.get(name), params, sessionId);
   }
 
+  metrics({ width, height }) {
+    const { deviceScaleFactor = 1, isMobile, screen = { width, height } } = this.options;
+    const landscape = width > height;
+    return {
+      width, height, deviceScaleFactor, mobile: Boolean(isMobile), screenWidth: screen.width, screenHeight: screen.height,
+      screenOrientation: isMobile && !landscape ? { angle: 0, type: 'portraitPrimary' } : { angle: isMobile ? 90 : 0, type: 'landscapePrimary' },
+    };
+  }
+
   frameCommands() {
-    const { userAgent, isMobile, javaScriptEnabled } = this.options;
+    const { userAgent, locale, isMobile, hasTouch, ignoreHTTPSErrors, javaScriptEnabled } = this.options;
     return [
-      ...(userAgent === undefined ? [] : [['Emulation.setUserAgentOverride', { userAgent, userAgentMetadata: userAgentMetadata(userAgent, isMobile) }]]),
+      ...(userAgent === undefined && !locale ? [] : [['Emulation.setUserAgentOverride',
+        { userAgent: userAgent ?? '', acceptLanguage: locale, userAgentMetadata: userAgentMetadata(userAgent, isMobile) }]]),
+      ...(locale ? [['Emulation.setLocaleOverride', { locale }]] : []),
+      ...(hasTouch ? [['Emulation.setTouchEmulationEnabled', { enabled: true }]] : []),
+      ...(ignoreHTTPSErrors ? [['Security.setIgnoreCertificateErrors', { ignore: true }]] : []),
       ...(javaScriptEnabled === false ? [['Emulation.setScriptExecutionDisabled', { value: true }]] : []),
       ...(this.#geolocation ? [['Emulation.setGeolocationOverride', this.#geolocation]] : []),
       ...[...this.#documentScripts].flatMap(({ source, commands }) => [...commands, ['Page.addScriptToEvaluateOnNewDocument', { source }]]),
@@ -2450,11 +2495,7 @@ export class Page extends DirectPage {
       if (!['load', 'domcontentloaded', 'networkidle'].includes(state)) throw new TypeError('Unknown load state: ' + state);
       if (state === 'networkidle') await this.#ensureNetwork();
       await poll(async () => {
-        let ready;
-        try { ready = await this.evaluate('document.readyState'); }
-        catch (error) {
-          if (!/context was destroyed|Cannot find context|navigated or closed/i.test(error.message)) throw error;
-        }
+        const ready = await unlessNavigated(() => this.evaluate('document.readyState'));
         if (state === 'load') return ready === 'complete' || undefined;
         if (state === 'domcontentloaded') return (this.#domContentLoaded || ready === 'complete') || undefined;
         if (ready !== 'complete') return;
@@ -2601,8 +2642,8 @@ export class Locator {
   locator(css, options) { return compileSelector(this.page, this.selectors, css, options); }
   frameLocator(selector) { return this.#add('css', selector).contentFrame(); }
   contentFrame() { return new FrameLocator(this.page, this.selectors); }
-  getByRole(role, { name, exact, includeHidden } = {}) {
-    return this.#add('role', role, { name: name === undefined ? undefined : textQuery(name, exact), includeHidden });
+  getByRole(role, { name, exact, includeHidden, level } = {}) {
+    return this.#add('role', role, { name: name === undefined ? undefined : textQuery(name, exact), includeHidden, level });
   }
   getByLabel(text, { exact } = {}) { return this.#add('label', textQuery(text, exact)); }
   getByText(text, { exact } = {}) { return this.#add('text', textQuery(text, exact)); }
@@ -2627,7 +2668,7 @@ export class Locator {
   #retry(probe, timeout, step, handlers = true) {
     return poll(async remaining => {
       if (this.page.hasLocatorHandlers && handlers) await this.page.runLocatorHandlers(remaining);
-      const state = this.#unique(await probe(remaining));
+      const state = this.#unique(await unlessNavigated(() => probe(remaining)) ?? { reason: 'page navigated' });
       step.reason = state.reason ?? (state.count === 0 ? 'element not found' : undefined);
       return step.reason === undefined ? state : undefined;
     }, timeout, () => 'Timed out waiting for ' + step.label + ': ' + (step.reason ?? 'the page did not respond'), this.page.signal);
@@ -2819,7 +2860,7 @@ export class Locator {
       if (typeof value !== 'string') throw new TypeError('Locator.fill expects a string');
       const state = await this.#find('fill', value, options, step);
       if (state.assigned) return;
-      if (value) await this.page.send('Input.insertText', { text: value });
+      if (value) await this.page.keyboard.insertText(value);
       else await this.page.press('Backspace');
     });
   }
@@ -2943,182 +2984,9 @@ export class FrameLocator {
   getByTestId(id) { return this.#inside().getByTestId(id); }
 }
 
-const sync = {
-  toBe: Object.is,
-  toEqual: (actual, expected) => equals(actual, expected),
-  toContain: (actual, expected) => actual.includes(expected),
-  toBeTruthy: Boolean,
-  toBeFalsy: actual => !actual,
-  toMatch: (actual, expected) => expected instanceof RegExp ? new RegExp(expected).test(actual) : actual.includes(expected),
-  toHaveLength: (actual, expected) => actual.length === expected,
-  toHaveProperty: (actual, keyPath, ...expected) => {
-    const path = parsePropertyPath(keyPath);
-    if (!path.length) return false;
-    let value = actual;
-    for (const key of path) {
-      if (value === null || value === undefined || !(key in Object(value))) return false;
-      value = value[key];
-    }
-    return expected.length === 0 || equals(value, expected[0]);
-  },
-  toBeNull: actual => actual === null,
-  toBeDefined: actual => actual !== undefined,
-  toBeUndefined: actual => actual === undefined,
-  toBeNaN: Number.isNaN,
-  toBeInstanceOf: (actual, expected) => actual instanceof expected,
-  toStrictEqual: isDeepStrictEqual,
-  toBeGreaterThan: (actual, expected) => numeric(actual) > numeric(expected),
-  toBeGreaterThanOrEqual: (actual, expected) => numeric(actual) >= numeric(expected),
-  toBeLessThan: (actual, expected) => numeric(actual) < numeric(expected),
-  toBeLessThanOrEqual: (actual, expected) => numeric(actual) <= numeric(expected),
-  toBeCloseTo: (actual, expected, numDigits = 2) => {
-    if (typeof actual !== 'number' || typeof expected !== 'number') throw new TypeError('toBeCloseTo expects numbers');
-    if (actual === expected && !Number.isFinite(actual)) return true;
-    return Math.abs(actual - expected) < 10 ** -numDigits / 2;
-  },
-  toThrow: (actual, expected) => {
-    if (typeof actual !== 'function') throw new TypeError('toThrow expects a function');
-    try { actual(); }
-    catch (error) {
-      const message = error?.message ?? String(error);
-      if (expected === undefined) return true;
-      if (typeof expected === 'string') return message.includes(expected);
-      if (expected instanceof RegExp) return new RegExp(expected).test(message);
-      if (typeof expected === 'function') return error instanceof expected;
-      if (expected instanceof Error) return message === expected.message;
-      throw new TypeError('Invalid toThrow expectation');
-    }
-    return false;
-  },
-  toMatchObject: (actual, expected) => {
-    const asymmetric = matchesAsymmetric(actual, expected);
-    if (asymmetric !== undefined) return asymmetric;
-    if (!actual || typeof actual !== 'object' || !expected || typeof expected !== 'object') {
-      throw new TypeError('toMatchObject expects objects');
-    }
-    return matchesObject(actual, expected);
-  },
-};
+const format = value => value instanceof RegExp ? String(value) : JSON.stringify(value) ?? String(value);
 
-function parsePropertyPath(keyPath) {
-  if (Array.isArray(keyPath)) return keyPath.map(String);
-  if (typeof keyPath !== 'string') throw new TypeError('toHaveProperty expects a string or array key path');
-  if (keyPath === '') return [''];
-  const keys = [];
-  let i = 0;
-  while (i < keyPath.length) {
-    if (keyPath[i] === '.') { i++; continue; }
-    if (keyPath[i] === '[') {
-      i++;
-      const quote = keyPath[i] === '"' || keyPath[i] === "'" ? keyPath[i++] : '';
-      let key = '';
-      while (i < keyPath.length) {
-        if (quote && keyPath[i] === '\\' && i + 1 < keyPath.length) { key += keyPath[++i]; i++; }
-        else if (quote ? keyPath[i] === quote : keyPath[i] === ']') break;
-        else key += keyPath[i++];
-      }
-      if (quote && keyPath[i] === quote) i++;
-      if (keyPath[i] === ']') i++;
-      keys.push(key);
-    } else {
-      let key = '';
-      while (i < keyPath.length && keyPath[i] !== '.' && keyPath[i] !== '[') key += keyPath[i++];
-      keys.push(key);
-    }
-  }
-  return keys;
-}
-
-function numeric(value) {
-  if (typeof value !== 'number' && typeof value !== 'bigint') throw new TypeError('Expected a number: ' + format(value));
-  return value;
-}
-
-const enumerableKeys = value => Reflect.ownKeys(value)
-  .filter(key => Object.prototype.propertyIsEnumerable.call(value, key));
-
-const isString = value => Object.prototype.toString.call(value) === '[object String]';
-
-class StringContaining {
-  constructor(sample) {
-    if (!isString(sample)) throw new TypeError('stringContaining expects a string');
-    this.sample = sample;
-  }
-
-  asymmetricMatch(value) {
-    return isString(value) && String.prototype.includes.call(value, this.sample);
-  }
-}
-
-class ArrayContaining {
-  constructor(sample) {
-    this.sample = sample;
-  }
-
-  asymmetricMatch(value) {
-    if (!Array.isArray(this.sample)) throw new TypeError('arrayContaining expects an array');
-    return this.sample.length === 0 || Array.isArray(value)
-      && this.sample.every(item => value.some(candidate => equals(candidate, item)));
-  }
-}
-
-function matchesAsymmetric(actual, expected) {
-  const left = typeof actual?.asymmetricMatch === 'function';
-  const right = typeof expected?.asymmetricMatch === 'function';
-  if (left !== right) return right ? expected.asymmetricMatch(actual) : actual.asymmetricMatch(expected);
-}
-
-// As in Playwright, undefined properties, array holes, and object types do not count.
-function equals(actual, expected, comparing = new Map()) {
-  const asymmetric = matchesAsymmetric(actual, expected);
-  if (asymmetric !== undefined) return asymmetric;
-  const type = Object.prototype.toString.call(expected);
-  if (Object.prototype.toString.call(actual) !== type || !['[object Array]', '[object Object]'].includes(type)) {
-    return isDeepStrictEqual(actual, expected);
-  }
-  if (comparing.has(actual)) return comparing.get(actual) === expected;
-  comparing.set(actual, expected);
-  const pass = type === '[object Array]'
-    ? actual.length === expected.length
-      && Array.from(expected).every((item, index) => equals(actual[index], item, comparing))
-    : [...new Set([...enumerableKeys(actual), ...enumerableKeys(expected)])]
-      .every(key => equals(actual[key], expected[key], comparing));
-  comparing.delete(actual);
-  return pass;
-}
-
-function matchesObject(actual, expected) {
-  const asymmetric = matchesAsymmetric(actual, expected);
-  if (asymmetric !== undefined) return asymmetric;
-  if (Array.isArray(expected)) {
-    return Array.isArray(actual) && actual.length === expected.length
-      && expected.every((item, index) => matchesObject(actual[index], item));
-  }
-  if (Object.prototype.toString.call(expected) !== '[object Object]') return isDeepStrictEqual(actual, expected);
-  return Boolean(actual) && typeof actual === 'object' && enumerableKeys(expected)
-    .every(key => key in actual && matchesObject(actual[key], expected[key]));
-}
-const format = (value) => value instanceof RegExp ? String(value)
-  : JSON.stringify(value, (_, item) => typeof item === 'bigint' ? item + 'n' : item instanceof RegExp ? String(item) : item) ?? String(value);
-
-async function toPass(callback, negated, signal, { timeout = 0, intervals = [100, 250, 500, 1_000] } = {}) {
-  let failed = false, lastError;
-  await poll(async () => {
-    try {
-      await callback();
-      return !negated || undefined;
-    } catch (error) {
-      failed = true;
-      lastError = error;
-      return negated || undefined;
-    }
-  }, timeout, () => {
-    if (failed && !negated) throw lastError;
-    return 'Timed out waiting for callback ' + (negated ? 'not toPass' : 'toPass');
-  }, signal, true, intervals);
-}
-
-export function expect(actual, negated = false, signal) {
+function bindWebMatchers(actual, negated, defaultTimeout) {
   const locator = actual instanceof Locator;
   const page = actual instanceof Page ? actual : locator ? actual.page : undefined;
   const message = (name, expected) => 'Expected ' + (locator ? 'locator' : page ? 'page' : format(actual))
@@ -3127,9 +2995,9 @@ export function expect(actual, negated = false, signal) {
     const scope = page.getScope();
     return page.trackStep('expect(' + (locator ? 'locator' : 'page') + ').' + name + '()', () => poll(async remaining => {
       if (page.hasLocatorHandlers) await page.runLocatorHandlers(remaining);
-      const pass = await probe();
+      const pass = await unlessNavigated(probe);
       return pass !== undefined && Boolean(pass) !== negated || undefined;
-    }, timeout ?? assertionTimeout(), message(name, expected), scope?.signal).catch(error => {
+    }, timeout ?? defaultTimeout, message(name, expected), scope?.signal).catch(error => {
       if (!scope?.finished) throw error;
     }));
   }
@@ -3141,13 +3009,6 @@ export function expect(actual, negated = false, signal) {
     return result.count ? probe(result) : undefined;
   }
   return {
-    get not() { return expect(actual, !negated, signal); },
-    ...Object.fromEntries(Object.entries(sync).map(([name, probe]) => [name, (...args) => {
-      if (Boolean(probe(actual, ...args)) === negated) {
-        throw new Error(message(name, args.length > 1 ? args : args[0]));
-      }
-    }])),
-    ...(typeof actual === 'function' ? { toPass: options => toPass(actual, negated, signal, options) } : {}),
     ...(locator ? {
       toBeAttached: ({ attached = true, timeout } = {}) => retry('toBeAttached', attached, timeout, async () => {
         const { count } = await actual.inspect('state');
@@ -3207,25 +3068,25 @@ export function expect(actual, negated = false, signal) {
   };
 }
 
-function pollValue(probe, options, negated) {
-  const { timeout = assertionTimeout(), message } = options;
-  return {
-    get not() { return pollValue(probe, options, !negated); },
-    ...Object.fromEntries(Object.entries(sync).map(([name, matcher]) => [name, async (...args) => {
-      let actual;
-      await poll(async () => {
-        actual = await probe();
-        try { return Boolean(matcher(actual, ...args)) !== negated || undefined; }
-        catch { return undefined; }
-      }, timeout, () => (message ? message + ': ' : '') + 'Expected polled ' + format(actual) + ' '
-        + (negated ? 'not ' : '') + name + (args.length === 0 ? '' : ' ' + format(args.length > 1 ? args : args[0])), undefined, true);
-    }])),
-  };
-}
+const pageMatcherNames = ['toHaveTitle', 'toHaveURL'];
+const locatorMatcherNames = Object.keys(bindWebMatchers(new Locator(), false, 0));
 
-expect.poll = (probe, options = {}) => pollValue(probe, options, false);
-expect.stringContaining = sample => new StringContaining(sample);
-expect.arrayContaining = sample => new ArrayContaining(sample);
+export const webMatchers = Object.fromEntries([...pageMatcherNames, ...locatorMatcherNames].map(name => [name, async function (actual, ...args) {
+  const [type, label] = pageMatcherNames.includes(name) ? [Page, 'Page'] : [Locator, 'Locator'];
+  if (!(actual instanceof type)) {
+    const received = actual !== null && typeof actual === 'object'
+      ? actual.constructor?.name + ' ' + formatValue(actual) : String(actual);
+    throw new Error(name + ' can be only used with ' + label + ' object, was called with ' + received);
+  }
+  const { page } = actual instanceof Page ? { page: actual } : actual;
+  try {
+    await bindWebMatchers(actual, this.isNot, this.timeout)[name](...args);
+    return { pass: !this.isNot, message: () => '' };
+  } catch (error) {
+    page.signal?.throwIfAborted();
+    return { pass: this.isNot, message: () => error.message };
+  }
+}]));
 
 function compareTexts(actual, expected, contains) {
   if (!contains) return actual.length === expected.length && expected.every((text, index) => matches(actual[index], text));

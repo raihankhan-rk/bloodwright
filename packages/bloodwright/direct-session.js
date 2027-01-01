@@ -340,6 +340,8 @@ export class DirectPage extends EventEmitter {
       const outcome = results[i];
       if (outcome.status === 'rejected') {
         if (i === 3 && outcome.reason?.code === -32601) continue;
+        // Pages that share a renderer share the locale, and Chrome refuses to set it twice.
+        if (batch[i][0] === 'Emulation.setLocaleOverride' && /already in effect/.test(outcome.reason?.message)) continue;
         throw outcome.reason;
       }
     }

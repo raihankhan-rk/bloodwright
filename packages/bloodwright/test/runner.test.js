@@ -1,16 +1,17 @@
 import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
-import { once } from 'node:events';
+import { EventEmitter, once } from 'node:events';
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { test } from 'node:test';
-import { setTimeout as delay } from 'node:timers/promises';
+import { setImmediate, setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { expect, Page } from 'bloodwright-core/runner';
+import { watchTargets } from '../runner-targets.js';
 
 const exec = promisify(execFile);
 const cli = fileURLToPath(new URL('../cli.js', import.meta.url));
@@ -718,32 +719,39 @@ test('runner locator timeouts distinguish missing, invisible, disabled, and cove
 
 test('runner pipelines independent session setup only after creating and attaching the page', async () => {
   const calls = [];
-  const client = {
-    on() {},
-    off() {},
+  const client = Object.assign(new EventEmitter(), {
     send(method, params, sessionId) {
       const pending = Promise.withResolvers();
       calls.push({ method, params, sessionId, ...pending });
       return pending.promise;
     },
-  };
+  });
   const opening = Page.create(client, 'context', { colorScheme: 'dark' }, () => undefined);
-  assert.deepEqual(calls.map(call => call.method), ['Target.createTarget']);
-  assert.equal(calls[0].params.browserContextId, 'context');
-  calls[0].resolve({ targetId: 'target' });
-  await Promise.resolve();
-  assert.deepEqual(calls.map(call => call.method), ['Target.createTarget', 'Target.attachToTarget']);
-  calls[1].resolve({ sessionId: 'session' });
-  await Promise.resolve();
+  assert.deepEqual(calls.map(call => call.method), ['Target.setAutoAttach']);
+  calls[0].resolve({});
+  await setImmediate();
+  assert.deepEqual(calls.map(call => call.method), ['Target.setAutoAttach', 'Target.createTarget']);
+  assert.equal(calls[1].params.browserContextId, 'context');
+  calls[1].resolve({ targetId: 'target' });
+  await setImmediate();
+  assert.equal(calls.length, 2);
+  watchTargets(client).watch('context', () => {});
+  client.emit('event', { method: 'Target.attachedToTarget', params: {
+    sessionId: 'session', targetInfo: { targetId: 'target', browserContextId: 'context', url: '' },
+  } });
+  await setImmediate();
   const commands = calls.slice(2);
   assert.deepEqual(commands.map(call => call.method), [
     'Page.enable', 'Page.setLifecycleEventsEnabled', 'Page.getFrameTree', 'Target.setAutoAttach', 'Runtime.enable',
-    'Emulation.setFocusEmulationEnabled',
+    'Network.enable', 'Log.enable', 'Emulation.setFocusEmulationEnabled',
     'Emulation.setDeviceMetricsOverride', 'Emulation.setEmulatedMedia',
   ]);
   assert(commands.every(call => call.sessionId === 'session'));
   for (const call of commands) call.resolve(call.method === 'Page.getFrameTree'
     ? { frameTree: { frame: { id: 'main', url: 'about:blank' } } } : {});
+  await setImmediate();
+  assert.deepEqual(calls.slice(2 + commands.length).map(call => call.method), ['Runtime.runIfWaitingForDebugger']);
+  calls.at(-1).resolve({});
   const page = await opening;
   assert.equal(page.url(), 'about:blank');
   page.dispose();

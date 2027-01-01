@@ -126,6 +126,7 @@ ExpectMatcherUtils.printExpected
 ExpectMatcherUtils.printReceived
 ExpectMatcherUtils.printWithType
 ExpectMatcherUtils.stringify
+FileChooser.element
 FileChooser.isMultiple
 FileChooser.page
 FileChooser.setFiles
@@ -134,10 +135,13 @@ Fixture.context
 Fixture.page
 Fixture.request
 Frame.childFrames
+Frame.evaluate
+Frame.evaluateHandle
 Frame.isDetached
 Frame.name
 Frame.page
 Frame.parentFrame
+Frame.waitForFunction
 FrameLocator.first
 FrameLocator.frameLocator
 FrameLocator.getByLabel
@@ -175,6 +179,14 @@ Isolation.exit
 Isolation.leaked-context
 Isolation.timeout-pending-action
 Isolation.unhandled-rejection
+JSHandle.[Symbol.asyncDispose]
+JSHandle.asElement
+JSHandle.dispose
+JSHandle.evaluate
+JSHandle.evaluateHandle
+JSHandle.getProperties
+JSHandle.getProperty
+JSHandle.jsonValue
 Keyboard.insertText
 Keyboard.press
 Keyboard.type
@@ -190,8 +202,10 @@ Locator.allTextContents
 Locator.boundingBox
 Locator.contentFrame
 Locator.count
+Locator.elementHandles
 Locator.evaluate
 Locator.evaluateAll
+Locator.evaluateHandle
 Locator.first
 Locator.frameLocator
 Locator.getByLabel
@@ -227,6 +241,8 @@ Page.bringToFront
 Page.close
 Page.content
 Page.context
+Page.evaluate
+Page.evaluateHandle
 Page.event:close
 Page.event:console
 Page.event:crash
@@ -264,6 +280,7 @@ Page.unrouteAll
 Page.url
 Page.viewportSize
 Page.waitForEvent
+Page.waitForFunction
 Page.waitForLoadState
 Page.waitForResponse
 Page.waitForTimeout

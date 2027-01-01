@@ -13,7 +13,7 @@ const bloodwright = join(packageDir, 'cli.js');
 const playwright = createRequire(import.meta.url).resolve('@playwright/test/cli');
 
 // Playwright needs a path, while BLOODWRIGHT_TEST_CHROME may be a command name.
-const onPath = command => command.includes('/') ? command
+export const onPath = command => command.includes('/') ? command
   : process.env.PATH.split(delimiter).map(dir => join(dir, command)).find(existsSync) ?? command;
 
 /** Runs one spec on Playwright Test and on `bloodwright test` in the same Chrome, and requires both to pass. */

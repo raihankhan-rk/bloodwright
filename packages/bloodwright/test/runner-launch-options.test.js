@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
-import { passesOnBothTools } from './fixtures/both-tools.js';
+import { onPath, passesOnBothTools } from './fixtures/both-tools.js';
 
 const exec = promisify(execFile);
 const cli = fileURLToPath(new URL('../cli.js', import.meta.url));
@@ -29,7 +29,7 @@ const run = (cwd, ...args) => exec(process.execPath, [cli, 'test', ...args], { c
 test('test.use({ launchOptions }) starts the browser with those options', live,
   t => passesOnBothTools(t, `
     import { test, expect } from '@playwright/test';
-    test.use({ launchOptions: { args: ['--user-agent=from-file'] } });
+    test.use({ launchOptions: { executablePath: ${JSON.stringify(onPath(chrome))}, args: ['--user-agent=from-file'] } });
     test('user agent', async ({ page }) => {
       expect(await page.evaluate(() => navigator.userAgent)).toBe('from-file');
     });
@@ -53,7 +53,7 @@ test("a file's launchOptions replaces the config's headless too", live, async t 
 test('test.use({ channel }) picks the browser channel for the file', live,
   t => passesOnBothTools(t, `
     import { test, expect } from '@playwright/test';
-    test.use({ channel: 'chromium', launchOptions: { args: ['--user-agent=from-file'] } });
+    test.use({ channel: 'chromium', launchOptions: { executablePath: ${JSON.stringify(onPath(chrome))}, args: ['--user-agent=from-file'] } });
     test('user agent', async ({ page }) => {
       expect(await page.evaluate(() => navigator.userAgent)).toBe('from-file');
     });

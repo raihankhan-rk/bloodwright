@@ -1091,7 +1091,7 @@ test('runner shards selected tests over two child processes and reports assertio
   await assert.rejects(run(path, '--workers', '2', '--executable-path', executablePath), error => {
     assert.equal(error.code, 1);
     assert.match(error.stderr, /FAIL .*focused › fails/);
-    assert.match(error.stderr, /toHaveText "missing"/);
+    assert.match(error.stderr, /Expected: "missing"/);
     assert.match(error.stdout, /1 passed, 1 failed, 2 skipped/);
     assert.equal(new Set([...error.stdout.matchAll(/worker=(\d+)/g)].map(match => match[1])).size, 2);
     return true;

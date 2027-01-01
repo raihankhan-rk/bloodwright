@@ -148,7 +148,7 @@ test('held modifiers and locator pointer options reach mouse and key events', li
       assert.deepEqual([positioned.offsetX, positioned.offsetY], [3, 5]);
       assert.equal(process.platform === 'darwin' ? positioned.metaKey : positioned.ctrlKey, true);
       await assert.rejects(button.click({ modifiers: ['mystery'] }), /Unknown key modifier/);
-      await assert.rejects(expect(button).toHaveText(/missing/i, { timeout: 40 }), /toHaveText \\/missing\\/i/);
+      await assert.rejects(expect(button).toHaveText(/missing/i, { timeout: 40 }), /Expected pattern: \\/missing\\/i/);
     });
   `);
   assert.match((await run(path, '--executable-path', executablePath)).stdout, /1 passed, 0 failed, 0 skipped/);
@@ -951,7 +951,7 @@ test('runner locators support attachment, indexed lists, sequential keys, and fi
       await expect(missing).toBeAttached({ attached: false });
       await expect(items.first()).toBeAttached();
       await expect(items.first()).not.toBeAttached({ attached: false });
-      await assert.rejects(expect(items).toBeAttached(), /strict mode violation: locator resolved to 2 elements/);
+      await assert.rejects(expect(items).toBeAttached(), /strict mode violation: locator\\('li'\\) resolved to 2 elements/);
       await assert.rejects(expect(missing).toBeAttached({ timeout: 25 }), /toBeAttached/);
       const listed = await items.all();
       expect(await Promise.all(listed.map(item => item.textContent()))).toEqual(['first', 'second']);

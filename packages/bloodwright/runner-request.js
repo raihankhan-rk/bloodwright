@@ -120,15 +120,16 @@ function send(url, { method, headers, body, signal, ignoreHTTPSErrors }) {
   });
 }
 
-class APIResponse {
+export class APIResponse {
   #body;
-  constructor(url, res, body, release) {
+  constructor(url, res, body, release, fetchLog) {
     this.responseURL = url.href;
     this.responseStatus = res.statusCode;
     this.responseStatusText = res.statusMessage;
     this.rawHeaders = res.rawHeaders;
     this.#body = body;
     this.release = release;
+    this.fetchLog = fetchLog;
   }
 
   ok() { return this.status() >= 200 && this.status() < 300; }
@@ -209,6 +210,7 @@ export class APIRequestContext {
     if (initial?.send === 'always') authorize(initial);
     let body = await requestBody(options, headers);
     let count = 0, retries = 0;
+    const log = [];
     for (;;) {
       signal.throwIfAborted();
       if (!['http:', 'https:'].includes(url.protocol)) throw new TypeError('Expected an HTTP(S) URL');
@@ -218,6 +220,7 @@ export class APIRequestContext {
         const matching = cookies.filter(cookie => matchesCookie(url, cookie)).sort((a, b) => b.path.length - a.path.length);
         if (matching.length) outgoing.set('cookie', matching.map(({ name, value }) => name + '=' + value).join('; '));
       }
+      log.push(`→ ${method} ${url}`, ...[...outgoing].map(([name, value]) => `  ${name}: ${value}`));
       const { res, body: bytes } = await send(url, { method, headers: outgoing, body, signal,
         ignoreHTTPSErrors: options.ignoreHTTPSErrors ?? this.#options.ignoreHTTPSErrors }).catch(async error => {
         if (error.code !== 'ECONNRESET' || retries >= maxRetries) throw error;
@@ -225,6 +228,8 @@ export class APIRequestContext {
         return {};
       });
       if (!res) continue;
+      log.push(`← ${res.statusCode} ${res.statusMessage}`);
+      for (let i = 0; i < res.rawHeaders.length; i += 2) log.push(`  ${res.rawHeaders[i].toLowerCase()}: ${res.rawHeaders[i + 1]}`);
       signal.throwIfAborted();
       const cookies = (res.headers['set-cookie'] ?? []).map(line => parseCookie(line, url)).filter(Boolean);
       if (cookies.length) {
@@ -256,7 +261,7 @@ export class APIRequestContext {
       if ((options.failOnStatusCode ?? this.#options.failOnStatusCode) && (res.statusCode < 200 || res.statusCode >= 400)) {
         throw new Error(method + ' ' + url + ': ' + res.statusCode + ' ' + res.statusMessage);
       }
-      const response = new APIResponse(url, res, bytes, item => this.#responses.delete(item));
+      const response = new APIResponse(url, res, bytes, item => this.#responses.delete(item), log);
       this.#responses.add(response);
       return response;
     }

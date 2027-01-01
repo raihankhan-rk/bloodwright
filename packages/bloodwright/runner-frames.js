@@ -2,14 +2,17 @@ export function hasFrameSelector(selectors) {
   return selectors.some(s => s.kind === 'frame' || (s.kind === 'or' && hasFrameSelector(s.query)));
 }
 
-function isTransientFrameError(error) {
+export function isTransientFrameError(error) {
   return /Could not find object with given id|Cannot find context with|Execution context was destroyed|No frame for given id|Frame with the given id|Ref frame is no longer attached|Session with given id not found|Target closed/i.test(error?.message ?? '');
 }
+
+// Operations that answer with one item for each element.
+const listOperations = new Set(['texts', 'expect-all']);
 
 function emptyResult(operation, returnByValue) {
   if (!returnByValue) return { value: 0 };
   if (operation === 'count') return 0;
-  if (operation === 'texts' || operation === 'classes') return [];
+  if (listOperations.has(operation)) return [];
   if (operation === 'state') return { count: 0, visible: false };
   return { count: 0 };
 }
@@ -133,7 +136,7 @@ function splitFrameSegments(selectors) {
 }
 
 export async function inspectAcrossFrames(page, args, { returnByValue = true, userGesture = true }, helpers) {
-  const { inspectSource, decode, thrown } = helpers;
+  const { source, decode, thrown } = helpers;
   const toRelease = [];
 
   async function resolveContextId(frameCtx, wantMainWorld) {
@@ -169,7 +172,7 @@ export async function inspectAcrossFrames(page, args, { returnByValue = true, us
     const payload = frameMeta ? { ...frameArgs, frame: frameMeta } : frameArgs;
     const contextId = await resolveContextId(frameCtx, !byValue);
     const params = {
-      expression: inspectSource + '(' + JSON.stringify(payload) + ')',
+      expression: source.script + '(' + JSON.stringify(payload) + ')',
       awaitPromise: true,
       returnByValue: byValue,
       userGesture: gesture,
@@ -335,9 +338,9 @@ export async function inspectAcrossFrames(page, args, { returnByValue = true, us
           .catch(error => { if (isTransientFrameError(error)) return 0; throw error; })));
       return counts.reduce((sum, n) => sum + n, 0);
     }
-    if (operation === 'texts' || operation === 'classes') {
+    if (listOperations.has(operation)) {
       const parts = await Promise.all(frames.map(f =>
-        evalInspect(f, { selectors: tail, operation }, { byValue: true, gesture: false })
+        evalInspect(f, { ...extraArgs, selectors: tail, operation }, { byValue: true, gesture: false })
           .catch(error => { if (isTransientFrameError(error)) return []; throw error; })));
       return parts.flat();
     }
@@ -398,8 +401,8 @@ export async function inspectAcrossFrames(page, args, { returnByValue = true, us
           const counts = await Promise.all(branches.map(b => runBranch(b, 'count', {}, { returnByValue: true, userGesture: false })));
           return counts.reduce((sum, n) => sum + n, 0);
         }
-        if (operation === 'texts' || operation === 'classes') {
-          const parts = await Promise.all(branches.map(b => runBranch(b, operation, {}, { returnByValue: true, userGesture: false })));
+        if (listOperations.has(operation)) {
+          const parts = await Promise.all(branches.map(b => runBranch(b, operation, extraArgs, { returnByValue: true, userGesture: false })));
           return parts.flat();
         }
         if (operation === 'state') {

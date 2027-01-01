@@ -257,7 +257,7 @@ test('page.waitForResponse matches by URL, glob, RegExp and predicate and reads 
       const res = await wait;
       const bodyPromise = res.text();
       await page.close();
-      await assert.rejects(bodyPromise, /Response body is unavailable/);
+      await assert.rejects(bodyPromise, /Target page, context or browser has been closed/);
     });
   `);
   assert.match((await run(path, '--executable-path', executablePath)).stdout, /2 passed, 0 failed, 0 skipped/);
@@ -280,10 +280,10 @@ test('locator strings accept Playwright text engines and reject unsupported ones
       await expect(page.locator('button:has-text("Sign In")')).toHaveCount(2);
       await expect(page.locator('button[type=submit], button[type=button]')).toHaveCount(2);
       assert.equal(await page.locator('text=Test Course').count(), 1);
-      assert.throws(() => page.locator('xpath=//button'), /Unsupported selector engine "xpath="/);
-      assert.throws(() => page.locator('button:visible'), /Unsupported selector engine ":visible"/);
-      assert.throws(() => page.locator('button:has-text("Sign In"'), /unterminated :has-text\(\)/);
-      assert.throws(() => page.locator('div:has-text("Cart") + p'), /sibling combinator/);
+      assert.equal(await page.locator('xpath=//button').count(), 2);
+      assert.equal(await page.locator('button:visible').count(), 2);
+      await assert.rejects(page.locator('button:has-text("Sign In"').count(), /while parsing css selector/);
+      assert.equal(await page.locator('p:has-text("Test") + h1').count(), 1);
     });
   `);
   assert.match((await run(path, '--executable-path', executablePath)).stdout, /1 passed, 0 failed, 0 skipped/);

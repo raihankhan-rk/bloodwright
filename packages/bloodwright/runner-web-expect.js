@@ -5,18 +5,14 @@ import { matchesAriaSnapshot, parseAriaSnapshot } from './runner-aria.js';
 import { closedMessage } from './runner-events.js';
 import { getUtils } from './runner-expect-library.js';
 import { isTransientFrameError } from './runner-frames.js';
-import { callElement, contextLost, inspectSource, Locator, Page, within } from './runner-page.js';
+import { callElement, contextLost, inspectorSource, Locator, Page, within } from './runner-page.js';
 import { APIResponse } from './runner-request.js';
 import { roleUtils } from './runner-role-utils.js';
 
 // Playwright's role rules are long, so a page receives them only when an assertion needs them.
 const roleSource = {
   name: '__bwInspectRoles',
-  script: `(() => {
-    const roleRules = (${roleUtils})();
-    const inspect = ${inspectSource};
-    return args => inspect({ ...args, roleRules });
-  })()`,
+  script: inspectorSource(`(${roleUtils})()`),
 };
 const roleExpressions = new Set(['disabled', 'editable', 'checked', 'accessible name', 'accessible description', 'accessible error message', 'role']);
 

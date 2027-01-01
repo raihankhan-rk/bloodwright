@@ -164,7 +164,7 @@ priv fn browser_alive(mut browser: Browser) -> bool {
     }
 }
 
-priv fn set_standby(mut server: Server, move next: Option<Standby>) needs { std.sys.Process, std.sys.Fs } {
+priv fn set_standby(mut server: Server, move next: Option<Standby>) needs { std.sys.Process, std.sys.Fs, std.sys.Clock } {
     let previous = std.mem.replace(mut server.standby, move next)
     if (move previous) is .Some(stale) {
         let Standby { browser, .. } = stale
@@ -172,7 +172,7 @@ priv fn set_standby(mut server: Server, move next: Option<Standby>) needs { std.
     }
 }
 
-priv fn start_standby(mut server: Server) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random } {
+priv fn start_standby(mut server: Server) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock } {
     if !server.warm || server.standby is .Some(_) || server.browser is .Some(_) { return }
     let .Some(executable) = discover_for(server.default_engine) else { return }
     let .Ok(browser) = spawn_chrome(executable.clone(), server.default_profile.clone()) else { return }
@@ -1108,7 +1108,7 @@ priv fn run_tool(mut server: Server, mut browser: Browser, tool: str, args: str,
     .Ok(run_action(mut server, mut browser, action, args, before))
 }
 
-priv fn close_session(mut server: Server) -> bool needs { std.sys.Process, std.sys.Fs } {
+priv fn close_session(mut server: Server) -> bool needs { std.sys.Process, std.sys.Fs, std.sys.Clock } {
     server.refs = Vec.new()
     server.baseline = .None
     server.plain_snapshot = true

@@ -221,6 +221,11 @@ fastTest.describe('lightweight runner types', () => {
     const markup: string = await target.innerHTML({ timeout: 1_000 });
     fastExpect(markup).toBe('');
     const iframe: FrameLocator = page.frameLocator('iframe').nth(1).frameLocator('iframe');
+    const child = page.mainFrame().childFrames()[0];
+    await child.click('button', { strict: true, button: 'right' });
+    await child.dispatchEvent('button', 'click', {}, { timeout: 1 });
+    const chosen: string[] = await child.selectOption('select', 'a');
+    await child.getByLabel('Name').fill(chosen[0]);
     await iframe.owner().contentFrame().getByLabel('Name', { exact: true }).fill('Bloodwright');
     await page.locator('main').frameLocator('iframe').first().getByRole('button', { name: 'Save' }).click();
     const alternatives = target.or(page.locator('textarea'));

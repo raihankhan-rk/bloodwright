@@ -1523,6 +1523,7 @@ export class Page extends DirectPage {
   #lastNetworkActivity = performance.now();
   #networkIdle = false;
   #extraHeaders;
+  #earlyRequests = new Set();
   #opener;
   #coverage;
   #picker;
@@ -1537,7 +1538,8 @@ export class Page extends DirectPage {
     this.options = Object.create(options);
     this.getScope = getScope;
     this.webSockets = new PageWebSockets(this);
-    this.routing = new PageRoutes(this, contextRoutes, (method, params) => super.send(method, params));
+    this.routing = new PageRoutes(this, contextRoutes, (method, params) => this.#earlyRequests.has(params?.requestId)
+      ? client.send(method, params) : super.send(method, params));
     this.mouse = new Mouse(this);
     this.#clock = new Clock(this, (fn, arg) => this.#addInitScript(scriptSource(fn, arg)));
     this.media = {};
@@ -1842,8 +1844,9 @@ export class Page extends DirectPage {
   }
 
   /** Prepares a page the browser attached to and then lets it run. `prepare` can add settings before its first script. */
-  static async open(client, { targetId, session }, options, getScope, contextRoutes, closeContext, prepare) {
+  static async open(client, { targetId, session }, options, getScope, contextRoutes, closeContext, prepare, created) {
     const page = new Page(client, targetId, options, getScope, contextRoutes);
+    created?.(page);
     page.openSession = () => session;
     page.#closeContext = closeContext;
     try {
@@ -2045,6 +2048,17 @@ export class Page extends DirectPage {
       headers.set(name.toLowerCase(), [name, value]);
     }
     await this.send('Network.setExtraHTTPHeaders', { headers: Object.fromEntries(headers.values()) });
+  }
+
+  /** Handles a request that started before this page's own session could see it. The browser's session paused it. */
+  earlyRequest(params) {
+    const { requestId, networkId, redirectedRequestId, request, frameId } = params;
+    this.#earlyRequests.add(requestId);
+    if (!redirectedRequestId && !this.networkRequest(networkId)) {
+      this.emit('protocol', 'Network.requestWillBeSent', { requestId: networkId, loaderId: networkId, documentURL: request.url, request, frameId,
+        type: 'Document', initiator: { type: 'other' }, wallTime: Date.now() / 1000 });
+    }
+    this.emit('protocol', 'Fetch.requestPaused', params);
   }
 
   setOpener(page) { this.#opener = page; }

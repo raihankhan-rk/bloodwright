@@ -337,6 +337,7 @@ export class DirectPage extends EventEmitter {
     const sessionId = await this.openSession();
     if (this.isClosed()) throw new Error('Tab is closed');
     this.#sessionIdValue = sessionId;
+    this.#frameId ??= this.targetId;
     this.#bindEvents(sessionId);
     const batch = [
       ['Page.enable', {}, sessionId],

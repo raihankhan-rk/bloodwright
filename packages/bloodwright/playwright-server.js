@@ -1,3 +1,24 @@
+const mediaOptions = ['colorScheme', 'contrast', 'forcedColors', 'reducedMotion'];
+const sameOptions = ['bypassCSP', 'deviceScaleFactor', 'hasTouch', 'ignoreHTTPSErrors', 'isMobile', 'javaScriptEnabled', 'locale', 'offline', 'screen',
+  'serviceWorkers', 'timezoneId', 'userAgent'];
+const nameValues = headers => Object.entries(headers ?? {}).map(([name, value]) => ({ name, value }));
+const credentialList = credentials => credentials ? [credentials].flat() : [];
+
+/** What the server has to set itself, because a popup can run scripts before a client reaches it. */
+function contextOptions({ proxyServer, proxyBypassList }, settings) {
+  const given = names => Object.fromEntries(names.filter(name => settings[name] !== undefined).map(name => [name, settings[name]]));
+  return {
+    ...given(sameOptions),
+    ...Object.fromEntries(Object.entries(given(mediaOptions)).map(([name, value]) => [name, value ?? 'no-override'])),
+    ...settings.viewport === null ? { noDefaultViewport: true } : given(['viewport']),
+    ...proxyServer && { proxy: { server: proxyServer, bypass: proxyBypassList } },
+    ...settings.geolocation && { geolocation: settings.geolocation },
+    extraHTTPHeaders: nameValues(settings.extraHTTPHeaders),
+    httpCredentials: credentialList(settings.httpCredentials),
+    acceptDownloads: 'internal-browser-default',
+  };
+}
+
 /**
  * Finds out which kind of server answers on an open connection. A Playwright server has its own protocol, so this asks it
  * for a DevTools session of the browser and carries every CDP message inside that. Chrome only refuses `initialize`.
@@ -88,5 +109,26 @@ export async function playwrightServerTransport(inner) {
   const send = message => {
     request(session.guid, 'send', { method: 'Target.sendMessageToTarget', params: { sessionId: tunnel.sessionId, message } });
   };
-  return transport({ send, sendBatch: messages => messages.forEach(send) });
+  const createContext = async (params, settings) => {
+    const { context } = await call(browser.guid, 'newContext', contextOptions(params, settings));
+    // Without a listener the server answers dialogs itself.
+    await call(context.guid, 'updateSubscription', { event: 'dialog', enabled: true });
+    const { page } = await call(context.guid, 'newPage', {});
+    const { session } = await call(context.guid, 'newCDPSession', { page });
+    const { targetInfo } = (await call(session.guid, 'send', { method: 'Target.getTargetInfo', params: {} })).result;
+    await call(page.guid, 'close', {});
+    return {
+      browserContextId: targetInfo.browserContextId,
+      close: () => call(context.guid, 'close', {}),
+      setOffline: offline => call(context.guid, 'setOffline', { offline }),
+      setGeolocation: geolocation => call(context.guid, 'setGeolocation', { geolocation: geolocation ?? undefined }),
+      setExtraHTTPHeaders: headers => call(context.guid, 'setExtraHTTPHeaders', { headers: nameValues(headers) }),
+      setHTTPCredentials: credentials => call(context.guid, 'setHTTPCredentials', { httpCredentials: credentialList(credentials) }),
+      async addInitScript(source) {
+        const { disposable } = await call(context.guid, 'addInitScript', { source });
+        return () => call(disposable.guid, 'dispose', {});
+      },
+    };
+  };
+  return transport({ send, sendBatch: messages => messages.forEach(send), server: { createContext } });
 }

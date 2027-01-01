@@ -12,7 +12,10 @@ function exposeInPage(name, channel, encode) {
       call(name, args) {
         const { promise, resolve, reject } = Promise.withResolvers();
         calls.set(++last, { resolve, reject });
-        globalThis[channel](JSON.stringify({ name, id: last, args: encode(args) }));
+        const message = JSON.stringify({ name, id: last, args: encode(args) });
+        // A Playwright server can start a popup before the channel is there.
+        const send = () => { if (globalThis[channel]) globalThis[channel](message); else setTimeout(send); };
+        send();
         return promise;
       },
       settle(id, passed, value) {
@@ -29,7 +32,7 @@ function exposeInPage(name, channel, encode) {
 /** A value with the `dispose()` method that Playwright returns from calls that can be undone. */
 export const disposable = dispose => ({ dispose, [Symbol.asyncDispose]: dispose });
 
-const exposeSource = name => '(' + exposeInPage + ')(' + JSON.stringify(name) + ', ' + JSON.stringify(bindingChannel) + ', ' + pageEncode + ')';
+export const exposeSource = name => '(' + exposeInPage + ')(' + JSON.stringify(name) + ', ' + JSON.stringify(bindingChannel) + ', ' + pageEncode + ')';
 
 /** Exposes a Node function in every frame of a page. Returns a function that removes it. */
 export async function installBinding(page, name) {

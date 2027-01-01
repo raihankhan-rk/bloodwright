@@ -129,6 +129,9 @@ export class CDPClient extends EventEmitter {
     return this.#local?.pid;
   }
 
+  /** The Playwright server that carries the messages. It attaches to every page too, and lets new ones run when it is done. */
+  get server() { return this.#transport.server; }
+
   /** The browser's process, when this client launched it. */
   get process() { return this.#local?.child; }
 

@@ -75,6 +75,17 @@ interface Routing {
   route(url: RouteURL, handler: RouteHandler, options?: { times?: number }): Promise<void>;
   unroute(url: RouteURL, handler?: RouteHandler): Promise<void>;
   unrouteAll(): Promise<void>;
+  routeWebSocket(url: RouteURL, handler: (webSocket: WebSocketRoute) => unknown): Promise<void>;
+}
+/** A WebSocket that a test answers, or its server side from `connectToServer()`. */
+export interface WebSocketRoute extends AsyncDisposable {
+  url(): string;
+  protocols(): string[];
+  send(message: string | Buffer): void;
+  onMessage(handler: (message: string | Buffer) => unknown): void;
+  onClose(handler: (code: number | undefined, reason: string | undefined) => unknown): void;
+  close(options?: { code?: number; reason?: string }): Promise<void>;
+  connectToServer(): WebSocketRoute;
 }
 
 type ClockTime = number | string | Date;
@@ -770,6 +781,16 @@ export interface RunnerUseOptions {
   ignoreHTTPSErrors?: boolean;
   httpCredentials?: HTTPCredentials | HTTPCredentials[];
   navigationTimeout?: number;
+  /** Browser launch options; replaces the config's launchOptions for the file. Top-level in the file only. */
+  launchOptions?: Pick<LaunchOptions, 'args' | 'channel' | 'chromiumSandbox' | 'env' | 'executablePath'
+    | 'ignoreDefaultArgs' | 'timeout' | 'headless'> & {
+      artifactsDir?: string;
+      downloadsPath?: string;
+      proxy?: { server: string; bypass?: string; username?: string; password?: string };
+      slowMo?: number;
+    };
+  /** Installed browser to run; replaces the config's channel for the file. Top-level in the file only. */
+  channel?: LaunchOptions['channel'];
   /** Makes selector-based page methods throw when more than one element matches. */
   strictSelectors?: boolean;
   /** The attribute that `getByTestId` reads. Separate several names with commas. */
@@ -841,8 +862,8 @@ export interface Browser extends AsyncDisposable, EventSource<{ context: Browser
   version(): string;
   newBrowserCDPSession(): Promise<CDPSession>;
   close(options?: { reason?: string }): Promise<void>;
-  newContext(options?: Omit<RunnerUseOptions, 'headless'>): Promise<BrowserContext>;
-  newPage(options?: Omit<RunnerUseOptions, 'headless'>): Promise<Page>;
+  newContext(options?: Omit<RunnerUseOptions, 'headless' | 'launchOptions' | 'channel'>): Promise<BrowserContext>;
+  newPage(options?: Omit<RunnerUseOptions, 'headless' | 'launchOptions' | 'channel'>): Promise<Page>;
 }
 export interface AttachedBrowser extends Browser {
   /** Closes owned contexts and detaches from the external browser. */

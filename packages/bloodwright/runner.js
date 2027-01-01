@@ -368,7 +368,7 @@ async function importSpecs(files) {
           const titles = [...groups.slice(1).map(group => group.title).filter(Boolean), entry.title];
           const id = JSON.stringify([file, ...titles]);
           const titlePath = [root.title, ...titles];
-          const name = titlePath.join(' › ');
+          const name = [relative(process.cwd(), file), ...titles].join(' › ');
           if (ids.has(id)) throw new Error('Duplicate test title: ' + name);
           ids.add(id);
           const annotations = [...groups.flatMap(({ annotations, configuration, location }) =>

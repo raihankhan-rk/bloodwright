@@ -75,6 +75,17 @@ interface Routing {
   route(url: RouteURL, handler: RouteHandler, options?: { times?: number }): Promise<void>;
   unroute(url: RouteURL, handler?: RouteHandler): Promise<void>;
   unrouteAll(): Promise<void>;
+  routeWebSocket(url: RouteURL, handler: (webSocket: WebSocketRoute) => unknown): Promise<void>;
+}
+/** A WebSocket that a test answers, or its server side from `connectToServer()`. */
+export interface WebSocketRoute extends AsyncDisposable {
+  url(): string;
+  protocols(): string[];
+  send(message: string | Buffer): void;
+  onMessage(handler: (message: string | Buffer) => unknown): void;
+  onClose(handler: (code: number | undefined, reason: string | undefined) => unknown): void;
+  close(options?: { code?: number; reason?: string }): Promise<void>;
+  connectToServer(): WebSocketRoute;
 }
 
 type ClockTime = number | string | Date;

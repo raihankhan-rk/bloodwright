@@ -16,6 +16,7 @@ import { Clock } from './runner-clock.js';
 import { enginesSource, parseSelector, visitAllSelectorParts } from './playwright-selectors.js';
 import { PageMessages } from './runner-messages.js';
 import { PageNetwork } from './runner-network.js';
+import { PageWebSockets } from './runner-websocket.js';
 import { Worker } from './runner-worker.js';
 import { Coverage } from './runner-coverage.js';
 import { WebStorage } from './runner-web-storage.js';
@@ -1521,6 +1522,7 @@ export class Page extends DirectPage {
     // A page default overrides the context's, which may change later.
     this.options = Object.create(options);
     this.getScope = getScope;
+    this.webSockets = new PageWebSockets(this);
     this.routing = new PageRoutes(this, contextRoutes, (method, params) => super.send(method, params));
     this.mouse = new Mouse(this);
     this.#clock = new Clock(this, (fn, arg) => this.#addInitScript(scriptSource(fn, arg)));
@@ -2046,6 +2048,12 @@ export class Page extends DirectPage {
     this.#tainted = true;
     return this.routing.routes.unroute(...args);
   }
+  async routeWebSocket(url, handler) {
+    this.#tainted = true;
+    this.webSockets.routes.add(url, handler);
+    await this.webSockets.install();
+  }
+
   unrouteAll() {
     this.#tainted = true;
     return this.routing.routes.unrouteAll();

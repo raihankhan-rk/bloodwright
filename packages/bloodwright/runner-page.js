@@ -1731,7 +1731,8 @@ export class Page extends DirectPage {
   // #openDialog answers the dialogs that nobody listens for.
   handlesDialogs() { return true; }
 
-  targetFilter() { return [{ type: 'iframe' }, { type: 'worker' }]; }
+  /** Chrome holds back a service worker's script until the context is ready for it only when the page attaches to it too. */
+  targetFilter() { return [{ type: 'iframe' }, { type: 'worker' }, { type: 'service_worker' }]; }
   workers() { return [...this.#workers.values()]; }
 
   workerAttached(sessionId, { url }) {

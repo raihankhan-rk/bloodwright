@@ -271,6 +271,9 @@ export class DirectPage extends EventEmitter {
       }
       if (parentSessionId !== sessionId && !this.#childSessions.has(parentSessionId)) return;
       if (method === 'Target.attachedToTarget' && params.targetInfo.type === 'worker') this.#attachWorker(params);
+      if (method === 'Target.attachedToTarget' && params.targetInfo.type === 'service_worker') {
+        void this.client.send('Target.detachFromTarget', { sessionId: params.sessionId }, parentSessionId).catch(() => {});
+      }
       if (method === 'Target.attachedToTarget' && params.targetInfo.type === 'iframe') {
         const { sessionId: childId, targetInfo: { targetId, url } } = params;
         this.#sawSubframe = true;

@@ -1947,7 +1947,8 @@ async function run(paths, { config: configPath, list = false, lastFailed, lastFa
     if (!list) {
       await removeOutput(projects, resolved.configDir);
       await step(() => addGitInfo(config.metadata, resolved.captureGitInfo, resolved.configDir));
-      const count = Math.max(...[...files.values()].map(({ length }) => length), 0);
+      // The tests are not loaded yet, and each test of a fully parallel file can take a worker.
+      const count = Math.max(...[...files].map(([{ project }, { length }]) => length && project.fullyParallel ? config.workers : length), 0);
       if (resolved.webServers.length && config.workers > 1) booted.push(...Array.from({ length: Math.min(config.workers, count) }, forkWorker));
       teardowns.push(await step(() => startWebServers(resolved.webServers, resolved.configDir, shutdown)));
       for (const path of resolved.globalTeardowns) teardowns.push(() => callScript(path, config));

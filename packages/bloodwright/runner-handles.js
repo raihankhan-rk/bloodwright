@@ -1,6 +1,6 @@
 import { readFile } from 'node:fs/promises';
 import { argumentSource, decodeResult, encodeArgument, functionSource, resultSource } from './runner-serialize.js';
-import { Locator, poll, within } from './runner-page.js';
+import { FrameLocator, Locator, poll, within } from './runner-page.js';
 import { operationTimeout } from './launcher.js';
 import { TimeoutError } from './runner-events.js';
 import {
@@ -323,6 +323,8 @@ export class Frame extends queries(Object) {
     return createHandle(this.#page, this.#parent, sessionId, object);
   }
 
+  frameLocator(selector) { return selector === undefined ? FrameLocator.any(this.#page, this.path()) : this.root().frameLocator(selector); }
+
   title() { return this.evaluate(() => document.title); }
   content() { return this.evaluate(documentContent); }
 
@@ -396,7 +398,7 @@ export class Frame extends queries(Object) {
   }
 }
 
-for (const name of ['locator', 'frameLocator', 'getByRole', 'getByText', 'getByLabel', 'getByPlaceholder', 'getByTestId']) {
+for (const name of ['locator', 'getByRole', 'getByText', 'getByLabel', 'getByPlaceholder', 'getByTestId', 'getByAltText', 'getByTitle']) {
   Frame.prototype[name] = function (...args) { return this.root()[name](...args); };
 }
 

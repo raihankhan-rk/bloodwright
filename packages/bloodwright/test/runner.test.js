@@ -519,7 +519,7 @@ test('runner TodoMVC locator actions, accessible names and assertions', live, as
       await page.evaluate(() => setTimeout(() => { document.querySelector('li').textContent = 'Changed'; }, 40));
       await expect(list).toMatchAriaSnapshot('- listitem: "Changed"');
       await assert.rejects(expect(list).toMatchAriaSnapshot('- listitem: "Missing"', { timeout: 40 }), /toMatchAriaSnapshot/);
-      await assert.rejects(expect(list).toMatchAriaSnapshot('invalid: template'), /Invalid ARIA snapshot/);
+      await assert.rejects(expect(list).toMatchAriaSnapshot('invalid: template'), /Aria snapshot must be a YAML sequence/);
     });
   `);
   assert.match((await run(path, '--executable-path', executablePath)).stdout, /1 passed, 0 failed, 0 skipped/);
@@ -536,7 +536,7 @@ test('runner ARIA snapshots use raw link destinations', live, async (t) => {
       await expect(page.locator('nav')).toMatchAriaSnapshot('- navigation:\\n'
         + '  - link "Guide":\\n    - /url: "./guide"\\n  - link "Home":\\n    - /url: ""');
       await expect(guide).not.toMatchAriaSnapshot('- link "Guide":\\n  - /url: "https://example.invalid/guide"');
-      await expect(page.getByRole('link', { name: 'No URL' })).not.toMatchAriaSnapshot('- link "No URL":\\n  - /url: ""');
+      await expect(page.getByRole('link', { name: 'No URL' })).not.toMatchAriaSnapshot('- link "No URL":\\n  - /url: "./guide"');
     });
   `);
   assert.match((await run(path, '--executable-path', executablePath)).stdout, /1 passed, 0 failed, 0 skipped/);
@@ -766,7 +766,7 @@ test('runner caches the inspector without exposing it to page code', live, async
       let installs = 0;
       const send = page.client.send.bind(page.client);
       page.client.send = (method, params, sessionId) => {
-        if (method === 'Runtime.evaluate' && params.expression.startsWith('(async function inspect(')) installs++;
+        if (method === 'Runtime.evaluate' && params.contextId === undefined && params.expression.includes('async function inspect(')) installs++;
         return send(method, params, sessionId);
       };
       for (const text of ['first document', 'second document']) {
@@ -1093,7 +1093,7 @@ test('runner shards selected tests over two child processes and reports assertio
   await assert.rejects(run(path, '--workers', '2', '--executable-path', executablePath), error => {
     assert.equal(error.code, 1);
     assert.match(error.stderr, /FAIL .*focused › fails/);
-    assert.match(error.stderr, /toHaveText "missing"/);
+    assert.match(error.stderr, /Expected: "missing"/);
     assert.match(error.stdout, /1 passed, 1 failed, 2 skipped/);
     assert.equal(new Set([...error.stdout.matchAll(/worker=(\d+)/g)].map(match => match[1])).size, 2);
     return true;

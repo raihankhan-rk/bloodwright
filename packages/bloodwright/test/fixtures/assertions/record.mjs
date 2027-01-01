@@ -28,3 +28,11 @@ export function failure(name, body, { frames = false } = {}) {
   // Some calls are only recorded: whether they fail is what the comparison checks.
   record(name, 'passed');
 }
+
+// Saves how a web assertion ends. How many times it looked at the page depends on the speed of the tool,
+// and only Playwright suggests a better locator for each element after "aka".
+export async function outcome(name, body, normalize = message => message) {
+  let result = 'passed';
+  try { await body(); } catch (error) { result = normalize(clean(error)).replace(/^ +(?:\d+ × |- )/gm, '- ').replace(/ aka .*/g, ''); }
+  record(name, result);
+}

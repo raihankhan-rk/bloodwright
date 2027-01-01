@@ -25,7 +25,7 @@ async function run(t, source) {
 }
 
 test('a stale interception retires the route without hiding other failures', async () => {
-  const page = Object.assign(new EventEmitter(), { options: {}, isClosed: () => false });
+  const page = Object.assign(new EventEmitter(), { options: {}, isClosed: () => false, networkRequest: () => undefined });
   const actions = [];
   const stale = new Error('Invalid InterceptionId.');
   const rejection = new Error('Unexpected protocol error');
@@ -200,7 +200,7 @@ test('route.fetch replays a request and fulfills with decoded or modified respon
         const response = await route.fetch();
         expect(await response.json()).toEqual({ upstream: true });
         await route.fulfill({ response });
-        await assert.rejects(route.fetch(), { message: 'Route is already handled' });
+        await assert.rejects(route.fetch(), { message: 'Route is already handled!' });
       }, { times: 1 });
       const fetchResponse = path => page.evaluate(async path => {
         const response = await fetch(path);
@@ -209,7 +209,7 @@ test('route.fetch replays a request and fulfills with decoded or modified respon
           response.headers.get('content-type'), await response.text()];
       }, path);
       expect(await fetchResponse('/upstream')).toEqual([
-        202, 'original', 'yes', null, '${Buffer.byteLength(payload)}', 'application/json', ${JSON.stringify(payload)},
+        202, 'original', 'yes', 'gzip', '${compressed.length}', 'application/json', ${JSON.stringify(payload)},
       ]);
       const cookies = await page.evaluate(() => document.cookie);
       expect(cookies).toContain('first=1');
@@ -221,13 +221,13 @@ test('route.fetch replays a request and fulfills with decoded or modified respon
         await route.fulfill({ response, status: 201, headers: { 'X-UPSTREAM': 'changed' }, json });
       }, { times: 1 });
       expect(await fetchResponse('/upstream')).toEqual([
-        201, 'changed', 'yes', null, '33', 'application/json', '{"upstream":true,"modified":true}',
+        201, 'changed', null, null, '33', 'application/json', '{"upstream":true,"modified":true}',
       ]);
       await page.route('/upstream', async route => {
         const response = await route.fetch();
         await route.fulfill({ response, status: 203, body: '', contentType: 'text/plain' });
       }, { times: 1 });
-      expect(await fetchResponse('/upstream')).toEqual([203, 'original', 'yes', null, '0', 'text/plain', '']);
+      expect(await fetchResponse('/upstream')).toEqual([203, 'original', 'yes', 'gzip', '${compressed.length}', 'text/plain', '']);
     });
     test('request overrides, retries and nonterminal fetch', async ({ page }) => {
       await page.goto('/document');
@@ -278,5 +278,5 @@ test('route validation rejects invalid arguments and reports handler errors duri
       await page.route('**/*', route => route.abort('bad-code'));
       await assert.rejects(page.goto('http://example.invalid'));
     });
-  `), error => error.code === 1 && /Unknown route abort code: bad-code/.test(error.stderr));
+  `), error => error.code === 1 && /Unknown error code: bad-code/.test(error.stderr));
 });

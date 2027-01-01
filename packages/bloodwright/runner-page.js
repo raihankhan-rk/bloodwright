@@ -1545,6 +1545,7 @@ export class Page extends DirectPage {
   }
 
   async requests() { return this.#traffic.requests(); }
+  networkRequest(requestId) { return this.#traffic.request(requestId); }
   async consoleMessages({ filter } = {}) { return this.#messages.console.list(filter); }
   async clearConsoleMessages() { this.#messages.console.clear(); }
   async pageErrors({ filter } = {}) { return this.#messages.errors.list(filter); }

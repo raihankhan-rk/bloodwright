@@ -310,6 +310,16 @@ async function inspect({ selectors, operation, value, remaining, previous, motio
   };
   const textOf = el => el.matches('input[type=button],input[type=submit],input[type=reset]')
     ? el.value : el.textContent;
+  function assertionText(el) {
+    if (el.matches?.('script,style,noscript,head,head *')) return '';
+    if (el.matches?.('input[type=button],input[type=submit],input[type=reset]')) return el.value;
+    let text = '';
+    for (const child of el.childNodes) {
+      if (child.nodeType === Node.TEXT_NODE) text += child.nodeValue;
+      else if (child.nodeType === Node.ELEMENT_NODE) text += assertionText(child);
+    }
+    return text + (el.shadowRoot ? assertionText(el.shadowRoot) : '');
+  }
   const generated = (el, pseudo) => {
     const content = getComputedStyle(el, pseudo).content;
     return /^".*"$/.test(content) ? content.slice(1, -1) : '';
@@ -373,6 +383,16 @@ async function inspect({ selectors, operation, value, remaining, previous, motio
   }
   const enabled = el => !el.matches(':disabled') && !el.closest('[aria-disabled="true"]');
   const checked = el => el.matches(':checked') || el.getAttribute('aria-checked') === 'true';
+  const shadowParent = el => el.parentElement ?? el.getRootNode().host;
+  function queryOpenRoots(root, query) {
+    const matches = [...root.querySelectorAll(query)];
+    function appendShadow(host) {
+      if (host.shadowRoot) matches.push(...queryOpenRoots(host.shadowRoot, query));
+    }
+    appendShadow(root);
+    for (const host of root.querySelectorAll('*')) appendShadow(host);
+    return matches;
+  }
   function select(selectors) {
     let nodes = [document];
     for (const selector of selectors) {
@@ -384,22 +404,22 @@ async function inspect({ selectors, operation, value, remaining, previous, motio
         const node = nodes.at(index);
         nodes = node ? [node] : [];
       } else if (kind === 'filter') {
-        nodes = nodes.filter(el => match(textOf(el), query));
+        nodes = nodes.filter(el => match(assertionText(el), query));
       } else if (kind === 'css') {
-        nodes = [...new Set(nodes.flatMap(el => [...el.querySelectorAll(query)]))];
+        nodes = [...new Set(nodes.flatMap(el => queryOpenRoots(el, query)))];
       } else {
-        nodes = [...new Set(nodes.flatMap(el => [...el.querySelectorAll('*')]))].filter(el => {
+        nodes = [...new Set(nodes.flatMap(el => queryOpenRoots(el, '*')))].filter(el => {
           if (kind === 'role') return role(el) === query && (includeHidden || !ariaHidden(el))
             && (!name || match(accessibleName(el), name));
           if (kind === 'label') return match(label(el), query) && (el.labels?.length
             || el.hasAttribute('aria-label') || el.hasAttribute('aria-labelledby'));
           if (kind === 'placeholder') return el.hasAttribute('placeholder') && match(el.getAttribute('placeholder'), query);
           if (kind === 'testId') return el.getAttribute('data-testid') === query;
-          return !el.matches('script,style,head,head *') && match(textOf(el), query);
+          return !el.matches('script,style,noscript,head,head *') && match(assertionText(el), query);
         });
         if (kind === 'text') {
           const ancestors = new Set();
-          for (const el of nodes) for (let parent = el.parentElement; parent; parent = parent.parentElement) ancestors.add(parent);
+          for (const el of nodes) for (let parent = shadowParent(el); parent; parent = shadowParent(parent)) ancestors.add(parent);
           nodes = nodes.filter(el => !ancestors.has(el));
         }
       }
@@ -410,6 +430,7 @@ async function inspect({ selectors, operation, value, remaining, previous, motio
   if (operation === 'elements') return nodes;
   if (operation === 'count') return nodes.length;
   if (operation === 'texts') return nodes.map(textOf);
+  if (operation === 'assertion-texts') return nodes.map(assertionText);
   if (operation === 'classes') return nodes.map(el => el.getAttribute('class') ?? '');
   if (operation === 'state') return { count: nodes.length, visible: nodes.length === 1 && visible(nodes[0]) };
   if (operation === 'element') return nodes.length === 1 ? nodes[0] : nodes.length;
@@ -428,6 +449,7 @@ async function inspect({ selectors, operation, value, remaining, previous, motio
   }
   if (nodes.length !== 1) return { count: nodes.length };
   let [el] = nodes;
+  if (operation === 'assertion-text') return { count: 1, text: assertionText(el) };
   if (operation === 'css') {
     const style = getComputedStyle(el);
     return { count: 1, css: style.getPropertyValue(value) || String(style[value] ?? '') };
@@ -525,6 +547,22 @@ async function inspect({ selectors, operation, value, remaining, previous, motio
     const { x, y, width, height } = el.getBoundingClientRect();
     return [x, y, width, height];
   }
+  function elementAtPoint(x, y) {
+    const roots = [];
+    for (let root = el.getRootNode(); root instanceof ShadowRoot; root = root.host.getRootNode()) roots.unshift(root);
+    let hit = document.elementFromPoint(x, y);
+    for (const root of roots) {
+      if (hit !== root.host) break;
+      hit = root.elementsFromPoint(x, y)[0];
+    }
+    return hit;
+  }
+  function receivesPointer(hit) {
+    for (let node = hit; node; node = node.assignedSlot ?? (node instanceof ShadowRoot ? node.host : node.parentNode)) {
+      if (node === el) return true;
+    }
+    return false;
+  }
   function clickPoint([x, y, width, height]) {
     if (position) return { x: x + el.clientLeft + position.x, y: y + el.clientTop + position.y };
     let left = Math.max(0, x), right = Math.min(innerWidth, x + width);
@@ -532,7 +570,7 @@ async function inspect({ selectors, operation, value, remaining, previous, motio
     if (left >= right || top >= bottom) return;
     const center = () => ({ x: (left + right) / 2, y: (top + bottom) / 2 });
     const viewportPoint = center();
-    if (el.contains(document.elementFromPoint(viewportPoint.x, viewportPoint.y))) return viewportPoint;
+    if (receivesPointer(elementAtPoint(viewportPoint.x, viewportPoint.y))) return viewportPoint;
     for (let parent = el.parentElement; parent && parent !== document.scrollingElement; parent = parent.parentElement) {
       const { overflowX, overflowY } = getComputedStyle(parent);
       if (overflowX === 'visible' && overflowY === 'visible') continue;
@@ -552,8 +590,8 @@ async function inspect({ selectors, operation, value, remaining, previous, motio
   function hitTest(point) {
     if (!point) return blocked('element outside the viewport');
     const { x, y } = point;
-    const hit = document.elementFromPoint(x, y);
-    if (el.contains(hit)) return { count: 1, point };
+    const hit = elementAtPoint(x, y);
+    if (receivesPointer(hit)) return { count: 1, point };
     const target = hit ? '<' + hit.localName + '>' : 'no element';
     return blocked('element covered by ' + target + ' at (' + x + ', ' + y + ')');
   }
@@ -2180,11 +2218,11 @@ export function expect(actual, negated = false, signal) {
         });
       },
       toHaveText: web('toHaveText', async expected => Array.isArray(expected)
-        ? compareTexts(await actual.allTextContents(), expected, false)
-        : read(result => matches(result.text, expected))),
+        ? compareTexts(await actual.inspect('assertion-texts'), expected, false)
+        : read(result => matches(result.text, expected), undefined, 'assertion-text')),
       toContainText: web('toContainText', async expected => Array.isArray(expected)
-        ? compareTexts(await actual.allTextContents(), expected, true)
-        : read(result => matches(result.text, expected, true))),
+        ? compareTexts(await actual.inspect('assertion-texts'), expected, true)
+        : read(result => matches(result.text, expected, true), undefined, 'assertion-text')),
       toHaveValue: web('toHaveValue', expected => read(result => result.value === undefined ? undefined : matchesExact(result.value, expected))),
       toHaveCount: web('toHaveCount', async expected => await actual.count() === expected),
       toHaveAttribute: (name, expected, { timeout } = {}) => retry('toHaveAttribute', name, timeout,

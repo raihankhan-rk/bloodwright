@@ -23,6 +23,66 @@ async function spec(t, source) {
 
 const run = (path, ...args) => exec(process.execPath, [cli, 'test', path, ...args], { timeout: 40_000 });
 
+test('locators pierce nested open shadow roots for queries, pointer actions and text assertions', live, async t => {
+  const path = await spec(t, `
+    import assert from 'node:assert/strict';
+    import { expect, test } from '@playwright/test';
+
+    test('locates and interacts only with reachable shadow targets', async ({ page }) => {
+      await page.setContent('<div id="outer"></div><div id="closed"></div>');
+      await page.evaluate(() => {
+        const outer = document.querySelector('#outer').attachShadow({ mode: 'open' });
+        outer.innerHTML = '<div id="inner"></div><div class="tooltip" id="second"></div>';
+        outer.querySelector('#second').attachShadow({ mode: 'open' }).innerHTML = '<span>Second tip</span>';
+        const inner = outer.querySelector('#inner').attachShadow({ mode: 'open' });
+        inner.innerHTML = '<button id="target"><span>Audit</span></button><div class="tooltip" hidden></div>';
+        const tooltip = inner.querySelector('.tooltip');
+        tooltip.attachShadow({ mode: 'open' }).innerHTML = '<style>span { color: red }</style><span>Audit details</span>';
+        const button = inner.querySelector('button');
+        button.addEventListener('mouseover', () => { tooltip.hidden = false; });
+        button.addEventListener('click', () => { button.dataset.clicked = 'yes'; });
+        document.querySelector('#closed').attachShadow({ mode: 'closed' }).innerHTML = '<button id="private">Private</button>';
+      });
+
+      const outer = page.locator('#outer');
+      const inner = outer.locator('#inner');
+      const button = inner.locator('#target');
+      const tooltip = inner.locator('.tooltip');
+      await expect(page.locator('#target')).toHaveCount(1);
+      await expect(outer.getByText('Audit', { exact: true })).toHaveCount(1);
+      await expect(tooltip).toBeHidden();
+      await button.hover();
+      await expect(tooltip).toBeVisible();
+      await button.click();
+      await expect(button).toHaveAttribute('data-clicked', 'yes');
+      await expect(tooltip).toHaveText('Audit details');
+      await expect(tooltip).toContainText('details');
+      await expect(outer.locator('.tooltip')).toHaveText(['Second tip', 'Audit details']);
+      await expect(outer.locator('.tooltip')).toContainText(['Second', 'details']);
+      assert.equal(await tooltip.textContent(), '');
+      assert.deepEqual(await outer.locator('.tooltip').allTextContents(), ['', '']);
+
+      const missing = inner.locator('#missing');
+      await expect(missing).toHaveCount(0);
+      await expect(page.locator('#closed').locator('#private')).toHaveCount(0);
+      await assert.rejects(missing.click({ timeout: 150 }), /element not found/);
+
+      const cover = inside => page.evaluate(inside => {
+        const root = document.querySelector('#outer').shadowRoot.querySelector('#inner').shadowRoot;
+        const blocker = document.createElement(inside ? 'aside' : 'main');
+        blocker.style.cssText = 'position:fixed;inset:0;z-index:9999';
+        (inside ? root : document.body).append(blocker);
+      }, inside);
+      await cover(true);
+      await assert.rejects(button.hover({ timeout: 150 }), /element covered by <aside>/);
+      await cover(false);
+      await assert.rejects(button.click({ timeout: 150 }), /element covered by <main>/);
+    });
+  `);
+  const { stdout } = await run(path, '--executable-path', executablePath, '--timeout', '5000');
+  assert.match(stdout, /1 passed, 0 failed, 0 skipped/);
+});
+
 test('held modifiers and locator pointer options reach mouse and key events', live, async t => {
   const path = await spec(t, `
     import assert from 'node:assert/strict';

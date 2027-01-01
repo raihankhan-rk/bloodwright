@@ -20,7 +20,7 @@ const chrome = process.env.BLOODWRIGHT_TEST_CHROME;
 
 const counts = output => ['passed', 'failed'].map(word => Number(output.match(new RegExp('(\\d+) ' + word))?.[1] ?? 0));
 
-for (const [spec, expected, workers] of [['values', [10, 0], 1], ['soft', [2, 4], 1], ['web', [11, 0], 2]]) {
+for (const [spec, expected, workers] of [['values', [10, 0], 1], ['soft', [2, 4], 1], ['web', [12, 0], 2]]) {
   test(`${spec} assertions give the same outcomes and messages as Playwright`, { skip: spec === 'web' && !chrome && 'Set BLOODWRIGHT_TEST_CHROME for live Chrome tests' }, async t => {
     const directory = await mkdtemp(join(tmpdir(), 'bloodwright-assertions-'));
     t.after(() => rm(directory, { recursive: true, force: true }));

@@ -248,6 +248,7 @@ export class DirectPage extends EventEmitter {
 
   #detachChild(sessionId) {
     if (!this.#childSessions.delete(sessionId)) return;
+    this.frameDetached(sessionId);
     for (const [id, child] of this.#childSessions) {
       if (child.parentSessionId === sessionId) this.#detachChild(id);
     }
@@ -255,6 +256,7 @@ export class DirectPage extends EventEmitter {
 
   /** Called for a frame in another process. Subclasses can prepare its session. */
   async frameAttached() {}
+  frameDetached() {}
 
   #bindEvents(sessionId) {
     const onEvent = message => {

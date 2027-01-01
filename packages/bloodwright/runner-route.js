@@ -109,6 +109,9 @@ function overrideHeaders(original, overrides) {
   return [...merged.values()];
 }
 
+/** A frame in another process can go away while its requests are routed. */
+const isGone = error => /Session with given id not found|Target closed/i.test(error.message);
+
 const encode = value => Buffer.from(value).toString('base64');
 
 export function findCredentials(credentials, url) {
@@ -132,20 +135,77 @@ export class PageRoutes {
   #continued = new Map();
   #preflights = new Set();
   #rerouted = new Set();
-  errors = [];
+  /** Frames in other processes, which pause their own requests. */
+  #frames = new Map();
+  #shared;
+  #wrappers = [];
 
-  constructor(page, context, send) {
+  constructor(page, context, send, { routes, errors } = {}) {
     this.page = page;
     this.context = context;
     this.send = send;
-    this.routes = new Routes(page.options.baseURL, () => this.update());
-    page.on('protocol', this.onProtocol);
+    this.errors = errors ?? [];
+    this.routes = routes ?? new Routes(page.options.baseURL, () => this.update());
+    this.#shared = Boolean(routes);
+    if (routes) return;
+    page.on('protocol', this.#onPageProtocol);
+    page.on('frameprotocol', this.#onChildProtocol);
+    page.on('workerprotocol', this.#onChildProtocol);
+  }
+
+  #onPageProtocol = (method, params) => {
+    this.onProtocol(method, params);
+    if (this.#frames.size && method.startsWith('Network.')) for (const frame of this.#frames.values()) frame.onProtocol(method, params);
+  };
+
+  // A request can pause in one session and be announced in another.
+  #onChildProtocol = (method, params, sessionId) => {
+    if (method.startsWith('Fetch.')) this.#frames.get(sessionId)?.onProtocol(method, params);
+    else if (method.startsWith('Network.')) this.#onPageProtocol(method, params);
+  };
+
+  /** Wraps how this page and its frames in other processes, now and later, answer paused requests. */
+  wrapSend(wrap) {
+    this.#wrappers.push(wrap);
+    this.send = wrap(this.send);
+    for (const [sessionId, frame] of this.#frames) frame.send = wrap(frame.send, sessionId);
+  }
+
+  /** Routes a frame in another process, which must not run before these commands are sent. */
+  frameAttached(sessionId, send) {
+    const wrapped = this.#wrappers.reduce((inner, wrap) => wrap(inner, sessionId), send);
+    const frame = new PageRoutes(this.page, this.context, wrapped, this);
+    this.#frames.set(sessionId, frame);
+    frame.#start();
+  }
+
+  frameDetached(sessionId) {
+    this.#frames.get(sessionId)?.dispose();
+    this.#frames.delete(sessionId);
+  }
+
+  #start() {
+    const handlesAuth = this.#needsAuth();
+    if (!handlesAuth && !this.#hasRoutes()) return;
+    this.#networkEnabled = this.#enabled = true;
+    this.#handlesAuth = handlesAuth;
+    this.#updating = Promise.all(this.#enableCommands(handlesAuth)).catch(() => { this.#enabled = false; });
+  }
+
+  #needsAuth() { return Boolean([this.page.options.httpCredentials ?? []].flat().length || proxyCredentials(this.page.options)); }
+
+  #enableCommands(handleAuthRequests) {
+    return [
+      this.send('Network.setCacheDisabled', { cacheDisabled: true }),
+      this.send('Fetch.enable', { patterns: [{ urlPattern: '*' }], handleAuthRequests }),
+    ];
   }
 
   onProtocol = (method, params) => {
     if (method === 'Fetch.requestPaused') {
       const { requestId, networkId, redirectedRequestId, request } = params;
       const continued = this.#continued.get(networkId);
+      this.page.requestPaused(params);
       if (!this.#rerouted.delete(networkId) && (redirectedRequestId || continued)) return void this.#resume(params, continued);
       this.#pending.add(requestId);
       if (!networkId || this.#announced(params)) void this.dispatch(params);
@@ -194,10 +254,15 @@ export class PageRoutes {
     await this.send('Fetch.continueWithAuth', { requestId, authChallengeResponse: answer }).catch(() => {});
   }
 
-  update() {
+  async update() {
+    const frames = [...this.#frames.values()].map(frame => frame.update().catch(error => { if (!isGone(error)) throw error; }));
+    await Promise.all([this.#updateSession(), ...frames]);
+  }
+
+  #updateSession() {
     const operation = this.#updating.then(async () => {
       if (this.page.isClosed()) return;
-      const handlesAuth = Boolean([this.page.options.httpCredentials ?? []].flat().length || proxyCredentials(this.page.options));
+      const handlesAuth = this.#needsAuth();
       const enabled = handlesAuth
         || Boolean(this.routes.entries.length || this.context?.entries.length || this.#pending.size);
       if (enabled === this.#enabled && handlesAuth === this.#handlesAuth) return;
@@ -208,15 +273,16 @@ export class PageRoutes {
         }
         this.#enabled = true;
         try {
-          await this.send('Network.setCacheDisabled', { cacheDisabled: true });
-          await this.send('Fetch.enable', { patterns: [{ urlPattern: '*' }], handleAuthRequests: handlesAuth });
+          await Promise.all(this.#enableCommands(handlesAuth));
           this.#handlesAuth = handlesAuth;
+          if (!this.#shared) this.page.holdRequests(true);
         } catch (error) {
           this.#enabled = false;
           await this.send('Network.setCacheDisabled', { cacheDisabled: false }).catch(() => {});
           throw error;
         }
       } else {
+        if (!this.#shared) this.page.holdRequests(false);
         await this.send('Fetch.disable');
         this.#enabled = false;
         this.#handlesAuth = false;
@@ -231,8 +297,12 @@ export class PageRoutes {
   }
 
   dispose() {
-    this.page.off('protocol', this.onProtocol);
-    this.routes.entries = [];
+    if (!this.#shared) this.routes.entries = [];
+    this.page.off('protocol', this.#onPageProtocol);
+    this.page.off('frameprotocol', this.#onChildProtocol);
+    this.page.off('workerprotocol', this.#onChildProtocol);
+    for (const frame of this.#frames.values()) frame.dispose();
+    this.#frames.clear();
     this.#pending.clear();
     this.#continued.clear();
     this.#preflights.clear();
@@ -253,11 +323,11 @@ export class PageRoutes {
       try {
         await this.send(method, { requestId, ...params });
       } catch (error) {
-        if (error.message !== 'Invalid InterceptionId.') throw error;
+        if (error.message !== 'Invalid InterceptionId.' && !isGone(error)) throw error;
       }
       handled = true;
       this.#pending.delete(requestId);
-      await this.update();
+      await this.#updateSession().catch(error => { if (!isGone(error)) throw error; });
     };
     const next = async () => {
       const { url, method, headers, postData } = request.overrides;
@@ -341,7 +411,7 @@ export class PageRoutes {
       if (!handled) {
         await this.send('Fetch.failRequest', { requestId, errorReason: 'Failed' }).catch(() => {});
         this.#pending.delete(requestId);
-        await this.update().catch(() => {});
+        await this.#updateSession().catch(() => {});
       }
     }
   }

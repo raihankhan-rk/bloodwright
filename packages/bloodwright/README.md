@@ -1,6 +1,6 @@
 # bloodwright-core
 
-**Stable `0.7.1`.**
+**Stable `0.7.2`.**
 
 Run browser tests and automate over direct CDP with Chrome, Chromium, Edge, Brave, [Blood Browser](https://github.com/context-dot-dev/blood-browser), or another CDP-compatible browser. Playwright is not required.
 
@@ -139,13 +139,13 @@ Redaction is on by default. `includeInputValues: true` includes fill, type and e
 
 ## Lightweight runner
 
-`npx bloodwright test ./tests --workers 2 --executable-path /path/to/chrome` runs a subset of Playwright specs without loading Playwright. Of 1,010 Playwright `1.66.1` APIs and behaviors checked on `main` at commit `bf048c0`, it supports 913, partly supports 4, and lacks 93. Some unsupported options are ignored without an error, so read the [coverage report](https://github.com/raihankhan-rk/bloodwright/blob/main/evals/playwright-api/README.md) before you move a suite. It redirects ESM imports of `@playwright/test` and `bloodwright-core/test`, runs headlessly by default, and gives every test a fresh context. The default single worker runs in the CLI process. TypeScript specs need Node 22.7 or later.
+`npx bloodwright test ./tests --workers 2 --executable-path /path/to/chrome` runs a subset of Playwright specs without loading Playwright. Of 1,010 Playwright `1.66.1` APIs and behaviors checked on `main` at commit `f99d4df`, it supports 935, partly supports 2, and lacks 73. Some unsupported options are ignored without an error, so read the [coverage report](https://github.com/raihankhan-rk/bloodwright/blob/main/evals/playwright-api/README.md) before you move a suite. It redirects ESM imports of `@playwright/test` and `bloodwright-core/test`, runs headlessly by default, and gives every test a fresh context. The default single worker runs in the CLI process. TypeScript specs need Node 22.7 or later.
 
 This runner supports the `page`, `context`, and `browser` fixtures, custom test- and worker-scoped fixtures through `test.extend()`, `testInfo`, `test.skip()`, `fixme()`, `fail()`, `slow()`, `abort()` and `info()`, tags and annotations, CSS and basic DOM role/text locators, and hooks. Use `test.use()` for `viewport`, `baseURL`, `colorScheme`, `reducedMotion`, `headless`, `extraHTTPHeaders`, `storageState`, `geolocation`, `permissions`, `userAgent`, `javaScriptEnabled`, `locale`, `offline`, `deviceScaleFactor`, `hasTouch`, `isMobile`, `screen`, `httpCredentials`, `navigationTimeout`, `actionTimeout`, `acceptDownloads`, `bypassCSP`, `contrast`, `forcedColors`, `serviceWorkers`, `locateOnlyVisible`, `reuseContext`, `contextOptions`, and `ignoreHTTPSErrors`. `launchOptions`, `channel` and `connectOptions` also work, but not inside `test.describe()`, as in Playwright. A file's `launchOptions` replaces the config's. Keep using `playwright test` with the adapter for Playwright APIs and config options outside this subset.
 
 With `reuseContext: true`, tests in a worker share a page as in Playwright, with three intended differences. Bloodwright clears granted permissions, offline mode and the headers of `context.setExtraHTTPHeaders()` before the next test, while Playwright carries them over. In a browser shared through `connectOptions`, Bloodwright keeps the page only within one worker's connection, while Playwright also keeps it for the next worker or run that connects. With a Playwright server, a test whose `viewport`, `userAgent`, `screen` or media options differ from the previous test's gets a new page.
 
-A config, project, `use` or context option this runner does not support stops the run when it could change a result, such as `tsconfig`, `build` or `proxy`. Settings that only change output, such as `reporter` and `trace`, are listed in a warning and ignored.
+A config, project, `use` or context option this runner does not support stops the run when it could change a result, such as `tsconfig`, `build` or `proxy`. Custom reporters run as in Playwright, and so do its `list`, `line`, `dot`, `failures`, `github`, `json`, `junit` and `null` reporters. `reportSlowTests` needs one of them. Settings that only change output, such as `trace` and the `html`, `blob` and `perfetto` reporters, are listed in a warning and ignored.
 
 With multiple workers and a config file, tests in each spec stay together unless `fullyParallel` is enabled. Without a config, independent tests are assigned to the next available worker and specs with `beforeAll` or `afterAll` stay together. A spec with `test.describe.serial()` always stays on one worker in declaration order. After a failed test, the other tests continue in a new worker process, as in Playwright. The rest of a serial suite is skipped, and the suite retries as a whole.
 

@@ -1481,6 +1481,11 @@ function mediaParams({ media, colorScheme, reducedMotion, forcedColors, contrast
 const contextMedia = ({ colorScheme, reducedMotion, forcedColors, contrast }) =>
   Object.fromEntries(Object.entries({ colorScheme, reducedMotion, forcedColors, contrast }).filter(([, value]) => value !== undefined));
 
+const conditions = offline => ({ offline, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
+const pageConditions = offline => ['Network.emulateNetworkConditions', conditions(offline)];
+const workerConditions = offline => ['Network.emulateNetworkConditionsByRule',
+  { matchedNetworkConditions: [{ urlPattern: '', ...conditions(offline) }] }];
+
 const blockServiceWorkers = `if (self.ServiceWorkerContainer) ServiceWorkerContainer.prototype.register = async () => {
   console.warn('Service Worker registration blocked by Playwright');
 };`;
@@ -1614,6 +1619,8 @@ export class Page extends DirectPage {
   #networkIdle = false;
   #extraHeaders;
   #earlyRequests = new Set();
+  #sentHeaders;
+  #offline = false;
   #opener;
   #coverage;
   #picker;
@@ -1781,7 +1788,7 @@ export class Page extends DirectPage {
     const worker = new Worker(this, sessionId, url);
     this.#workers.set(sessionId, worker);
     const commands = [
-      ['Runtime.enable', {}], ['Network.enable', {}], ...this.frameCommands().filter(([method]) => method === 'Emulation.setUserAgentOverride'),
+      ['Runtime.enable', {}], ['Network.enable', {}], ...this.#networkCommands(true), ...this.frameCommands().filter(([method]) => method === 'Emulation.setUserAgentOverride'),
       ['Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: true, flatten: true, filter: [{ type: 'worker' }] }],
       ['Runtime.runIfWaitingForDebugger', {}],
     ];
@@ -1804,6 +1811,9 @@ export class Page extends DirectPage {
 
   async requests() { return this.#traffic.requests(); }
   networkRequest(requestId) { return this.#traffic.request(requestId); }
+  requestPaused(params) { this.#traffic.paused(params); }
+  /** Whether requests pause before they are sent, and are announced only then. */
+  holdRequests(hold) { this.#traffic.hold(hold); }
   async consoleMessages({ filter } = {}) { return this.#messages.console.list(filter); }
   async clearConsoleMessages() { this.#messages.console.clear(); }
   async pageErrors({ filter } = {}) { return this.#messages.errors.list(filter); }
@@ -1847,8 +1857,13 @@ export class Page extends DirectPage {
     }
   }
 
+  frameDetached(sessionId) { this.routing.frameDetached(sessionId); }
+
   async frameAttached(sessionId, frameId) {
-    for (const method of ['Network.enable', 'Log.enable']) void this.client.send(method, {}, sessionId).catch(() => {});
+    this.routing.frameAttached(sessionId, (method, params) => this.client.send(method, params, sessionId));
+    for (const [method, params] of [['Network.enable', {}], ['Log.enable', {}], ...this.#networkCommands()]) {
+      void this.client.send(method, params, sessionId).catch(() => {});
+    }
     void this.getFrameDefaultContextId(sessionId, frameId);
     await this.client.send('Page.enable', {}, sessionId);
     await this.client.send('Page.setLifecycleEventsEnabled', { enabled: true }, sessionId);
@@ -2169,7 +2184,24 @@ export class Page extends DirectPage {
     for (const [name, value] of [...Object.entries(this.options.extraHTTPHeaders ?? {}), ...Object.entries(this.#extraHeaders ?? {})]) {
       headers.set(name.toLowerCase(), [name, value]);
     }
-    await this.send('Network.setExtraHTTPHeaders', { headers: Object.fromEntries(headers.values()) });
+    this.#sentHeaders = { headers: Object.fromEntries(headers.values()) };
+    await this.send('Network.setExtraHTTPHeaders', this.#sentHeaders);
+    await this.#toChildren('Network.setExtraHTTPHeaders', this.#sentHeaders);
+  }
+
+  /** Sends a command to the frames in other processes and the workers, which can go away meanwhile. */
+  async #toChildren(method, params, workerMethod = method, workerParams = params) {
+    await Promise.allSettled([
+      ...(await this.oopifSessions()).map(({ sessionId }) => this.sendTo(sessionId, method, params)),
+      ...[...this.#workers.keys()].map(sessionId => this.sendTo(sessionId, workerMethod, workerParams)),
+    ]);
+  }
+
+  #networkCommands(worker) {
+    return [
+      ...(this.#sentHeaders ? [['Network.setExtraHTTPHeaders', this.#sentHeaders]] : []),
+      ...(this.#offline ? [worker ? workerConditions(true) : pageConditions(true)] : []),
+    ];
   }
 
   /** Handles a request that started before this page's own session could see it. The browser's session paused it. */
@@ -2626,11 +2658,11 @@ export class Page extends DirectPage {
     await Promise.allSettled((await this.oopifSessions()).map(({ sessionId }) => this.sendTo(sessionId, method, params)));
   }
 
-  setOffline(offline) {
+  async setOffline(offline) {
     this.#tainted = true;
-    return this.send('Network.emulateNetworkConditions', {
-      offline, latency: 0, downloadThroughput: -1, uploadThroughput: -1,
-    });
+    this.#offline = offline;
+    await this.send(...pageConditions(offline));
+    await this.#toChildren(...pageConditions(offline), ...workerConditions(offline));
   }
 
   waitForTimeout(timeout) {
@@ -2915,16 +2947,17 @@ export class Page extends DirectPage {
     await this.#readsSettled();
     const requests = new Map();
     let committed;
+    const onDocument = request => requests.set(request.event.loaderId, request);
     const onProtocol = (method, params) => {
-      if (method === 'Network.requestWillBeSent' && params.requestId === params.loaderId) {
-        requests.set(params.loaderId, this.#traffic.request(params.requestId));
-      } else if (method === 'Page.frameNavigated' && !params.frame.parentId) committed = params.frame.loaderId;
+      if (method === 'Page.frameNavigated' && !params.frame.parentId) committed = params.frame.loaderId;
     };
     this.on('protocol', onProtocol);
+    this.on('documentrequest', onDocument);
     try {
       return requests.get(await navigate(() => committed))?.existingResponse() ?? null;
     } finally {
       this.off('protocol', onProtocol);
+      this.off('documentrequest', onDocument);
     }
   }
 

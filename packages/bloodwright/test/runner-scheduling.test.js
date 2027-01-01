@@ -78,7 +78,8 @@ parity('a config with functions and classes reaches the workers', `
 const repository = settings => `(() => {
   const { execSync } = process.getBuiltinModule('child_process'), { existsSync, appendFileSync } = process.getBuiltinModule('fs');
   if (!existsSync('.git')) {
-    execSync('git init -q && git add a.spec.ts && git -c user.name=Ann -c user.email=a@b.c commit -qm first');
+    execSync('git init -q && git add a.spec.ts && git commit -qm first', {
+      env: { ...process.env, GIT_AUTHOR_NAME: 'Ann', GIT_AUTHOR_EMAIL: 'a@b.c', GIT_COMMITTER_NAME: 'Ann', GIT_COMMITTER_EMAIL: 'a@b.c' } });
     appendFileSync('a.spec.ts', '// changed');
   }
   return ${settings};

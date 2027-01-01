@@ -1,6 +1,6 @@
 Bloodwright
 
-playwright-selectors.js and runner-git-info.js contain modified parts of Playwright (https://github.com/microsoft/playwright),
+playwright-selectors.js, runner-git-info.js and the files in reporters contain modified parts of Playwright (https://github.com/microsoft/playwright),
 available under the Apache 2.0 license in LICENSE. Playwright's notice:
 
     Playwright

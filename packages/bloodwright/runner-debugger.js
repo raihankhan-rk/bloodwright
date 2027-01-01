@@ -6,10 +6,10 @@ import { ElementHandle, Frame, JSHandle } from './runner-handles.js';
 
 const packageFiles = import.meta.dirname;
 
-function callerLocation() {
+export function callerLocation() {
   for (const line of new Error().stack.split('\n').slice(1)) {
     const match = /\(?((?:file:|\/|[A-Z]:\\)[^()]*?):(\d+):(\d+)\)?$/.exec(line);
-    if (!match) continue;
+    if (!match || line.includes('node:')) continue;
     const file = match[1].startsWith('file:') ? fileURLToPath(match[1]) : match[1];
     if (!file.startsWith(packageFiles + sep) || file.startsWith(packageFiles + sep + 'test' + sep)) {
       return { file, line: Number(match[2]), column: Number(match[3]) };

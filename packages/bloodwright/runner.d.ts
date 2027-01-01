@@ -26,6 +26,8 @@ interface Finders {
   getByText(text: Text, options?: TextOptions): Locator;
   getByPlaceholder(text: Text, options?: TextOptions): Locator;
   getByTestId(id: Text): Locator;
+  getByAltText(text: Text, options?: TextOptions): Locator;
+  getByTitle(text: Text, options?: TextOptions): Locator;
 }
 
 type MouseButton = 'left' | 'right' | 'middle';
@@ -374,12 +376,15 @@ export class Page implements Finders, AsyncDisposable, Bindings {
   ): Promise<Response>;
   waitForFunction: Frame['waitForFunction'];
   locator: Finders['locator'];
-  frameLocator: Finders['frameLocator'];
+  /** Without a selector, looks in the page and in every frame of it. */
+  frameLocator(selector?: string): FrameLocator;
   getByRole: Finders['getByRole'];
   getByLabel: Finders['getByLabel'];
   getByText: Finders['getByText'];
   getByPlaceholder: Finders['getByPlaceholder'];
   getByTestId: Finders['getByTestId'];
+  getByAltText: Finders['getByAltText'];
+  getByTitle: Finders['getByTitle'];
   click: SelectorAction<Locator['click']>;
   dblclick: SelectorAction<Locator['dblclick']>;
   dispatchEvent: SelectorAction<Locator['dispatchEvent']>;
@@ -475,12 +480,14 @@ export class Frame {
   $eval: Page['$eval'];
   $$eval: Page['$$eval'];
   locator: Locator['locator'];
-  frameLocator: Locator['frameLocator'];
+  frameLocator: Page['frameLocator'];
   getByRole: Locator['getByRole'];
   getByText: Locator['getByText'];
   getByLabel: Locator['getByLabel'];
   getByPlaceholder: Locator['getByPlaceholder'];
   getByTestId: Locator['getByTestId'];
+  getByAltText: Locator['getByAltText'];
+  getByTitle: Locator['getByTitle'];
   click(selector: string, options?: Parameters<Locator['click']>[0] & { strict?: boolean }): ReturnType<Locator['click']>;
   dblclick(selector: string, options?: Parameters<Locator['dblclick']>[0] & { strict?: boolean }): ReturnType<Locator['dblclick']>;
   hover(selector: string, options?: Parameters<Locator['hover']>[0] & { strict?: boolean }): ReturnType<Locator['hover']>;
@@ -581,12 +588,21 @@ export class Locator implements Finders {
   getByText: Finders['getByText'];
   getByPlaceholder: Finders['getByPlaceholder'];
   getByTestId: Finders['getByTestId'];
+  getByAltText: Finders['getByAltText'];
+  getByTitle: Finders['getByTitle'];
   first(): Locator;
   last(): Locator;
   nth(index: number): Locator;
   or(other: Locator): Locator;
   filter(options?: LocatorFilter): Locator;
   and(other: Locator): Locator;
+  visible(): Locator;
+  within(outer: Locator | FrameLocator): Locator;
+  describe(description: string): Locator;
+  description(): string | null;
+  toString(): string;
+  normalize(): Promise<Locator>;
+  page(): Page;
   click(options?: LocatorPointerOptions & MouseOptions & { delay?: number }): Promise<void>;
   dblclick(options?: LocatorPointerOptions & { button?: MouseButton; delay?: number }): Promise<void>;
   dispatchEvent(type: string, eventInit?: Record<string, unknown>, options?: ActionOptions): Promise<void>;
@@ -624,6 +640,7 @@ export class Locator implements Finders {
   count(): Promise<number>;
   all(): Promise<Locator[]>;
   allTextContents(): Promise<string[]>;
+  allInnerTexts(): Promise<string[]>;
   isVisible(): Promise<boolean>;
   isHidden(): Promise<boolean>;
   isChecked(options?: ActionOptions): Promise<boolean>;
@@ -646,6 +663,8 @@ export class FrameLocator implements Finders {
   getByText: Finders['getByText'];
   getByPlaceholder: Finders['getByPlaceholder'];
   getByTestId: Finders['getByTestId'];
+  getByAltText: Finders['getByAltText'];
+  getByTitle: Finders['getByTitle'];
   first(): FrameLocator;
   last(): FrameLocator;
   nth(index: number): FrameLocator;

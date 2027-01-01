@@ -1,6 +1,6 @@
 # Playwright API coverage
 
-This measures `bloodwright test`, the standalone runner that works without Playwright, on `main` at commit `6c330cc` against Playwright `1.66.1`. `main` can have runner APIs that the latest npm release lacks. It does not measure the `bloodwright-core/compat` and `bloodwright-core/test` adapters, which run on an installed Playwright.
+This measures `bloodwright test`, the standalone runner that works without Playwright, on `main` at commit `84a332e` against Playwright `1.66.1`. `main` can have runner APIs that the latest npm release lacks. It does not measure the `bloodwright-core/compat` and `bloodwright-core/test` adapters, which run on an installed Playwright.
 
 **Of 1,010 public APIs and behaviors checked, Bloodwright supports 898, partly supports 3, and lacks 109.**
 
@@ -159,7 +159,7 @@ The [page-tests](page-tests) directory holds the scripts for the cross-check abo
 
 | API | Failed checks |
 |---|---|
-| `BrowserType.connect` | playwright-server |
+| `BrowserType.connect` | exposeNetwork |
 | `LocatorAssertions.toMatchAriaSnapshot` | name-file |
 | `PageAssertions.toMatchAriaSnapshot` | name-file |
 

@@ -98,7 +98,7 @@ function install(page) {
   instrument(Object.getPrototypeOf(page.locator('html')), onLocator({
     ...actions, ...element, ...evaluation, evaluateAll: 'Evaluate', blur: 'Blur', clear: () => 'Fill ""', pressSequentially: quoted('Type'),
     count: 'Query count', allTextContents: 'Evaluate', allInnerTexts: 'Evaluate', drop: 'Drop files or data onto an element', dragTo: 'Drag and drop',
-  }), locator => locator.page);
+  }), locator => locator.page());
   instrument(Frame.prototype, { ...documents, ...bySelector }, frame => frame.page());
   instrument(JSHandle.prototype, evaluation, handle => handle.remote().frame.page());
   instrument(ElementHandle.prototype, { ...handleActions, ...element }, handle => handle.remote().frame.page());

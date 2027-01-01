@@ -250,8 +250,8 @@ export class CDPClient extends EventEmitter {
     return combine(promises);
   }
 
-  // Chrome holds localStorage writes for up to 5 seconds and can quit without saving them. Closing a page queues its
-  // writes, and the storage process answers a later command only after saving them.
+  // Chrome holds localStorage writes for up to 5 seconds and can quit without saving them. Saving one site's writes
+  // saves every site's, so once the pages are closed this makes a write of its own and has Chrome save that.
   async #savePages() {
     await this.send('Target.setDiscoverTargets', { discover: true });
     const pages = new Set((await this.send('Target.getTargets')).targetInfos
@@ -261,15 +261,20 @@ export class CDPClient extends EventEmitter {
     const closed = new Promise(resolve => {
       forget = targetId => { if (pages.delete(targetId) && !pages.size) resolve(); };
     });
-    this.on('event', ({ method, params }) => { if (method === 'Target.targetDestroyed') forget(params.targetId); });
     // A headed browser quits with its last page, and storage commands need one.
     const { targetId } = await this.send('Target.createTarget', { url: 'about:blank', background: true });
     const { sessionId } = await this.send('Target.attachToTarget', { targetId, flatten: true });
+    this.on('event', ({ method, params }) => { if (method === 'Target.targetDestroyed') forget(params.targetId); });
     await Promise.all([...pages].map(id => this.send('Target.closeTarget', { targetId: id }).catch(() => forget(id))));
     await closed;
-    await this.send('Storage.clearDataForOrigin', {
-      origin: 'https://bloodwright.invalid', storageTypes: 'local_storage',
-    }, sessionId);
+    // Chrome keeps its own pages out of the browsing history.
+    await this.send('Page.navigate', { url: 'chrome://terms/' }, sessionId);
+    await this.send('Runtime.evaluate', { expression: 'localStorage.setItem("saved", "")' }, sessionId);
+    // Clearing the site saves at once, but the first command can overtake the write. The last one clears a site with no
+    // data, which Chrome answers only after the save.
+    for (const origin of ['chrome://terms', 'chrome://terms', 'https://bloodwright.invalid']) {
+      await this.send('Storage.clearDataForOrigin', { origin, storageTypes: 'local_storage' }, sessionId);
+    }
   }
 
   async close() {

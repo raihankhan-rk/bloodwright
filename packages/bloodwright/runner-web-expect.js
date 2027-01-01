@@ -110,7 +110,7 @@ const logTitle = (state, matcherName, target, timeout) => (state.title || `Expec
 // Looks at the page until the answer is the wanted one. `read` gives { matches, received, line } or { missing } or { error }.
 async function retry(state, receiver, matcherName, { timeout = state.timeout, signal: userSignal } = {}, read) {
   const isNot = Boolean(state.isNot);
-  const page = receiver instanceof Page ? receiver : receiver.page;
+  const page = receiver instanceof Page ? receiver : receiver.page();
   const scope = page.getScope();
   const target = receiver instanceof Locator ? receiver.toString() : '';
   if (userSignal?.aborted) return { matches: isNot, timeout, errorMessage: 'Error: The assertion was aborted' + abortMessage(userSignal) };
@@ -166,7 +166,7 @@ const root = [{ kind: 'css', query: ':root' }];
 /** What one element, or the page, has for an expression. */
 async function readOne(receiver, value, compare = result => result.matches) {
   const locator = receiver instanceof Locator;
-  const inspect = source => (locator ? receiver.page : receiver).inspect(
+  const inspect = source => (locator ? receiver.page() : receiver).inspect(
     { selectors: locator ? receiver.selectors : root, operation: 'expect', value }, { source, userGesture: false });
   let result = await inspect(roleExpressions.has(value.expression) ? roleSource : undefined);
   if (result.needsRoles) result = await inspect(roleSource);
@@ -182,19 +182,19 @@ const strictMessage = (locator, { count, previews = [] }) => `strict mode violat
 const elementCount = count => count + ' element' + (count === 1 ? '' : 's');
 
 async function readAll(locator, value, compare) {
-  const received = await locator.page.inspect({ selectors: locator.selectors, operation: 'expect-all', value }, { userGesture: false });
+  const received = await locator.page().inspect({ selectors: locator.selectors, operation: 'expect-all', value }, { userGesture: false });
   return { received, matches: compare(received), line: elementCount(received.length) };
 }
 
 async function readJSProperty(locator, path, expected) {
-  const element = await locator.page.inspect({ selectors: locator.selectors, operation: 'element' },
+  const element = await locator.page().inspect({ selectors: locator.selectors, operation: 'element' },
     { returnByValue: false, userGesture: false });
   if (!element.objectId) return element.value ? readOne(locator, { expression: 'preview' }) : { missing: true };
   try {
-    const result = await callElement(locator.page, element, readProperty, { path, expected });
+    const result = await callElement(locator.page(), element, readProperty, { path, expected });
     return { ...result, line: (await readOne(locator, { expression: 'preview' })).line };
   } finally {
-    await locator.page.release(element.objectId, element.sessionId);
+    await locator.page().release(element.objectId, element.sessionId);
   }
 }
 

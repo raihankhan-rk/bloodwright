@@ -2,31 +2,36 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { closedMessage } from './runner-events.js';
 import { thrown } from './runner-handles.js';
 import {
-  escapeForTextSelector, getByLabelSelector, getByPlaceholderSelector, getByRoleSelector, getByTestIdSelector, getByTextSelector,
-  pickerSource, stringifySelector,
+  asLocator, escapeForTextSelector, getByAltTextSelector, getByLabelSelector, getByPlaceholderSelector, getByTestIdSelector,
+  getByTextSelector, getByTitleSelector, pickerSource, stringifySelector,
 } from './playwright-picker.js';
 
 const refreshInterval = 1000;
 const enterFrame = ' >> internal:control=enter-frame >> ';
+const nested = (name, query) => 'internal:' + name + '=' + JSON.stringify(selectorOf(query));
 const textOf = ({ text, pattern, flags }) => pattern === undefined ? text : new RegExp(pattern, flags);
+
+const attributeSelectors = { alt: getByAltTextSelector, placeholder: getByPlaceholderSelector, title: getByTitleSelector };
 
 const writers = {
   css: ({ query }) => query,
   engine: ({ part }) => stringifySelector({ parts: [part] }),
   nth: ({ index }) => 'nth=' + index,
   visible: () => 'visible=true',
-  or: ({ query }) => 'internal:or=' + JSON.stringify(selectorOf(query)),
-  filter: ({ query }) => 'internal:has-text=' + escapeForTextSelector(textOf(query), Boolean(query.exact)),
-  role: ({ query, name, includeHidden, level }) => getByRoleSelector(query, {
-    ...name && { name: textOf(name), exact: name.exact }, includeHidden, level,
-  }),
+  or: ({ query }) => nested('or', query),
+  and: ({ query }) => nested('and', query),
+  chain: ({ query }) => nested('chain', query),
+  has: ({ query, negate }) => nested(negate ? 'has-not' : 'has', query),
+  frame: () => 'internal:control=enter-frame',
+  anyFrame: () => 'internal:control=any-frame',
+  filter: ({ query, negate }) => (negate ? 'internal:has-not-text=' : 'internal:has-text=') + escapeForTextSelector(textOf(query), Boolean(query.exact)),
   label: ({ query }) => getByLabelSelector(textOf(query), query),
   text: ({ query }) => getByTextSelector(textOf(query), query),
-  placeholder: ({ query }) => getByPlaceholderSelector(textOf(query), query),
+  attribute: ({ query, attribute }) => attributeSelectors[attribute](textOf(query), query),
   testId: ({ query, attributes }) => getByTestIdSelector(attributes.join(','), textOf(query)),
 };
 
-/** The Playwright selector of runner selector steps that stay in one frame. */
+/** The Playwright selector of runner selector steps. */
 function selectorOf(steps) {
   return steps.map(step => {
     if (step.kind === 'invalid') throw step.query;
@@ -83,7 +88,7 @@ export class Picker {
 
   async highlight(locator, style) {
     const key = JSON.stringify(locator.selectors);
-    const split = locator.selectors.findLastIndex(({ kind }) => kind === 'frame');
+    const split = locator.selectors.findLastIndex(({ kind }) => kind === 'frame' || kind === 'anyFrame');
     const selector = selectorOf(locator.selectors.slice(split + 1));
     this.#highlights.set(key, { selector, style, locator, split });
     await this.#refresh();
@@ -103,8 +108,9 @@ export class Picker {
 
   async #frameOf({ locator, split }) {
     if (split === -1) return this.#page.mainFrame();
-    const { id } = locator.selectors[split];
+    const { id, kind } = locator.selectors[split];
     if (id !== undefined) return this.#page.frameById(id);
+    if (kind === 'anyFrame') return (await locator.elementHandles())[0]?.ownerFrame();
     const Locator = locator.constructor;
     const [host] = await new Locator(this.#page, locator.selectors.slice(0, split)).elementHandles();
     return host?.contentFrame();
@@ -187,11 +193,26 @@ export class Picker {
     await this.#stop();
   }
 
-  async #fullSelector(frame, selector) {
+  #generate(frame, handle) {
+    return this.#call(frame, ({ injected }, _, element) => injected.generateSelectorSimple(element), undefined, { element: handle.remote().objectId });
+  }
+
+  /** The selector of the first match, seen from the frame with the id `root` or from the page, and the code for it. */
+  async normalize(locator, root) {
+    const [element] = await locator.first().elementHandles();
+    if (!element) throw new Error('No element matching ' + selectorOf(locator.selectors.filter(({ id }) => id === undefined)));
+    try {
+      const frame = await element.ownerFrame();
+      const selector = await this.#fullSelector(frame, await this.#generate(frame, element), root);
+      return { selector, name: asLocator('javascript', selector) };
+    } finally { await element.dispose(); }
+  }
+
+  async #fullSelector(frame, selector, root) {
     const path = [selector];
-    for (let child = frame; child.parentFrame(); child = child.parentFrame()) {
+    for (let child = frame; child.parentFrame() && child.id !== root; child = child.parentFrame()) {
       const element = await child.frameElement();
-      path.unshift(await this.#call(child.parentFrame(), ({ injected }, _, host) => injected.generateSelectorSimple(host), undefined, { element: element.remote().objectId }));
+      path.unshift(await this.#generate(child.parentFrame(), element));
       await element.dispose();
     }
     return path.join(enterFrame);

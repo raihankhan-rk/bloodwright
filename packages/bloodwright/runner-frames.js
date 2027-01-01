@@ -1,5 +1,6 @@
+/** Whether the selectors start from a frame or from the element of a handle, rather than from the page's document. */
 export function hasFrameSelector(selectors) {
-  return selectors.some(s => s.kind === 'frame' || (s.kind === 'or' && hasFrameSelector(s.query)));
+  return selectors.some(s => s.kind === 'frame' || s.kind === 'element' || (s.kind === 'or' && hasFrameSelector(s.query)));
 }
 
 function isTransientFrameError(error) {
@@ -167,6 +168,14 @@ export async function inspectAcrossFrames(page, args, { returnByValue = true, us
       if (frameMeta) frameMeta = { ...frameMeta, offsetX, offsetY };
     }
     const payload = frameMeta ? { ...frameArgs, frame: frameMeta } : frameArgs;
+    const [root] = payload.selectors;
+    if (root?.kind === 'element') {
+      const response = await page.sendTo(root.sessionId, 'Runtime.callFunctionOn', {
+        objectId: root.objectId, functionDeclaration: 'function (args) { return ' + inspectSource + '(args, this); }',
+        arguments: [{ value: payload }], awaitPromise: true, returnByValue: byValue, userGesture: gesture,
+      });
+      return inspected(response, frameCtx, byValue);
+    }
     const contextId = await resolveContextId(frameCtx, !byValue);
     const params = {
       expression: inspectSource + '(' + JSON.stringify(payload) + ')',
@@ -175,7 +184,10 @@ export async function inspectAcrossFrames(page, args, { returnByValue = true, us
       userGesture: gesture,
     };
     if (contextId !== undefined) params.contextId = contextId;
-    const response = await page.sendTo(frameCtx.sessionId, 'Runtime.evaluate', params);
+    return inspected(await page.sendTo(frameCtx.sessionId, 'Runtime.evaluate', params), frameCtx, byValue);
+  }
+
+  async function inspected(response, frameCtx, byValue) {
     if (response.exceptionDetails) throw thrown(response.exceptionDetails);
     if (!byValue) return { ...response.result, sessionId: frameCtx.sessionId, frameId: frameCtx.frameId };
     const value = decode(response.result);

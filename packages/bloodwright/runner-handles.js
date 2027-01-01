@@ -168,6 +168,39 @@ export class ElementHandle extends JSHandle {
     const { node } = await page.sendTo(sessionId, 'DOM.describeNode', { objectId });
     return node.frameId && /^I?FRAME$/i.test(node.nodeName) ? page.childFrame(node.frameId, frame) : null;
   }
+
+  /** The frame whose document has the node, or null when no frame does. */
+  async ownerFrame() {
+    const { page, sessionId } = this.remote();
+    const root = await this.evaluateHandle(node => (node.nodeType === Node.DOCUMENT_NODE ? node : node.ownerDocument)?.documentElement);
+    try {
+      const { objectId } = root.remote();
+      if (!objectId) return null;
+      const { node } = await page.sendTo(sessionId, 'DOM.describeNode', { objectId });
+      return node.frameId ? page.frames().find(frame => frame.id === node.frameId) ?? null : null;
+    } finally { await root.dispose(); }
+  }
+
+  /** A locator for this element, which gives the handle the actions, reads and waits of `Locator`. */
+  #locator() {
+    const { page, frame, sessionId, objectId } = this.remote();
+    return new Locator(page, [...frame.path(), { kind: 'element', objectId, sessionId }]);
+  }
+  async act(name, args) {
+    const locator = this.#locator();
+    if (!await this.evaluate(node => node.isConnected)) throw new Error('elementHandle.' + name + ': Element is not attached to the DOM');
+    return locator[name](...args);
+  }
+
+  async $(selector) { return (await this.#locator().locator(selector).first().elementHandles())[0] ?? null; }
+  $$(selector) { return this.#locator().locator(selector).elementHandles(); }
+  async $eval(selector, fn, arg) {
+    const handle = await this.$(selector);
+    if (!handle) throw new Error('Failed to find element matching selector "' + selector + '"');
+    try { return await handle.evaluate(fn, arg); }
+    finally { await handle.dispose(); }
+  }
+  $$eval(selector, fn, arg) { return this.#locator().locator(selector).evaluateAll(fn, arg); }
 }
 
 export function createHandle(page, frame, sessionId, object) {
@@ -246,8 +279,8 @@ export class Frame {
   }
 
   /** A locator for the whole document of the frame. */
-  root() { return new Locator(this.#page, this.#path()); }
-  #path() { return this.#parent ? [...this.#parent.#path(), { kind: 'frame', id: this.#id }] : []; }
+  root() { return new Locator(this.#page, this.path()); }
+  path() { return this.#parent ? [...this.#parent.path(), { kind: 'frame', id: this.#id }] : []; }
 
   async frameElement() {
     if (!this.#parent) throw new Error('Frame has been detached.');
@@ -365,6 +398,11 @@ for (const name of ['locator', 'frameLocator', 'getByRole', 'getByText', 'getByL
 }
 
 // The position of the options, after the selector and the values.
+for (const name of ['click', 'dblclick', 'hover', 'focus', 'check', 'uncheck', 'fill', 'type', 'press', 'selectOption', 'setInputFiles',
+  'scrollIntoViewIfNeeded']) {
+  ElementHandle.prototype[name] = function (...args) { return this.act(name, args); };
+}
+
 const selectorMethods = {
   click: 1, dblclick: 1, hover: 1, focus: 1, check: 1, uncheck: 1, textContent: 1, innerText: 1, innerHTML: 1, inputValue: 1, isVisible: 1,
   fill: 2, type: 2, press: 2, selectOption: 2, setInputFiles: 2, getAttribute: 2, dispatchEvent: 3,

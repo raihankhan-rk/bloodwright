@@ -330,7 +330,7 @@ export async function poll(probe, timeout, message, signal, strict = false) {
   throw new TimeoutError(typeof message === 'function' ? message() : message);
 }
 
-async function inspect({ selectors, operation, value, remaining, previous, motionEv, readKey, position, frame }) {
+async function inspect({ selectors, operation, value, remaining, previous, motionEv, readKey, position, frame }, root) {
   const normalize = text => String(text ?? '').replace(/\s+/g, ' ').trim();
   const match = (text, query) => {
     text = normalize(text);
@@ -473,7 +473,8 @@ async function inspect({ selectors, operation, value, remaining, previous, motio
     let nodes = [document];
     for (const selector of selectors) {
       const { kind, query, index, name, includeHidden, level } = selector;
-      if (kind === 'or') {
+      if (kind === 'element') nodes = [root];
+      else if (kind === 'or') {
         nodes = [...new Set([...nodes, ...select(query)])].sort((a, b) => {
           if (a === b) return 0;
           if (a.ownerDocument !== b.ownerDocument) {

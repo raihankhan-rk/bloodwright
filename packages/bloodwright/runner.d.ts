@@ -8,6 +8,7 @@ interface NavigationOptions extends Timed { waitUntil?: WaitUntil }
 interface TextOptions { exact?: boolean }
 type Text = string | RegExp;
 type SelectOption = string | { value?: string; label?: string; index?: number };
+type SelectOptions = SelectOption | ElementHandle | readonly SelectOption[] | readonly ElementHandle[] | null;
 interface FilePayload { name: string; mimeType: string; buffer: Buffer }
 
 interface Finders {
@@ -30,6 +31,18 @@ interface LocatorPointerOptions extends ActionOptions {
   /** Skips the checks that wait for the element to be ready. */
   force?: boolean;
   scroll?: 'auto' | 'none';
+}
+interface ElementScreenshotOptions extends ActionOptions {
+  type?: 'png' | 'jpeg' | 'webp';
+  path?: string;
+  quality?: number;
+  style?: string;
+  caret?: 'hide' | 'initial';
+  animations?: 'disabled' | 'allow';
+  mask?: readonly Locator[];
+  maskColor?: string;
+  omitBackground?: boolean;
+  scale?: 'css' | 'device';
 }
 interface Mouse {
   move(x: number, y: number, options?: { steps?: number }): Promise<void>;
@@ -377,6 +390,14 @@ export class Page implements Finders, AsyncDisposable, Bindings {
   inputValue: SelectorAction<Locator['inputValue']>;
   getAttribute: SelectorAction<Locator['getAttribute']>;
   isVisible(selector: string, options?: Timed & { strict?: boolean }): Promise<boolean>;
+  isHidden(selector: string, options?: Timed & { strict?: boolean }): Promise<boolean>;
+  isChecked: SelectorAction<Locator['isChecked']>;
+  isDisabled: SelectorAction<Locator['isDisabled']>;
+  isEditable: SelectorAction<Locator['isEditable']>;
+  isEnabled: SelectorAction<Locator['isEnabled']>;
+  innerHTML: SelectorAction<Locator['innerHTML']>;
+  setChecked: SelectorAction<Locator['setChecked']>;
+  tap: SelectorAction<Locator['tap']>;
   setContent(html: string, options?: NavigationOptions): Promise<void>;
   goto(url: string, options?: NavigationOptions & { referer?: string }): Promise<Response | null>;
   reload(options?: NavigationOptions): Promise<Response | null>;
@@ -394,6 +415,7 @@ export class Page implements Finders, AsyncDisposable, Bindings {
   content(): Promise<string>;
   mainFrame(): Frame;
   frames(): Frame[];
+  frame(selector: string | { name?: string; url?: URLMatch }): Frame | null;
   evaluateHandle: Frame['evaluateHandle'];
   addStyleTag(options: { url?: string; path?: string; content?: string }): Promise<ElementHandle<HTMLLinkElement | HTMLStyleElement>>;
   evaluate<Result = unknown>(expression: string): Promise<Result>;
@@ -455,11 +477,18 @@ export class Frame {
   fill(selector: string, value: string, options?: Parameters<Locator['fill']>[1] & { strict?: boolean }): ReturnType<Locator['fill']>;
   type(selector: string, text: string, options?: Parameters<Locator['type']>[1] & { strict?: boolean }): ReturnType<Locator['type']>;
   press(selector: string, key: string, options?: Parameters<Locator['press']>[1] & { strict?: boolean }): ReturnType<Locator['press']>;
-  selectOption(selector: string, values: SelectOption | readonly SelectOption[], options?: Parameters<Locator['selectOption']>[1] & { strict?: boolean }): ReturnType<Locator['selectOption']>;
+  selectOption(selector: string, values: SelectOptions, options?: Parameters<Locator['selectOption']>[1] & { strict?: boolean }): ReturnType<Locator['selectOption']>;
   setInputFiles(selector: string, files: Parameters<Locator['setInputFiles']>[0], options?: Parameters<Locator['setInputFiles']>[1] & { strict?: boolean }): ReturnType<Locator['setInputFiles']>;
   getAttribute(selector: string, name: string, options?: Parameters<Locator['getAttribute']>[1] & { strict?: boolean }): ReturnType<Locator['getAttribute']>;
   dispatchEvent(selector: string, type: string, eventInit?: Record<string, unknown>, options?: Parameters<Locator['dispatchEvent']>[2] & { strict?: boolean }): ReturnType<Locator['dispatchEvent']>;
   isVisible(selector: string, options?: Timed & { strict?: boolean }): Promise<boolean>;
+  isHidden: Page['isHidden'];
+  isChecked: Page['isChecked'];
+  isDisabled: Page['isDisabled'];
+  isEditable: Page['isEditable'];
+  isEnabled: Page['isEnabled'];
+  setChecked: Page['setChecked'];
+  tap: Page['tap'];
 }
 
 /** The type that a page function gets for an argument, in which each handle becomes its object. */
@@ -487,6 +516,42 @@ export class ElementHandle<Element = any> extends JSHandle<Element> {
   asElement(): Element extends Node ? ElementHandle<Element> : ElementHandle | null;
   /** The frame inside an iframe element, or null for another element. */
   contentFrame(): Promise<Frame | null>;
+  ownerFrame(): Promise<Frame | null>;
+  $: Page['$'];
+  $$: Page['$$'];
+  $eval: Page['$eval'];
+  $$eval: Page['$$eval'];
+  waitForSelector: Frame['waitForSelector'];
+  waitForElementState(state: 'visible' | 'hidden' | 'stable' | 'enabled' | 'disabled' | 'editable', options?: ActionOptions): Promise<void>;
+  click: Locator['click'];
+  dblclick: Locator['dblclick'];
+  hover: Locator['hover'];
+  tap: Locator['tap'];
+  focus: Locator['focus'];
+  check: Locator['check'];
+  uncheck: Locator['uncheck'];
+  setChecked: Locator['setChecked'];
+  fill: Locator['fill'];
+  type: Locator['type'];
+  press: Locator['press'];
+  selectOption: Locator['selectOption'];
+  setInputFiles: Locator['setInputFiles'];
+  dispatchEvent: Locator['dispatchEvent'];
+  selectText: Locator['selectText'];
+  scrollIntoViewIfNeeded: Locator['scrollIntoViewIfNeeded'];
+  boundingBox: Locator['boundingBox'];
+  screenshot: Locator['screenshot'];
+  textContent: Locator['textContent'];
+  innerText: Locator['innerText'];
+  innerHTML: Locator['innerHTML'];
+  inputValue: Locator['inputValue'];
+  getAttribute: Locator['getAttribute'];
+  isVisible: Locator['isVisible'];
+  isHidden: Locator['isHidden'];
+  isChecked: Locator['isChecked'];
+  isDisabled: Locator['isDisabled'];
+  isEditable: Locator['isEditable'];
+  isEnabled: Locator['isEnabled'];
 }
 
 export class Locator implements Finders {
@@ -532,7 +597,7 @@ export class Locator implements Finders {
   setInputFiles(files: string | readonly string[] | FilePayload | readonly FilePayload[], options?: ActionOptions): Promise<void>;
   check(options?: LocatorPointerOptions): Promise<void>;
   uncheck(options?: LocatorPointerOptions): Promise<void>;
-  selectOption(values: SelectOption | readonly SelectOption[], options?: ActionOptions & { force?: boolean }): Promise<string[]>;
+  selectOption(values: SelectOptions, options?: ActionOptions & { force?: boolean }): Promise<string[]>;
   textContent(options?: ActionOptions): Promise<string | null>;
   innerText(options?: ActionOptions): Promise<string>;
   innerHTML(options?: ActionOptions): Promise<string>;
@@ -542,6 +607,15 @@ export class Locator implements Finders {
   all(): Promise<Locator[]>;
   allTextContents(): Promise<string[]>;
   isVisible(): Promise<boolean>;
+  isHidden(): Promise<boolean>;
+  isChecked(options?: ActionOptions): Promise<boolean>;
+  isDisabled(options?: ActionOptions): Promise<boolean>;
+  isEditable(options?: ActionOptions): Promise<boolean>;
+  isEnabled(options?: ActionOptions): Promise<boolean>;
+  setChecked(checked: boolean, options?: LocatorPointerOptions): Promise<void>;
+  tap(options?: LocatorPointerOptions): Promise<void>;
+  selectText(options?: ActionOptions & { force?: boolean }): Promise<void>;
+  screenshot(options?: ElementScreenshotOptions): Promise<Buffer>;
   waitFor(options?: ActionOptions & { state?: 'attached' | 'detached' | 'hidden' | 'visible' }): Promise<void>;
 }
 

@@ -43,12 +43,12 @@ class JobRun {
     this.#state.reporter.onTestBegin(test, result);
   }
 
-  stepBegin({ testId, stepId, parentStepId, title, category, location, params, wallTime }) {
+  stepBegin({ testId, stepId, parentStepId, title, subtitle, category, location, params, wallTime }) {
     const running = this.#running.get(testId);
     if (!running) return;
     const { test, result, steps } = running;
     const parent = steps.get(parentStepId);
-    const step = { title, titlePath: () => [...parent?.titlePath() ?? [], title], parent, category, params, startTime: new Date(wallTime),
+    const step = { title, subtitle, titlePath: () => [...parent?.titlePath() ?? [], title], parent, category, params, startTime: new Date(wallTime),
       duration: -1, steps: [], attachments: [], annotations: [], location };
     steps.set(stepId, step);
     (parent ?? result).steps.push(step);

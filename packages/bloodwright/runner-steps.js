@@ -53,10 +53,10 @@ export class StepLog {
     this.#serialize = serialize;
   }
 
-  begin({ title, category, location, params }) {
+  begin({ title, subtitle, category, location, params }) {
     const step = { id: 'step@' + ++this.#count, category, annotations: [] };
     const parent = isPhase(step) ? this.#phases.at(-1) : this.#current();
-    this.#send.stepBegin({ stepId: step.id, parentStepId: parent?.id, title, category, location, params, wallTime: Date.now() });
+    this.#send.stepBegin({ stepId: step.id, parentStepId: parent?.id, title, subtitle, category, location, params, wallTime: Date.now() });
     if (isPhase(step)) this.#phases.push(step);
     step.end = error => {
       if (step.isOver) return;
@@ -89,6 +89,9 @@ export class StepLog {
   }
 }
 
+/** Runs the synchronous or asynchronous `body` inside `step`, which the caller ends. */
+export const inStep = (step, body) => currentStep.run(step, body);
+
 /** Runs `body` as a step when reporters receive the steps of `info`. */
 export const asStep = (info, details, body) => info?.steps ? info.steps.run(details, body) : body();
 
@@ -114,8 +117,8 @@ class TestStepInfo {
 }
 
 /** Runs `body` as a step of the test that `info` describes. */
-export async function runStep(info, { location, title, body, timeout, box }) {
-  const reported = info.steps?.begin({ title, category: 'test.step', location });
+export async function runStep(info, { location, title, subtitle, body, timeout, box }) {
+  const reported = info.steps?.begin({ title, subtitle, category: 'test.step', location });
   const step = new TestStepInfo(info, title, reported);
   let timer, timedOut = false, failure;
   const running = currentStep.run(reported, () => currentTitles.run(step.titlePath, async () => {

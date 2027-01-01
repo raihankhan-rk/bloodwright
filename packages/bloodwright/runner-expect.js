@@ -1,4 +1,8 @@
 import { fileURLToPath } from 'node:url';
+import { callerLocation, subtitle } from './runner-debugger.js';
+import { Locator } from './runner-page.js';
+import { inStep } from './runner-steps.js';
+import { currentTestInfo } from './runner-test-info.js';
 import {
   any, anything, arrayContaining, arrayNotContaining, arrayOf, buildCustomAsymmetricMatcher, closeTo,
   createExpectedPromiseMessage, createExpectedToRejectMessage, createExpectedToResolveMessage, createThrowMatcher, getMessage,
@@ -154,20 +158,37 @@ async function invokePoll(name, info, matcher, actual, args, promise) {
     : { pass: !info.isNot, message: () => '' };
 }
 
+/** The step that reporters receive for an assertion, with Playwright's title. */
+function beginStep(name, info, actual, args) {
+  const steps = currentTestInfo()?.steps;
+  if (!steps) return;
+  const locator = actual instanceof Locator ? subtitle(actual).trim() : undefined;
+  const title = info.message || 'Expect "' + (info.poll ? 'poll ' : '') + (info.isSoft ? 'soft ' : '') + (info.isNot ? 'not ' : '') + name + '"';
+  const params = { ...locator && { locator }, ...args[0] && { expected: args[0] } };
+  const location = callerLocation();
+  return steps.begin({ category: 'expect', title, subtitle: locator, params: Object.keys(params).length ? params : undefined, location: location.line ? location : undefined });
+}
+
 function call(name, info, actual, matcher, args, promise, caller = call) {
+  const step = beginStep(name, info, actual, args);
   const trace = captureTrace(caller);
   const soft = info.isSoft ? getScope()?.softErrors : undefined;
   function fail(error) {
+    step?.end(error);
     if (!soft) throw error;
     soft.push(error);
   }
   function finish(result) {
     validateMatcherResult(result);
-    if (result.pass !== Boolean(info.isNot)) return;
+    if (result.pass !== Boolean(info.isNot)) {
+      step?.end();
+      return;
+    }
     fail(new ExpectError({ ...result, name, message: getMessage(result.message) }, info.message, trace));
   }
   try {
-    const result = (info.poll ? invokePoll : invoke)(name, info, matcher, actual, args, promise);
+    const run = () => (info.poll ? invokePoll : invoke)(name, info, matcher, actual, args, promise);
+    const result = step ? inStep(step, run) : run();
     if (result instanceof Promise) return result.then(finish, fail);
     finish(result);
   } catch (error) { fail(error); }

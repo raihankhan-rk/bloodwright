@@ -32,6 +32,7 @@ import { WebSocketRoutes } from './runner-websocket.js';
 import { APIRequestContext, createRequestContext, request } from './runner-request.js';
 import { applyStorageState, saveStorageState } from './runner-storage.js';
 import { withLocation } from './runner-location.js';
+import { reportApiCalls, reportContextCalls, reportInputs } from './runner-api-steps.js';
 import { addGitInfo } from './runner-git-info.js';
 import { asStep, runStep, StepLog } from './runner-steps.js';
 import { currentTestInfo, Interruption, modifierAnnotation, recorded, serializeError, setCurrentTestInfo, SkipTest, TestInfo, TestTimeout } from './runner-test-info.js';
@@ -219,13 +220,13 @@ function createTest(fixtures = new Map()) {
     if (!info) throw new Error('test.setTimeout() can only be called from a test');
     info.setTimeout(operationTimeout(timeout));
   };
-  test.step = withLocation(async (location, title, body, { timeout, box } = {}) => {
+  test.step = withLocation(async (location, title, body, { timeout, box, subtitle } = {}) => {
     const info = activeTestInfo();
     if (!info) throw new Error('test.step() can only be called from a test');
     const pending = runtime.getStore()?.pendingSteps;
     const step = { label: title };
     pending?.add(step);
-    try { return await runStep(info, { location, title, body, timeout, box }); }
+    try { return await runStep(info, { location, title, subtitle, body, timeout, box }); }
     finally { pending?.delete(step); }
   });
   test.step.skip = async () => {
@@ -722,6 +723,7 @@ async function createRunnerContext(client, browserValue, settings, activeDownloa
   const assertOpen = () => { if (closing) throw new Error(closedMessage(closeReason)); };
   function adopt(page) {
     if (settings.slowMo || settings.logger) observePage(page);
+    reportInputs(page);
     pages.add(page);
     page.context = () => context;
     page.enableDownloads = () => {
@@ -987,6 +989,7 @@ async function createRunnerContext(client, browserValue, settings, activeDownloa
     ],
   });
   if (settings.logger) observeContext(context, settings);
+  reportContextCalls(context);
   context.on('newListener', event => {
     if (event !== 'download' || settings.noDefaults) return;
     touched = true;
@@ -1254,6 +1257,7 @@ function execute(jobs, options, slot, shutdown, report, shared = false) {
 }
 
 async function executeWorker(jobs, options, slot, shutdown, report, shared) {
+  if (options.reportsSteps) reportApiCalls();
   const { workerIndex, parallelIndex } = slot;
   const attached = attachments.getStore();
   const { timeout } = options;

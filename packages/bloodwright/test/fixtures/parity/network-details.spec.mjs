@@ -228,3 +228,15 @@ test('replaying a compressed response keeps its headers', async ({ page, api }) 
   await page.route('**/gzip', async route => route.fulfill({ response: await route.fetch(), status: 203, body: '', contentType: 'text/plain' }));
   expect(await read()).toEqual([203, 'gzip', false, 'yes', 'text/plain', '']);
 });
+
+test('a WebSocket that cannot connect reports its error after the page event', async ({ page, url }) => {
+  await page.goto(url + '/a');
+  const [socket] = await Promise.all([
+    page.waitForEvent('websocket'),
+    page.evaluate(() => { new WebSocket('ws://localhost:1'); }),
+  ]);
+  const closed = new Promise(resolve => socket.on('close', resolve));
+  expect(await new Promise(resolve => socket.on('socketerror', resolve))).toContain('net::ERR_UNSAFE_PORT');
+  await closed;
+  expect(socket.isClosed()).toBe(true);
+});

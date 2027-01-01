@@ -189,6 +189,8 @@ export function modifierMask(modifiers) {
 export class DirectPage extends EventEmitter {
   #session;
   #sessionIdValue;
+  #held;
+  #initialEmpty = false;
   #childSessions = new Map();
   #workerSessions = new Set();
   #colorScheme;
@@ -353,7 +355,34 @@ export class DirectPage extends EventEmitter {
       }, sessionId],
       ...commands.map(([method, params]) => [method, params, sessionId]),
     ];
-    const results = await this.#clientSendBatch(batch, { settled: true });
+    const held = this.#held;
+    const url = this.#url;
+    const ready = this.#clientSendBatch(batch, { settled: true }).then(results => {
+      const { frame } = this.#checkAttached(batch, results);
+      this.#frameId = frame.id;
+      this.#initialEmpty = frame.url === '' || frame.url === ':';
+      // A popup can navigate before all replies are in.
+      if (this.#url === url) this.#url = frame.url + (frame.urlFragment ?? '');
+    });
+    if (held) this.#hold(ready);
+    else await ready;
+    return sessionId;
+  }
+
+  #firstNavigation() {
+    return new Promise(resolve => {
+      const done = () => {
+        this.off('protocol', onProtocol);
+        this.closedSignal.removeEventListener('abort', done);
+        resolve();
+      };
+      const onProtocol = (method, params) => { if (method === 'Page.frameNavigated' && !params.frame.parentId) done(); };
+      this.on('protocol', onProtocol);
+      this.closedSignal.addEventListener('abort', done);
+    });
+  }
+
+  #checkAttached(batch, results) {
     for (let i = 0; i < results.length; i++) {
       const outcome = results[i];
       if (outcome.status === 'rejected') {
@@ -363,10 +392,42 @@ export class DirectPage extends EventEmitter {
         throw outcome.reason;
       }
     }
-    const { frameTree: { frame } } = results[2].value;
-    this.#frameId = frame.id;
-    this.#url = frame.url + (frame.urlFragment ?? '');
-    return sessionId;
+    return results[2].value.frameTree;
+  }
+
+  #hold(reply) {
+    this.#held.push(reply);
+    void reply.catch(() => {});
+  }
+
+  /**
+   * Sets up a popup that is paused before its first script, and resolves once it has left its initial empty document, as
+   * Playwright does. Chrome can keep the replies of a paused page until it runs, so `send()` does not wait for them until
+   * `setup` has sent its commands and the popup runs. Any failure rejects here.
+   */
+  async setUpPopup(setup) {
+    const navigated = this.#firstNavigation();
+    const closed = new Promise(resolve => {
+      if (this.isClosed()) resolve();
+      else this.closedSignal.addEventListener('abort', resolve, { once: true });
+    });
+    this.#url = '';
+    // A Playwright server lets its popups run itself, once its own init scripts are in.
+    const running = this.client.server ? setup() : this.#setUpHeld(setup);
+    // A popup can close at once, for example when it starts a download. Chrome then drops replies, and Playwright still reports it.
+    try { await Promise.race([running.then(() => this.#initialEmpty ? navigated : undefined), closed]); }
+    catch (error) { if (!this.isClosed()) throw error; }
+  }
+
+  async #setUpHeld(setup) {
+    this.#held = [];
+    const done = setup();
+    void done.catch(() => {});
+    // By now `setup` has sent all it can without a reply.
+    await new Promise(resolve => setImmediate(resolve));
+    const held = this.#held;
+    this.#held = undefined;
+    await Promise.all([this.client.send('Runtime.runIfWaitingForDebugger', {}, this.#sessionIdValue), done, ...held]);
   }
 
   attachExisting(sessionId, frameId, url = 'about:blank') {
@@ -393,7 +454,22 @@ export class DirectPage extends EventEmitter {
   }
 
   async send(method, params, onDispatch) {
-    return this.client.send(method, params, await this.attach(), onDispatch);
+    const sessionId = await this.attach();
+    const reply = this.client.send(method, params, sessionId, onDispatch);
+    // The caller needs the identifier in this reply.
+    if (!this.#held || method === 'Page.addScriptToEvaluateOnNewDocument') return reply;
+    this.#hold(reply);
+    return {};
+  }
+
+  async overrideTimezone(timezoneId) {
+    const sessionId = await this.attach();
+    const reply = this.client.send('Emulation.setTimezoneOverride', { timezoneId }, sessionId).catch(error => {
+      if (error.message.includes('Invalid timezone')) throw new Error('Invalid timezone ID: ' + timezoneId, { cause: error });
+      if (!error.message.includes('Timezone override is already in effect')) throw error;
+    });
+    if (this.#held) this.#hold(reply);
+    else await reply;
   }
 
   async sendBatch(commands) {

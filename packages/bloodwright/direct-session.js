@@ -261,7 +261,10 @@ export class DirectPage extends EventEmitter {
         const { sessionId: childId, targetInfo: { targetId, url } } = params;
         this.#sawSubframe = true;
         const commands = this.frameCommands();
-        const ready = Promise.allSettled([
+        const child = { sessionId: childId, targetId, frameId: targetId, url, parentSessionId };
+        this.#childSessions.set(childId, child);
+        // frameAttached() enables the runtime, which a command can need.
+        child.ready = Promise.allSettled([
           this.#autoAttach(childId),
           this.frameAttached(childId, targetId),
           ...(this.#colorScheme === undefined ? [] : [this.#setColorScheme(childId, this.#colorScheme)]),
@@ -269,9 +272,6 @@ export class DirectPage extends EventEmitter {
           // The frame waits, so that its first script already sees the emulation.
           ...(params.waitingForDebugger ? [this.client.send('Runtime.runIfWaitingForDebugger', {}, childId)] : []),
         ]);
-        this.#childSessions.set(childId, {
-          sessionId: childId, targetId, frameId: targetId, url, parentSessionId, ready,
-        });
       }
       if (method === 'Target.detachedFromTarget') {
         this.#detachWorker(params.sessionId);
@@ -485,7 +485,7 @@ export class DirectPage extends EventEmitter {
       if ((params?.frameId ?? params?.frame?.id) !== this.#frameId) return;
       if (method !== 'Page.navigatedWithinDocument'
           && !(method === 'Page.lifecycleEvent' && params.name === lifecycle)
-          && !(method === 'Page.frameNavigated' && params.type === 'BackForwardCacheRestore')) return;
+          && !(method === 'Page.frameNavigated' && (lifecycle === 'commit' || params.type === 'BackForwardCacheRestore'))) return;
       if (matches(method, params)) resolve();
       else events.push([method, params]);
     };
@@ -505,7 +505,7 @@ export class DirectPage extends EventEmitter {
       matches = navigation === undefined
         ? () => true
         : (method, params) => navigation.loaderId
-          ? method === 'Page.lifecycleEvent' && params.loaderId === navigation.loaderId
+          ? (params.loaderId ?? params.frame?.loaderId) === navigation.loaderId
           : method === 'Page.navigatedWithinDocument';
       if (!events.some(args => matches(...args))) await promise;
     } finally {

@@ -238,8 +238,32 @@ export interface Response extends ResponseMetadata {
   finished(): Promise<Error | null>;
 }
 
+type WaitUntil = 'commit' | 'load' | 'domcontentloaded' | 'networkidle';
+/** A call that can be undone. */
+export interface Disposable {
+  dispose(): Promise<void>;
+  [Symbol.asyncDispose](): Promise<void>;
+}
+interface BindingSource { context: BrowserContext; page: Page; frame: Frame }
+interface Bindings {
+  exposeFunction(name: string, callback: Function): Promise<Disposable>;
+  exposeBinding(name: string, callback: (source: BindingSource, ...args: any[]) => any): Promise<Disposable>;
+}
+type ElementFor<Selector extends string> = Selector extends keyof HTMLElementTagNameMap ? HTMLElementTagNameMap[Selector] : HTMLElement | SVGElement;
+
 export interface Page extends EventSource<PageEvents>, ListenerRemoval {}
-export class Page implements Finders, AsyncDisposable {
+export class Page implements Finders, AsyncDisposable, Bindings {
+  exposeFunction: Bindings['exposeFunction'];
+  exposeBinding: Bindings['exposeBinding'];
+  addLocatorHandler(locator: Locator, handler: (locator: Locator) => Promise<any>, options?: { times?: number; noWaitAfter?: boolean }): Promise<void>;
+  removeLocatorHandler(locator: Locator): Promise<void>;
+  addScriptTag(options?: { url?: string; path?: string; content?: string; type?: string }): Promise<ElementHandle<HTMLScriptElement>>;
+  waitForNavigation(options?: Timed & { url?: string | RegExp | ((url: URL) => boolean); waitUntil?: WaitUntil; signal?: AbortSignal }): Promise<Response | null>;
+  waitForSelector<Selector extends string>(selector: Selector, options?: Timed & { state?: 'attached' | 'visible'; strict?: boolean }): Promise<ElementHandle<ElementFor<Selector>>>;
+  waitForSelector<Selector extends string>(selector: Selector, options: Timed & { state?: 'attached' | 'detached' | 'visible' | 'hidden'; strict?: boolean }): Promise<ElementHandle<ElementFor<Selector>> | null>;
+  waitForRequest(
+    urlOrPredicate: string | RegExp | ((request: Request) => boolean | Promise<boolean>), options?: Timed & { signal?: AbortSignal }
+  ): Promise<Request>;
   private constructor();
   [Symbol.asyncDispose](): Promise<void>;
   setDefaultTimeout(timeout: number): void;
@@ -268,14 +292,15 @@ export class Page implements Finders, AsyncDisposable {
   unrouteAll: Routing['unrouteAll'];
   emulateMedia(options?: {
     media?: 'screen' | 'print' | null; colorScheme?: ColorScheme; reducedMotion?: ReducedMotion;
+    forcedColors?: 'active' | 'none' | null; contrast?: 'no-preference' | 'more' | null;
   }): Promise<void>;
   viewportSize(): { width: number; height: number } | null;
   setViewportSize(size: { width: number; height: number }): Promise<void>;
-  addInitScript<Arg>(script: InitScript<Arg>, arg?: Arg): Promise<void>;
+  addInitScript<Arg>(script: InitScript<Arg>, arg?: Arg): Promise<Disposable>;
   waitForTimeout(timeout: number): Promise<void>;
   waitForResponse(
     urlOrPredicate: string | RegExp | ((response: Response) => boolean | Promise<boolean>),
-    options?: Timed
+    options?: Timed & { signal?: AbortSignal }
   ): Promise<Response>;
   waitForFunction: Frame['waitForFunction'];
   locator: Finders['locator'];
@@ -303,11 +328,11 @@ export class Page implements Finders, AsyncDisposable {
   getAttribute: SelectorAction<Locator['getAttribute']>;
   isVisible(selector: string, options?: Timed & { strict?: boolean }): Promise<boolean>;
   setContent(html: string, options?: Timed): Promise<void>;
-  goto(url: string, options?: Timed): Promise<Response | null>;
-  reload(options?: Timed): Promise<Response | null>;
+  goto(url: string, options?: Timed & { waitUntil?: WaitUntil; referer?: string }): Promise<Response | null>;
+  reload(options?: Timed & { waitUntil?: WaitUntil }): Promise<Response | null>;
   waitForLoadState(state?: 'load' | 'domcontentloaded' | 'networkidle', options?: Timed): Promise<void>;
   waitForURL(url: string | RegExp | ((url: URL) => boolean),
-    options?: Timed & { waitUntil?: 'commit' | 'load' | 'domcontentloaded' | 'networkidle' }): Promise<void>;
+    options?: Timed & { waitUntil?: WaitUntil }): Promise<void>;
   send<Result = Record<string, unknown>>(method: string, params?: Record<string, unknown>): Promise<Result>;
   title(): Promise<string>;
   url(): string;
@@ -592,7 +617,7 @@ export const chromium: {
   /** Attaches to an explicit HTTP(S) discovery URL or browser-level WS(S) endpoint. */
   connectOverCDP(endpoint: string, options?: { timeout?: number }): Promise<AttachedBrowser>;
 };
-export interface BrowserContext extends Routing, AsyncDisposable, EventSource<ContextEvents>, ListenerRemoval {
+export interface BrowserContext extends Bindings, Routing, AsyncDisposable, EventSource<ContextEvents>, ListenerRemoval {
   readonly request: APIRequestContext;
   browser(): Browser;
   newPage(): Promise<Page>;
@@ -609,7 +634,7 @@ export interface BrowserContext extends Routing, AsyncDisposable, EventSource<Co
   setOffline(offline: boolean): Promise<void>;
   setGeolocation(geolocation: Geolocation | null): Promise<void>;
   grantPermissions(permissions: readonly string[], options?: { origin?: string }): Promise<void>;
-  addInitScript<Arg>(script: InitScript<Arg>, arg?: Arg): Promise<void>;
+  addInitScript<Arg>(script: InitScript<Arg>, arg?: Arg): Promise<Disposable>;
   storageState(options?: { path?: string; indexedDB?: boolean; opfs?: boolean }): Promise<StorageState>;
   clearCookies(options?: { name?: Text; domain?: Text; path?: Text }): Promise<void>;
   close(options?: { reason?: string }): Promise<void>;

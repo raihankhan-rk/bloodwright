@@ -99,6 +99,7 @@
     "runner-cookies.js",
     "runner-events.js",
     "runner-frames.js",
+    "runner-bindings.js",
     "runner-handles.js",
     "runner-serialize.js",
     "runner-page.js",

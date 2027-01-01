@@ -632,11 +632,27 @@ async function inspect({ selectors, operation, value, remaining, previous, motio
   const exitInt = () => { if (motionEv) document.dispatchEvent(new Event(motionEv + '_o')); };
   const internalRaf = cb => { enterInt(); try { return timing.requestAnimationFrame(cb); } finally { exitInt(); } };
   const internalSt = (cb, ms) => { enterInt(); try { return timing.setTimeout(cb, ms); } finally { exitInt(); } };
+  const paintOnlyProps = new Set([
+    'color', 'background-color',
+    'border-color', 'border-top-color', 'border-right-color', 'border-bottom-color', 'border-left-color',
+    'outline-color',
+    'text-decoration', 'text-decoration-line', 'text-decoration-color', 'text-decoration-style', 'text-decoration-thickness',
+    'caret-color', 'cursor', 'accent-color',
+  ]);
+  const hoverAttributes = '[onmousemove],[onmouseenter],[onmouseover],[onmouseleave],[onmouseout],'
+    + '[onpointermove],[onpointerenter],[onpointerover],[onpointerleave],[onpointerout]';
+  const keyframeMeta = new Set(['offset', 'computedOffset', 'easing', 'composite']);
+  // A colour transition cannot move an element or change what is on top of it.
+  const isPaintOnlyAnimation = ({ effect }) => {
+    const frames = effect?.getKeyframes?.();
+    return Boolean(frames?.length) && frames.every(frame => Object.keys(frame).every(key => keyframeMeta.has(key)
+      || paintOnlyProps.has(key.replace(/[A-Z]/g, letter => '-' + letter.toLowerCase()))));
+  };
   const rootHasAnim = root => {
     if (!root || typeof root.getAnimations !== 'function') return false;
     const anims = root.getAnimations();
     for (let i = 0; i < anims.length; i++) {
-      if (anims[i].playState === 'running' || anims[i].pending) return true;
+      if ((anims[i].playState === 'running' || anims[i].pending) && !isPaintOnlyAnimation(anims[i])) return true;
     }
     return false;
   };
@@ -654,9 +670,42 @@ async function inspect({ selectors, operation, value, remaining, previous, motio
     }
     return false;
   };
+  const probeDocMotion = doc => {
+    if (!motionEv || !doc) return 0;
+    const present = new Event(motionEv + '_p', { cancelable: true });
+    doc.dispatchEvent(present);
+    if (!present.defaultPrevented) return 0;
+    if (doc.readyState !== 'complete') return -1;
+    if (doc.fonts && doc.fonts.status === 'loading') return -1;
+    const ev = new Event(motionEv + '_q', { cancelable: true });
+    doc.dispatchEvent(ev);
+    return ev.defaultPrevented ? 1 : -1;
+  };
+  const probeTreeMotion = node => {
+    let w = node.ownerDocument && node.ownerDocument.defaultView;
+    let sawTracked = false;
+    while (w) {
+      const st = probeDocMotion(w.document);
+      if (st < 0) return -1;
+      if (st === 1) sawTracked = true;
+      if (w === window.top) break;
+      if (!w.frameElement) return -1;
+      try { w = w.parent; } catch { return -1; }
+    }
+    return sawTracked ? 1 : 0;
+  };
+  const mayRunHoverCode = doc => {
+    const probe = new Event(motionEv + '_h', { cancelable: true });
+    doc.dispatchEvent(probe);
+    return !probe.defaultPrevented;
+  };
+  // The box comparison above already includes `:hover` styles. With no hover code to run, no moving
+  // animation, and no pending page timer or frame, nothing is left that could move the element later.
+  const hoverSettled = node => motionEv && !node.ownerDocument.querySelector(hoverAttributes)
+    && !mayRunHoverCode(node.ownerDocument) && node.ownerDocument.defaultView === window.top && probeTreeMotion(node) === 1;
   if (previous) {
     if (!sameBox(previous.box, box())) return blocked('element position not stable');
-    if (previous.recheckHover || hasAnim(el)) {
+    if (hasAnim(el) || (previous.recheckHover && !hoverSettled(el))) {
       const settled = await new Promise(resolve => {
         const timer = remaining === undefined ? undefined : internalSt(() => {
           timing.cancelAnimationFrame(frame);
@@ -688,48 +737,15 @@ async function inspect({ selectors, operation, value, remaining, previous, motio
     initial = hitTest(clickPoint(box()));
   }
   if (initial.reason) return initial;
-  const probeDocMotion = doc => {
-    if (!motionEv || !doc) return 0;
-    const present = new Event(motionEv + '_p', { cancelable: true });
-    doc.dispatchEvent(present);
-    if (!present.defaultPrevented) return 0;
-    if (doc.readyState !== 'complete') return -1;
-    if (doc.fonts && doc.fonts.status === 'loading') return -1;
-    const ev = new Event(motionEv + '_q', { cancelable: true });
-    doc.dispatchEvent(ev);
-    return ev.defaultPrevented ? 1 : -1;
-  };
-  const probeTreeMotion = node => {
-    let w = node.ownerDocument && node.ownerDocument.defaultView;
-    let sawTracked = false;
-    while (w) {
-      const st = probeDocMotion(w.document);
-      if (st < 0) return -1;
-      if (st === 1) sawTracked = true;
-      if (w === window.top) break;
-      if (!w.frameElement) return -1;
-      try { w = w.parent; } catch { return -1; }
-    }
-    return sawTracked ? 1 : 0;
-  };
   const noHoverEffect = (node, hitPoint) => {
     if (!motionEv) return false;
     const hoverProps = ['onmousemove', 'onmouseenter', 'onmouseover', 'onmouseleave', 'onmouseout',
       'onpointermove', 'onpointerenter', 'onpointerover', 'onpointerleave', 'onpointerout'];
-    const hoverAttrSel = '[onmousemove],[onmouseenter],[onmouseover],[onmouseleave],[onmouseout],'
-      + '[onpointermove],[onpointerenter],[onpointerover],[onpointerleave],[onpointerout]';
-    const safeHoverProps = new Set([
-      'color', 'background-color',
-      'border-color', 'border-top-color', 'border-right-color', 'border-bottom-color', 'border-left-color',
-      'outline-color',
-      'text-decoration', 'text-decoration-line', 'text-decoration-color', 'text-decoration-style', 'text-decoration-thickness',
-      'caret-color', 'cursor', 'accent-color',
-    ]);
     const isPaintOnlyStyle = style => {
       if (!style) return false;
       for (let i = 0; i < style.length; i++) {
         const prop = style[i];
-        if (!prop || prop.startsWith('--') || !safeHoverProps.has(prop)) return false;
+        if (!prop || prop.startsWith('--') || !paintOnlyProps.has(prop)) return false;
       }
       return true;
     };
@@ -848,14 +864,12 @@ async function inspect({ selectors, operation, value, remaining, previous, motio
       const doc = w.document;
       if (!doc) return false;
       const isTargetDoc = (doc === node.ownerDocument);
-      const hEv = new Event(motionEv + '_h', { cancelable: true });
-      doc.dispatchEvent(hEv);
-      if (!hEv.defaultPrevented) return false;
+      if (mayRunHoverCode(doc)) return false;
       for (let i = 0; i < hoverProps.length; i++) {
         const k = hoverProps[i];
         if (w[k] != null || doc[k] != null) return false;
       }
-      if (doc.querySelector(hoverAttrSel)) return false;
+      if (doc.querySelector(hoverAttributes)) return false;
       if (doc.querySelector('template[shadowrootmode]')) return false;
       const sheets = doc.styleSheets;
       if (sheets) {

@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { expect, Page } from 'bloodwright-core/runner';
 
@@ -1704,4 +1704,59 @@ test('runner fails closed on file: origins, preserves native timer semantics, an
     </script>`);
   const { stdout } = await run(path, '--workers', '1', '--executable-path', executablePath);
   assert.match(stdout, /4 passed, 0 failed, 0 skipped/);
+});
+
+test('clicks targets that hover styles, observers, or transitions move, without missing them', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'bloodwright-hover-settle-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const path = join(root, 'hover.spec.js');
+  await writeFile(path, `
+    import { test } from '@playwright/test';
+    import assert from 'node:assert/strict';
+    for (const [name, hash] of [
+      ['a hover style that only reveals a sibling', 'reveal'],
+      ['a hover style that moves the target at once', 'jump'],
+      ['a ResizeObserver that a hover style triggers', 'observer'],
+      ['a colour transition next to a hover style', 'colour'],
+      ['a colour transition next to a moving transition', 'mixed'],
+    ]) {
+      test(name, async ({ page }) => {
+        await page.goto(${JSON.stringify(pathToFileURL(join(root, 'fixture.html')).href)} + '#' + hash);
+        await page.waitForTimeout(150);
+        for (let i = 1; i <= 3; i++) {
+          await page.mouse.move(600, 500);
+          await page.waitForTimeout(150);
+          await page.locator('#target').click({ timeout: 3000 });
+          assert.deepEqual(await page.evaluate(() => ({ hits: window.hits, misses: window.misses })), { hits: i, misses: 0 });
+        }
+      });
+    }
+  `);
+  await writeFile(join(root, 'fixture.html'), `<!doctype html>
+    <style>
+      #box { position: relative; width: 260px; height: 200px; }
+      #target { position: absolute; left: 20px; top: 20px; width: 120px; height: 36px; }
+      #side { position: absolute; left: 200px; width: 10px; height: 10px; display: none; }
+      .reveal #box:hover #side { display: block; }
+      .jump #box:hover #target { top: 100px; }
+      .observer #side { display: block; }
+      .observer #box:hover #side { height: 60px; }
+      .colour #target, .mixed #target { transition: color 400ms, background-color 400ms; }
+      .colour #box:hover #target, .mixed #box:hover #target { color: red; background-color: blue; }
+      .colour #box:hover #side { display: block; }
+      .mixed #target { transition: color 400ms, transform 80ms linear; }
+      .mixed #box:hover #target { transform: translateY(70px); }
+    </style>
+    <div id="box"><button id="target">Target</button><div id="side"></div></div>
+    <script>
+      document.documentElement.className = location.hash.slice(1);
+      window.hits = window.misses = 0;
+      const target = document.querySelector('#target'), side = document.querySelector('#side');
+      document.addEventListener('click', event => { if (event.target === target) hits++; else misses++; });
+      if (location.hash === '#observer') {
+        new ResizeObserver(() => { target.style.top = side.offsetHeight > 10 ? '110px' : '20px'; }).observe(side);
+      }
+    </script>`);
+  const { stdout } = await run(path, '--workers', '1', '--executable-path', executablePath);
+  assert.match(stdout, /5 passed, 0 failed, 0 skipped/);
 });

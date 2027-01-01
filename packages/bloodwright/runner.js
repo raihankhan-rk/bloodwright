@@ -978,10 +978,16 @@ async function workerExitedWithin(child, timeout) {
   }
 }
 
-function worker(nextUnit, knownFiles, options, workerIndex, shutdown, sharing, project) {
+function forkWorker() {
+  const execArgv = legacyTypeScriptArgs().filter(flag => process.execArgv.includes(flag) || process.features.typescript === 'transform');
+  const child = fork(fileURLToPath(import.meta.url), [workerFlag], { execArgv });
+  // An early spawn failure also fails the first send, which is what reports it.
+  child.on('error', () => {});
+  return child;
+}
+
+function worker(child, nextUnit, knownFiles, options, workerIndex, shutdown, sharing, project) {
   return new Promise((resolve, reject) => {
-    const execArgv = legacyTypeScriptArgs().filter(flag => process.execArgv.includes(flag) || process.features.typescript === 'transform');
-    const child = fork(fileURLToPath(import.meta.url), [workerFlag], { execArgv });
     sharing?.serve(child);
     shutdown.cleanups.push(async signal => {
       if (child.connected) child.send({ type: 'shutdown', signal }, () => {});
@@ -1131,34 +1137,41 @@ async function run(paths, { config: configPath, project: selected, workers: cliW
   const total = projects.reduce((sum, project) => sum + project.cases.length, 0);
   if (!total) throw new Error('No tests found');
   const focused = projects.some(project => project.cases.some(entry => entry.focused && !entry.skipped));
+  const runs = projects.map(project => {
+    const active = project.cases.filter(entry => !entry.skipped && (!focused || entry.focused))
+      .map(entry => inProject(entry, project.name));
+    return { project, active, units: workUnits(active, project.fullyParallel ?? !configured, project.fullyParallel === true) };
+  }).filter(({ active }) => active.length);
   const reports = [];
-  const closeWebServers = await startWebServers(config.webServer, root, shutdown);
+  // Workers boot while the web servers start, and load no test file until they get their first unit.
+  const booted = config.webServer && workers > 1 && runs.length
+    ? Array.from({ length: Math.min(workers, runs[0].units.length) }, forkWorker) : [];
+  let closeWebServers;
   try {
-    for (const project of projects) {
-      const { use, retries, expect, fullyParallel } = project;
-      const active = project.cases.filter(entry => !entry.skipped && (!focused || entry.focused))
-        .map(entry => inProject(entry, project.name));
-      if (!active.length) continue;
+    closeWebServers = await startWebServers(config.webServer, root, shutdown);
+    for (const { project, active, units } of runs) {
+      const { use, retries, expect } = project;
       const execution = { ...options, use, retries, cliHeadless, headless: cliHeadless ?? use.headless,
         timeout: operationTimeout(cliTimeout ?? project.timeout),
         expectTimeout: expect?.timeout === undefined ? undefined : operationTimeout(expect.timeout) };
-      reports.push(...await runProject(active, files, workers, execution, fullyParallel ?? !configured,
-        fullyParallel === true, shutdown, project.name));
+      reports.push(...await runProject(active, units, files, workers, execution, shutdown, project.name, booted));
     }
-  } finally { await closeWebServers(); }
+  } finally {
+    for (const child of booted) child.kill();
+    await closeWebServers?.();
+  }
   return reportResults(reports, total, durations, shutdown);
 }
 
-async function runProject(active, files, workers, execution, parallel, fullyParallel, shutdown, project) {
+async function runProject(active, units, files, workers, execution, shutdown, project, booted) {
   if (workers === 1) {
     return [await assertions.run(execution.expectTimeout, () => execute([active], execution, 0, shutdown))];
   }
-  const units = workUnits(active, parallel, fullyParallel);
   let next = 0;
   const sharing = execution.shareBrowser ? shareBrowser(browserOptions(execution), shutdown.signal) : undefined;
   if (sharing) shutdown.cleanups.push(sharing.close);
   const batches = await Promise.allSettled(Array.from({ length: Math.min(workers, units.length) },
-    (_, index) => worker(() => units[next++], files, execution, index, shutdown, sharing, project)));
+    (_, index) => worker(booted.shift() ?? forkWorker(), () => units[next++], files, execution, index, shutdown, sharing, project)));
   await sharing?.close();
   const error = batches.find(batch => batch.status === 'rejected');
   if (error) throw error.reason;

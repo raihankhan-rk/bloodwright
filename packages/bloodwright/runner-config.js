@@ -179,7 +179,7 @@ export async function startWebServers(servers, root, shutdown) {
       while (!deadline.aborted) {
         if (error) throw error;
         if (await probe()) break;
-        if (!deadline.aborted) await Promise.race([exited, delay(100)]);
+        if (!deadline.aborted) await Promise.race([exited, delay(25)]);
       }
       shutdown.signal.throwIfAborted();
       if (deadline.aborted) throw new Error('Timed out waiting for webServer: ' + (url ?? port));

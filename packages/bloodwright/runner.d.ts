@@ -592,14 +592,53 @@ export const expect: Expect;
 type MergedMatchers<List> = List extends [Expect<infer Custom>, ...infer Rest] ? Custom & MergedMatchers<Rest> : {};
 export function mergeExpects<List extends any[]>(...expects: List): Expect<MergedMatchers<List>>;
 
+export type TestStatus = 'passed' | 'failed' | 'timedOut' | 'skipped' | 'interrupted';
+export interface TestAnnotation {
+  type: string;
+  description?: string;
+  location?: { file: string; line: number; column: number };
+}
+export interface TestError { message?: string; stack?: string; value?: string; cause?: TestError }
+interface Modifier {
+  (): void;
+  (condition: unknown, description?: string): void;
+}
 export interface TestInfo {
   workerIndex: number;
   parallelIndex: number;
+  repeatEachIndex: number;
+  testId: string;
   title: string;
   titlePath: string[];
   file: string;
+  line: number;
+  column: number;
+  fn: Function;
+  tags: string[];
+  locks: string[];
   retry: number;
   timeout: number;
+  duration: number;
+  status?: TestStatus;
+  expectedStatus: TestStatus;
+  annotations: TestAnnotation[];
+  attachments: { name: string; contentType: string; path?: string; body?: Buffer }[];
+  error?: TestError;
+  errors: TestError[];
+  config: Record<string, any>;
+  project: Record<string, any> & { name: string; use: RunnerUseOptions & Record<string, any> };
+  outputDir: string;
+  snapshotDir: string;
+  snapshotSuffix: string;
+  attach(name: string, options?: AttachOptions): Promise<void>;
+  outputPath(...segments: string[]): string;
+  snapshotPath(...name: string[]): string;
+  snapshotPath(name: string, options: { kind?: 'snapshot' | 'screenshot' | 'aria' }): string;
+  setTimeout(timeout: number): void;
+  skip: Modifier;
+  fixme: Modifier;
+  fail: Modifier;
+  slow: Modifier;
 }
 
 type Body<Fixtures> = (fixtures: Fixtures, testInfo: TestInfo) => unknown;
@@ -632,25 +671,29 @@ type ParametersRecord = Record<string, string | number | boolean>;
 export interface APIRequestOptions extends APIRequestPolicy {
   headers?: Record<string, string>;
   maxRetries?: number;
+  signal?: AbortSignal;
   params?: ParametersRecord | URLSearchParams | string;
   data?: string | Buffer | object | number | boolean | null;
-  form?: ParametersRecord | URLSearchParams | string;
-  multipart?: Record<string, string | number | boolean | Blob | FilePayload> | FormData;
+  form?: ParametersRecord | URLSearchParams | FormData | string;
+  multipart?: Record<string, string | number | boolean | Blob | FilePayload | Readable> | FormData;
 }
-export interface APIResponse extends ResponseMetadata {
-  headersArray(): { name: string; value: string }[];
+export interface APIResponse extends ResponseMetadata, AsyncDisposable {
+  headersArray(): HeaderEntry[];
+  timing(): ResourceTiming;
+  serverAddr(): Promise<{ ipAddress: string; port: number } | null>;
+  securityDetails(): Promise<SecurityDetails | null>;
   dispose(): Promise<void>;
 }
-export interface APIRequestContext {
+export interface APIRequestContext extends AsyncDisposable, Pick<BrowserContext, 'cookies' | 'addCookies' | 'clearCookies'> {
   get(url: string | URL, options?: APIRequestOptions): Promise<APIResponse>;
   post(url: string | URL, options?: APIRequestOptions): Promise<APIResponse>;
   put(url: string | URL, options?: APIRequestOptions): Promise<APIResponse>;
   patch(url: string | URL, options?: APIRequestOptions): Promise<APIResponse>;
   delete(url: string | URL, options?: APIRequestOptions): Promise<APIResponse>;
   head(url: string | URL, options?: APIRequestOptions): Promise<APIResponse>;
-  fetch(url: string | URL, options?: APIRequestOptions & { method?: string }): Promise<APIResponse>;
+  fetch(urlOrRequest: string | URL | Request, options?: APIRequestOptions & { method?: string }): Promise<APIResponse>;
   storageState(options?: { path?: string }): Promise<StorageState>;
-  dispose(): Promise<void>;
+  dispose(options?: { reason?: string }): Promise<void>;
 }
 interface SelectorEngine {
   query(root: Document | Element | ShadowRoot, selector: string): Element | null | undefined;
@@ -693,6 +736,7 @@ export interface RunnerUseOptions {
   testIdAttribute?: string;
 }
 export interface Browser {
+  version(): string;
   newContext(options?: Omit<RunnerUseOptions, 'headless'>): Promise<BrowserContext>;
   newPage(options?: Omit<RunnerUseOptions, 'headless'>): Promise<Page>;
 }
@@ -700,10 +744,29 @@ export interface AttachedBrowser extends Browser {
   /** Closes owned contexts and detaches from the external browser. */
   close(): Promise<void>;
 }
+export interface RunnerLaunchOptions extends Pick<LaunchOptions, 'headless' | 'executablePath' | 'args' | 'timeout'> {
+  channel?: string;
+  env?: Record<string, string | undefined>;
+  ignoreDefaultArgs?: boolean | string[];
+  chromiumSandbox?: boolean;
+  proxy?: { server: string; bypass?: string; username?: string; password?: string };
+}
 export const chromium: {
+  name(): 'chromium';
+  launch(options?: RunnerLaunchOptions): Promise<AttachedBrowser>;
   /** Attaches to an explicit HTTP(S) discovery URL or browser-level WS(S) endpoint. */
   connectOverCDP(endpoint: string, options?: { timeout?: number }): Promise<AttachedBrowser>;
 };
+/** The value of the `playwright` fixture. */
+export interface PlaywrightLibrary {
+  chromium: typeof chromium;
+  firefox: { name(): 'firefox'; launch(): Promise<never> };
+  webkit: { name(): 'webkit'; launch(): Promise<never> };
+  devices: typeof devices;
+  request: typeof request;
+  selectors: typeof selectors;
+  errors: { TimeoutError: new (message?: string) => Error };
+}
 export interface BrowserContext extends Routing, AsyncDisposable, EventSource<ContextEvents>, ListenerRemoval {
   readonly request: APIRequestContext;
   browser(): Browser;
@@ -726,37 +789,74 @@ export interface BrowserContext extends Routing, AsyncDisposable, EventSource<Co
   clearCookies(options?: { name?: Text; domain?: Text; path?: Text }): Promise<void>;
   close(options?: { reason?: string }): Promise<void>;
 }
-type TestDefinition<Fixtures> = (title: string, body: Body<Fixtures>) => void;
-type Describe = (title: string, body: () => void) => void;
+type AttachOptions = { body?: string | Buffer; path?: string; contentType?: string };
+type StepOptions = { box?: boolean; timeout?: number };
+export interface TestStepInfo {
+  annotations: TestAnnotation[];
+  titlePath: string[];
+  attach(name: string, options?: AttachOptions): Promise<void>;
+  skip(): void;
+  skip(condition: unknown, description?: string): void;
+}
+export interface TestDetails {
+  tag?: string | string[];
+  annotation?: TestAnnotation | TestAnnotation[];
+  lock?: string | string[];
+}
+interface TestDefinition<Fixtures> {
+  (title: string, body: Body<Fixtures>): void;
+  (title: string, details: TestDetails, body: Body<Fixtures>): void;
+}
+interface Describe {
+  (body: () => void): void;
+  (title: string, body: () => void): void;
+  (title: string, details: TestDetails, body: () => void): void;
+}
+interface ScopedModifier<Fixtures> {
+  (condition?: unknown, description?: string): void;
+  (condition: Body<Fixtures>, description?: string): void;
+}
 interface Hook<Fixtures> {
   (body: Body<Fixtures>): void;
   (title: string, body: Body<Fixtures>): void;
 }
 
-type Setup<Value, Deps> = (deps: Deps, use: (value: Value) => Promise<void>, testInfo: TestInfo) => unknown;
+type WorkerInfo = Pick<TestInfo, 'config' | 'project' | 'workerIndex' | 'parallelIndex'>;
+type Setup<Value, Deps, Info = TestInfo> = (deps: Deps, use: (value: Value) => Promise<void>, info: Info) => unknown;
+interface FixtureOptions { auto?: boolean; timeout?: number; title?: string; box?: boolean | 'self' }
 type FixtureDefinitions<Test, Worker, TestDeps, WorkerDeps> = {
   [Key in keyof Test]: Test[Key] | Setup<Test[Key], TestDeps>
-    | [Setup<Test[Key], TestDeps>, { scope?: 'test'; auto?: boolean; option?: boolean }]
-    | [Test[Key], { scope?: 'test'; auto?: boolean; option: true }];
+    | [Setup<Test[Key], TestDeps>, FixtureOptions & { scope?: 'test'; option?: boolean }]
+    | [Test[Key], FixtureOptions & { scope?: 'test'; option: true }];
 } & {
-  [Key in keyof Worker]: Worker[Key] | Setup<Worker[Key], WorkerDeps>
-    | [Setup<Worker[Key], WorkerDeps>, { scope: 'worker'; auto?: boolean; option?: boolean }]
-    | [Worker[Key], { scope: 'worker'; auto?: boolean; option: true }];
+  [Key in keyof Worker]: Worker[Key] | Setup<Worker[Key], WorkerDeps, WorkerInfo>
+    | [Setup<Worker[Key], WorkerDeps, WorkerInfo>, FixtureOptions & { scope: 'worker'; option?: boolean }]
+    | [Worker[Key], FixtureOptions & { scope: 'worker'; option: true }];
 };
 
 type TestType<Test, Worker> = TestDefinition<Test & Worker> & {
   describe: Describe & {
     skip: Describe;
     only: Describe;
-    serial: Describe;
-    configure(options: { mode?: 'default' | 'parallel' | 'serial'; retries?: number; timeout?: number }): void;
+    fixme: Describe;
+    serial: Describe & { only: Describe };
+    parallel: Describe & { only: Describe };
+    configure(options: {
+      mode?: 'default' | 'parallel' | 'serial'; retries?: number; timeout?: number; lock?: string | string[];
+    }): void;
   };
-  skip: TestDefinition<Test & Worker> & {
-    (condition?: boolean, description?: string): void;
-    (condition: Body<Test & Worker>, description?: string): void;
-  };
+  skip: TestDefinition<Test & Worker> & ScopedModifier<Test & Worker>;
+  fixme: TestDefinition<Test & Worker> & ScopedModifier<Test & Worker>;
+  fail: TestDefinition<Test & Worker> & ScopedModifier<Test & Worker> & { only: TestDefinition<Test & Worker> };
+  slow: ScopedModifier<Test & Worker>;
+  abort(message?: string): never;
+  info(): TestInfo;
+  expect: typeof expect;
   only: TestDefinition<Test & Worker>;
-  step<Result>(title: string, body: () => Result): Promise<Awaited<Result>>;
+  step: {
+    <Result>(title: string, body: (step: TestStepInfo) => Result, options?: StepOptions): Promise<Awaited<Result>>;
+    skip(title: string, body: (step: TestStepInfo) => unknown, options?: StepOptions): Promise<void>;
+  };
   setTimeout(timeout: number): void;
   use(options: RunnerUseOptions & Partial<Omit<Test & Worker, 'page' | 'context' | 'browser' | 'request'>>): void;
   beforeEach: Hook<Test & Worker>;
@@ -770,8 +870,9 @@ type TestType<Test, Worker> = TestDefinition<Test & Worker> & {
 export const test: TestType<{
   page: Page; context: BrowserContext; request: APIRequestContext; isMobile: boolean; javaScriptEnabled: boolean;
   baseURL: string | undefined;
+  testIdAttribute: string;
 },
-  { browser: Browser; browserName: DeviceDescriptor['defaultBrowserType'] }>;
+  { browser: Browser; browserName: DeviceDescriptor['defaultBrowserType']; playwright: PlaywrightLibrary }>;
 export default test;
 export interface DeviceDescriptor {
   userAgent: string;

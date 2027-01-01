@@ -18,6 +18,10 @@ const routes = {
   '/echo': (response, request) => response.writeHead(200, { 'content-type': 'application/json' })
     .end(JSON.stringify(request.headers)),
   '/slow': (response, request) => setTimeout(() => html('slow')(response), Number(/ms=(\d+)/.exec(request.url)?.[1] ?? 3_000)).unref(),
+  '/csp': response => response.writeHead(200, { 'content-type': 'text/html', 'content-security-policy': "script-src 'none'" }).end('csp'),
+  '/csp-frame': html('<iframe src="/csp"></iframe>'),
+  '/download': response => response.writeHead(200, { 'content-disposition': 'attachment; filename=file.txt' }).end('data'),
+  '/sw.js': response => response.writeHead(200, { 'content-type': 'text/javascript' }).end('self.onfetch = () => {};'),
   '/auth': (response, request) => {
     if (request.headers.authorization === 'Basic ' + btoa('user:pass')) return html('<title>In</title>')(response);
     response.writeHead(401, { 'www-authenticate': 'Basic realm="test"' }).end('denied');

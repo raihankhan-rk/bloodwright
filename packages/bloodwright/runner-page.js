@@ -517,6 +517,8 @@ async function inspect({ selectors, operation, value, remaining, previous, motio
       } else if (kind === 'nth') {
         const node = nodes.at(index);
         nodes = node ? [node] : [];
+      } else if (kind === 'visible') {
+        nodes = nodes.filter(visible);
       } else if (kind === 'filter') {
         nodes = nodes.filter(el => match(assertionText(el), query));
       } else if (kind === 'css') {
@@ -1146,6 +1148,18 @@ function selectorError(steps) {
 const inMainWorld = steps => steps.some(({ kind, query, names = [] }) => kind === 'or' ? inMainWorld(query)
   : names.some(name => customEngines.get(name)?.contentScript === false));
 
+/** Applies the locateOnlyVisible option: hidden elements are dropped before nth() and from the result. */
+function onlyVisible(selectors, result = true) {
+  const visible = { kind: 'visible' };
+  return [
+    ...selectors.flatMap((selector, i) => {
+      if (selector.kind === 'nth') return ['nth', 'visible'].includes(selectors[i - 1]?.kind) ? [selector] : [visible, selector];
+      return [Array.isArray(selector.query) ? { ...selector, query: onlyVisible(selector.query, false) } : selector];
+    }),
+    ...(result && !['nth', 'visible'].includes(selectors.at(-1)?.kind) ? [visible] : []),
+  ];
+}
+
 // A Playwright selector string as runner selector steps. As in Playwright, a bad selector fails when it is used.
 function compileSelector(selector) {
   if (typeof selector !== 'string') throw new TypeError('Selector must be a string');
@@ -1331,22 +1345,32 @@ const needsEngines = 'bloodwright: needs engines';
 const isoInspectorSource = "if(typeof location!=='undefined'&&location.href==='about:blank'){}else{globalThis.__bwInspect=" + inspectSource + ';}';
 const callInspector = 'function (args) { return (0, this)(args); }';
 
-function mediaParams({ media, colorScheme, reducedMotion }) {
+function mediaParams({ media, colorScheme, reducedMotion, forcedColors, contrast }) {
   return {
     media: media ?? '',
     features: [
       { name: 'prefers-color-scheme', value: colorScheme ?? '' },
       { name: 'prefers-reduced-motion', value: reducedMotion ?? '' },
+      { name: 'forced-colors', value: forcedColors ?? '' },
+      { name: 'prefers-contrast', value: contrast ?? '' },
     ],
   };
 }
+
+const contextMedia = ({ colorScheme, reducedMotion, forcedColors, contrast }) =>
+  Object.fromEntries(Object.entries({ colorScheme, reducedMotion, forcedColors, contrast }).filter(([, value]) => value !== undefined));
+
+const blockServiceWorkers = `if (self.ServiceWorkerContainer) ServiceWorkerContainer.prototype.register = async () => {
+  console.warn('Service Worker registration blocked by Playwright');
+};`;
 
 export class DownloadStore {
   #directory;
   #enabled;
   #pending = new Map();
 
-  constructor(client, browserContextId, pages) {
+  constructor(client, browserContextId, pages, accept = true) {
+    this.accept = accept;
     this.client = client;
     this.browserContextId = browserContextId;
     this.pages = pages;
@@ -1370,23 +1394,30 @@ export class DownloadStore {
         if (deleted) throw new Error(closedMessage());
         return path();
       };
+      const denied = 'Pass { acceptDownloads: true } when you are creating your browser context.';
+      const refuse = async () => { throw new Error(denied); };
+      const cancel = async () => {
+        await this.client.send('Browser.cancelDownload', { guid, browserContextId: this.browserContextId });
+      };
       page.announce('download', {
         page: () => page, url: () => url, suggestedFilename: () => suggestedFilename,
-        path, failure: () => promise,
-        async saveAs(destination) {
-          const source = await readable();
-          await mkdir(dirname(destination), { recursive: true });
-          await copyFile(source, destination);
-        },
-        createReadStream: async () => createReadStream(await readable()),
-        cancel: async () => {
-          await this.client.send('Browser.cancelDownload', { guid, browserContextId: this.browserContextId });
-        },
-        async delete() {
-          await path();
-          deleted = true;
-          await rm(file, { force: true });
-        },
+        ...(this.accept ? {
+          path, failure: () => promise,
+          async saveAs(destination) {
+            const source = await readable();
+            await mkdir(dirname(destination), { recursive: true });
+            await copyFile(source, destination);
+          },
+          createReadStream: async () => createReadStream(await readable()),
+          cancel,
+          async delete() {
+            await path();
+            deleted = true;
+            await rm(file, { force: true });
+          },
+        } : {
+          path: refuse, failure: async () => denied, saveAs: refuse, createReadStream: refuse, cancel, async delete() {},
+        }),
       });
     } else if (method === 'Browser.downloadProgress' && params.state !== 'inProgress') {
       this.#pending.get(params.guid)?.(params.state === 'completed' ? null : params.state);
@@ -1399,7 +1430,8 @@ export class DownloadStore {
       this.#directory = mkdtempSync(join(tmpdir(), 'bloodwright-download-'));
       this.client.on('event', this.#event);
       this.#enabled = this.client.send('Browser.setDownloadBehavior', {
-        browserContextId: this.browserContextId, behavior: 'allowAndName', downloadPath: this.#directory, eventsEnabled: true,
+        browserContextId: this.browserContextId, behavior: this.accept ? 'allowAndName' : 'deny',
+        downloadPath: this.accept ? this.#directory : undefined, eventsEnabled: true,
       });
     }
     return this.#enabled;
@@ -1753,10 +1785,8 @@ export class Page extends DirectPage {
       page.#viewport = viewport && { width: viewport.width, height: viewport.height };
       const commands = [['Runtime.enable', {}], ['Network.enable', {}], ['Log.enable', {}], ['Emulation.setFocusEmulationEnabled', { enabled: true }]];
       if (viewport) commands.push(['Emulation.setDeviceMetricsOverride', page.metrics(viewport)]);
-      const { colorScheme, reducedMotion } = options;
-      if (colorScheme !== undefined || reducedMotion !== undefined) {
-        if (colorScheme !== undefined) page.media.colorScheme = colorScheme;
-        if (reducedMotion !== undefined) page.media.reducedMotion = reducedMotion;
+      page.media = contextMedia(options);
+      if (Object.keys(page.media).length) {
         commands.push(['Emulation.setEmulatedMedia', mediaParams(page.media)]);
       }
       commands.push(...page.frameCommands());
@@ -1785,8 +1815,7 @@ export class Page extends DirectPage {
     const page = new Page(client, targetId, options, getScope, contextRoutes);
     const viewport = options.viewport === undefined ? { width: 1280, height: 720 } : options.viewport;
     page.#viewport = viewport && { width: viewport.width, height: viewport.height };
-    if (options.colorScheme !== undefined) page.media.colorScheme = options.colorScheme;
-    if (options.reducedMotion !== undefined) page.media.reducedMotion = options.reducedMotion;
+    page.media = contextMedia(options);
     if (motionEv) page.#motionEv = motionEv;
     if (motionPromise) page.#motionPromise = motionPromise;
     if (isoWorld) {
@@ -2076,7 +2105,9 @@ export class Page extends DirectPage {
   }
 
   async #inspect(args, { returnByValue = true, userGesture = true } = {}) {
-    const payload = { ...args, engineCount: customEngines.size, ...(this.#motionPromise && { motionEv: this.#motionEv }) };
+    const payload = { ...args, engineCount: customEngines.size,
+      ...(this.options.locateOnlyVisible && { selectors: onlyVisible(args.selectors) }),
+      ...(this.#motionPromise && { motionEv: this.#motionEv }) };
     const mainWorld = !returnByValue || inMainWorld(args.selectors);
     if (hasFrameSelector(args.selectors)) {
       return inspectAcrossFrames(this, payload, { returnByValue, userGesture, mainWorld }, {
@@ -2183,7 +2214,7 @@ export class Page extends DirectPage {
   }
 
   frameCommands() {
-    const { userAgent, locale, isMobile, hasTouch, ignoreHTTPSErrors, javaScriptEnabled } = this.options;
+    const { userAgent, locale, isMobile, hasTouch, ignoreHTTPSErrors, javaScriptEnabled, bypassCSP, serviceWorkers } = this.options;
     return [
       ...(userAgent === undefined && !locale ? [] : [['Emulation.setUserAgentOverride',
         { userAgent: userAgent ?? '', acceptLanguage: locale, userAgentMetadata: userAgentMetadata(userAgent, isMobile) }]]),
@@ -2191,6 +2222,8 @@ export class Page extends DirectPage {
       ...(hasTouch ? [['Emulation.setTouchEmulationEnabled', { enabled: true }]] : []),
       ...(ignoreHTTPSErrors ? [['Security.setIgnoreCertificateErrors', { ignore: true }]] : []),
       ...(javaScriptEnabled === false ? [['Emulation.setScriptExecutionDisabled', { value: true }]] : []),
+      ...(bypassCSP ? [['Page.setBypassCSP', { enabled: true }]] : []),
+      ...(serviceWorkers === 'block' ? [['Page.addScriptToEvaluateOnNewDocument', { source: blockServiceWorkers }]] : []),
       ...(this.#geolocation ? [['Emulation.setGeolocationOverride', this.#geolocation]] : []),
     ];
   }

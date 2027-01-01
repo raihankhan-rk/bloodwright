@@ -18,7 +18,7 @@ import { checkHeaders, DownloadStore, initScriptSource, Page } from './runner-pa
 import { Routes } from './runner-route.js';
 import { APIRequestContext, createRequestContext, request } from './runner-request.js';
 import { applyStorageState, saveStorageState } from './runner-storage.js';
-import { checkContextOptions, launchSettings, canIgnoreUse } from './runner-options.js';
+import { checkContextOptions, checkFileLaunchOptions, launchSettings, canIgnoreUse } from './runner-options.js';
 import { assertions, loadConfig, projectOptions, startWebServers, workerCount } from './runner-config.js';
 
 export { ElementHandle, Frame, FrameLocator, Locator, Page } from './runner-page.js';
@@ -143,7 +143,23 @@ function createTest(fixtures = new Map()) {
     if (timeout !== undefined) configuration.timeout = operationTimeout(timeout);
   };
   test.use = options => {
-    const { viewport, baseURL, colorScheme, reducedMotion, timezoneId } = options;
+    const { viewport, baseURL, colorScheme, reducedMotion, timezoneId, launchOptions, channel } = options;
+    const group = activeSuite();
+    // launchOptions and channel force a new browser, so Playwright rejects them inside a describe group.
+    if (!group.isRoot) {
+      for (const key of ['launchOptions', 'channel']) {
+        if (options[key] !== undefined) {
+          throw new Error('Cannot use({ ' + key + ' }) in a describe group, because it forces a new worker.\n'
+            + 'Make it top-level in the test file or put in the configuration file.');
+        }
+      }
+    }
+    if (launchOptions !== undefined) {
+      if (typeof launchOptions !== 'object' || launchOptions === null || Array.isArray(launchOptions)) {
+        throw new TypeError('launchOptions must be an object');
+      }
+      checkFileLaunchOptions(launchOptions);
+    }
     const builtIn = [];
     const overrides = [];
     for (const [key, value] of Object.entries(options)) {
@@ -151,7 +167,7 @@ function createTest(fixtures = new Map()) {
       const isBuiltIn = ['viewport', 'baseURL', 'colorScheme', 'reducedMotion', 'storageState', 'extraHTTPHeaders',
         'headless', 'timezoneId', 'isMobile', 'javaScriptEnabled', 'defaultBrowserType', 'ignoreHTTPSErrors',
         'geolocation', 'permissions', 'userAgent', 'locale', 'offline', 'deviceScaleFactor', 'hasTouch', 'screen',
-        'httpCredentials', 'navigationTimeout'].includes(key);
+        'httpCredentials', 'navigationTimeout', 'launchOptions', 'channel'].includes(key);
       const ignorable = optionKey ? undefined : canIgnoreUse(key, value);
       if (ignorable && !isBuiltIn) continue;
       if (ignorable === false || !isBuiltIn && !optionKey) {
@@ -172,7 +188,6 @@ function createTest(fixtures = new Map()) {
     }
     if (baseURL !== undefined) new URL(baseURL);
     if (timezoneId !== undefined && typeof timezoneId !== 'string') throw new TypeError('timezoneId must be a string');
-    const group = activeSuite();
     Object.assign(group.options, Object.fromEntries(builtIn));
     for (const [optionKey, override] of overrides) group.fixtureOptions.set(optionKey, override);
   };
@@ -877,35 +892,43 @@ async function executeWorker(units, options, workerIndex, shutdown, report, shar
   const browserFixtures = new Map();
   const activeDownloads = new Set();
   let recycled = null;
-  function getBrowser(headless) {
-    if (!browsers.has(headless)) {
-      const launch = { ...browserOptions(options), headless };
-      browsers.set(headless, shared && headless === (options.headless ?? true)
+  // The effective launch settings for a test. Tests with the same settings share one browser.
+  function launchFor(pageOptions) {
+    const headless = options.cliHeadless ?? pageOptions.headless ?? pageOptions.launchOptions?.headless ?? true;
+    const use = { launchOptions: pageOptions.launchOptions, channel: pageOptions.channel };
+    const launch = { ...browserOptions({ ...options, use }), headless };
+    return { key: JSON.stringify(launch), launch, headless };
+  }
+  const projectLaunch = launchFor(options.use);
+  function getBrowser({ key, launch }) {
+    if (!browsers.has(key)) {
+      browsers.set(key, shared && key === projectLaunch.key
         ? Promise.resolve(sharedBrowserClient(launch.timeout))
         : launchDirect(launch, shutdown.signal));
     }
-    return browsers.get(headless);
+    return browsers.get(key);
   }
   const disposeRecycled = async slot => {
     if (!slot) return;
     await slot.ready.catch(() => {});
-    const client = await browsers.get(slot.headless)?.catch(() => {});
+    const client = await browsers.get(slot.key)?.catch(() => {});
     await client?.send('Target.disposeBrowserContext', { browserContextId: slot.browserContextId }).catch(() => {});
   };
-  function browserFor(headless) {
-    if (!browserFixtures.has(headless)) {
-      const createContext = (pageOptions, ownsPage) => newContext(browser, headless, {
+  function browserFor(launchInfo) {
+    const { key } = launchInfo;
+    if (!browserFixtures.has(key)) {
+      const createContext = (pageOptions, ownsPage) => newContext(browser, launchInfo, {
         ...options.use, ...runtime.getStore()?.pageOptions, ...pageOptions,
       }, { ownsPage }).then(result => result.context);
       const browser = createBrowser(createContext);
-      browserFixtures.set(headless, browser);
+      browserFixtures.set(key, browser);
     }
-    return browserFixtures.get(headless);
+    return browserFixtures.get(key);
   }
-  async function newContext(browser, headless, pageOptions, contextOptions) {
-    const client = await getBrowser(headless);
+  async function newContext(browser, launchInfo, pageOptions, contextOptions) {
+    const client = await getBrowser(launchInfo);
     const settings = { timeout, engine: options.engine, executablePath: options.executablePath, ...pageOptions };
-    return { ...await createRunnerContext(client, browser, settings, activeDownloads, contextOptions), headless };
+    return { ...await createRunnerContext(client, browser, settings, activeDownloads, contextOptions), key: launchInfo.key };
   }
   let closeError;
   const closeBrowser = async () => {
@@ -946,8 +969,9 @@ async function executeWorker(units, options, workerIndex, shutdown, report, shar
 
     const pageOptions = Object.assign({ timeout: info.timeout }, options.use, ...entry.groups.map(group => group.options));
     const fixtureOptions = new Map(entry.groups.flatMap(group => [...group.fixtureOptions]));
-    const headless = options.cliHeadless ?? pageOptions.headless ?? options.headless ?? true;
-    const defaultBrowser = browserFor(headless);
+    const launchInfo = launchFor(pageOptions);
+    const { key: launchKey } = launchInfo;
+    const defaultBrowser = browserFor(launchInfo);
     function getContext(browserFixture) {
       return opening ??= runtime.getStore().withoutDeadline(() => runtime.exit(async () => {
         shutdown.signal.throwIfAborted();
@@ -955,15 +979,15 @@ async function executeWorker(units, options, workerIndex, shutdown, report, shar
         if (browserFixture === defaultBrowser && recyclableOpts) {
           const slot = recycled;
           recycled = null;
-          if (slot && slot.headless === headless && sameEmulationOptions(slot.pageOptions, pageOptions)) {
+          if (slot && slot.key === launchKey && sameEmulationOptions(slot.pageOptions, pageOptions)) {
             try {
-              managedContext = await newContext(defaultBrowser, headless, pageOptions, { slot });
+              managedContext = await newContext(defaultBrowser, launchInfo, pageOptions, { slot });
               return context = managedContext.context;
             } catch {
               await disposeRecycled(slot);
             }
           } else if (slot) void disposeRecycled(slot);
-          managedContext = await newContext(defaultBrowser, headless, pageOptions);
+          managedContext = await newContext(defaultBrowser, launchInfo, pageOptions);
           return context = managedContext.context;
         }
         return context = await browserFixture.newContext(pageOptions);
@@ -985,8 +1009,8 @@ async function executeWorker(units, options, workerIndex, shutdown, report, shar
           return { instance: value, value };
         }
         if (name === 'browser') {
-          await runtime.getStore().withoutDeadline(() => runtime.exit(() => getBrowser(headless)));
-          const browserValue = browserFor(headless);
+          await runtime.getStore().withoutDeadline(() => runtime.exit(() => getBrowser(launchInfo)));
+          const browserValue = browserFor(launchInfo);
           return { instance: browserValue, value: browserValue };
         }
         if (name === 'request') {
@@ -1081,7 +1105,7 @@ async function executeWorker(units, options, workerIndex, shutdown, report, shar
           void ready.catch(() => {});
           recycled = {
             browserContextId: managedContext.browserContextId,
-            headless: managedContext.headless,
+            key: managedContext.key,
             pageOptions,
             ...desc,
             ready,

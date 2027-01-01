@@ -519,6 +519,11 @@ export interface RunnerUseOptions {
   ignoreHTTPSErrors?: boolean;
   httpCredentials?: HTTPCredentials | HTTPCredentials[];
   navigationTimeout?: number;
+  /** Browser launch options; replaces the config's launchOptions for the file. Top-level in the file only. */
+  launchOptions?: Pick<LaunchOptions, 'args' | 'channel' | 'chromiumSandbox' | 'env' | 'executablePath'
+    | 'ignoreDefaultArgs' | 'timeout' | 'headless'>;
+  /** Installed browser to run; replaces the config's channel for the file. Top-level in the file only. */
+  channel?: LaunchOptions['channel'];
   /** Makes selector-based page methods throw when more than one element matches. */
   strictSelectors?: boolean;
 }

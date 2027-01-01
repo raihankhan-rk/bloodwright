@@ -48,8 +48,24 @@ export function checkContextOptions(options) {
   if (failed.length) throw new Error('Unsupported browser context options: ' + failed.join(', '));
 }
 
-const configOnly = { launchOptions: undefined, channel: undefined, contextOptions: undefined };
+const configOnly = { contextOptions: undefined };
 const warned = new Set();
+
+/**
+ * Validates the launchOptions of a file-level `test.use()`, the same way checkSettings validates the config's.
+ * Throws for options that could change a result, warns for ones that only change output.
+ */
+export function checkFileLaunchOptions(launchOptions) {
+  const failed = unsupported(errors.launch, launchOptions, 'launchOptions.');
+  if (failed.length) {
+    throw new Error('bloodwright test does not support these test.use() options: ' + failed.join(', ')
+      + '. Remove them, or run the suite with playwright test.');
+  }
+  for (const key of unsupported(warnings.launch, launchOptions, '')) {
+    if (!warned.has(key)) console.warn('bloodwright test ignores this test.use() launch option: ' + key);
+    warned.add(key);
+  }
+}
 
 /** Whether `test.use()` can go on without a known option it cannot apply. Undefined when the option is not one of those. */
 export function canIgnoreUse(key, value) {

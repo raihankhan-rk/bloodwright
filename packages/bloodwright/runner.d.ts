@@ -838,6 +838,20 @@ export interface Coverage {
   startCSSCoverage(options?: { resetOnNavigation?: boolean }): Promise<void>;
   stopCSSCoverage(): Promise<{ url: string; text?: string; ranges: { start: number; end: number }[] }[]>;
 }
+export interface VirtualCredential {
+  id: string;
+  rpId: string;
+  userHandle: string;
+  privateKey: string;
+  publicKey: string;
+  signCount: number;
+}
+export interface Credentials {
+  install(): Promise<void>;
+  create(rpId: string, options?: Partial<Omit<VirtualCredential, 'rpId'>>): Promise<VirtualCredential>;
+  get(options?: { id?: string; rpId?: string }): Promise<VirtualCredential[]>;
+  delete(id: string): Promise<void>;
+}
 export interface Debugger {
   pausedDetails(): { location: { file: string; line?: number; column?: number }; title: string } | null;
   requestPause(): Promise<void>;
@@ -920,6 +934,7 @@ export interface BrowserContext extends Bindings, Routing, AsyncDisposable, Even
   backgroundPages(): Page[];
   serviceWorkers(): Worker[];
   readonly debugger: Debugger;
+  readonly credentials: Credentials;
   newPage(): Promise<Page>;
   pages(): Page[];
   isClosed(): boolean;

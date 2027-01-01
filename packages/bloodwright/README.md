@@ -150,7 +150,7 @@ With multiple workers and a config file, tests in each spec stay together unless
 The supported subset includes:
 
 - Page: `emulateMedia` (`colorScheme`, `reducedMotion`, `media`), `viewportSize`, `setViewportSize`, `addInitScript`, `waitForFunction`, `mouse`, and `keyboard.press`, `down`, `up`, `type`, and `insertText`.
-- Frames and handles: `page.mainFrame()` and `page.frames()`. A frame has `evaluate()`, `evaluateHandle()`, and `waitForFunction()`. `JSHandle` has its whole Playwright API, and `evaluateHandle()` also works on pages and locators. This covers `@axe-core/playwright`.
+- Frames and handles: `page.mainFrame()` and `page.frames()`. A frame has locators, `title()`, `frameElement()`, `evaluate()`, `evaluateHandle()`, `waitForFunction()`, and the actions and reads that take a selector, such as `frame.click()`. `JSHandle` has its whole Playwright API, and `evaluateHandle()` also works on pages and locators. This covers `@axe-core/playwright`.
 - Routing: `page.route()` and `context.route()` accept globs, regexes, or URL predicates. Handlers can `fulfill()`, `continue()`, `abort()`, or `fallback()`. Remove them with `unroute()` or `unrouteAll()`.
 - Storage state: `context.storageState({ path, indexedDB, opfs })` captures cookies and local storage for every origin the context visited, plus IndexedDB and OPFS on request. Restore it with `browser.newContext({ storageState })`, `test.use({ storageState })`, config `use.storageState`, or `context.setStorageState()`. Session storage is not included, and the `credentials` option throws.
 - Context state: `cookies()`, `addCookies()`, `clearPermissions()`, `setExtraHTTPHeaders()`, `setHTTPCredentials()`, `setDefaultTimeout()` and `setDefaultNavigationTimeout()` work as in Playwright.

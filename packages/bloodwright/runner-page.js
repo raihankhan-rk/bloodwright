@@ -1834,9 +1834,9 @@ export class Page extends DirectPage {
     try {
       const viewport = options.viewport === undefined ? { width: 1280, height: 720 } : options.viewport;
       page.#viewport = viewport && { width: viewport.width, height: viewport.height };
-      const commands = [['Runtime.enable', {}], ['Network.enable', {}], ['Log.enable', {}], ['Emulation.setFocusEmulationEnabled', { enabled: true }]];
+      const commands = [['Runtime.enable', {}], ['Network.enable', {}], ['Log.enable', {}], ...options.noDefaults ? [] : [['Emulation.setFocusEmulationEnabled', { enabled: true }]]];
       if (viewport) commands.push(['Emulation.setDeviceMetricsOverride', page.metrics(viewport)]);
-      page.media = contextMedia(options);
+      page.media = options.noDefaults ? {} : contextMedia(options);
       if (Object.keys(page.media).length) {
         commands.push(['Emulation.setEmulatedMedia', mediaParams(page.media)]);
       }

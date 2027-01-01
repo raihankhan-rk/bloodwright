@@ -169,7 +169,7 @@ function call(name, info, actual, matcher, args, promise, caller = call) {
     if (result.softError) {
       const testInfo = getScope()?.info;
       if (testInfo) {
-        testInfo.shouldNotRetry = result.shouldNotRetry;
+        if (result.shouldNotRetry) testInfo.canRetry = false;
         testInfo.record(result.softError);
       }
     }

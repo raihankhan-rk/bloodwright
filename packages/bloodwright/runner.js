@@ -1,14 +1,14 @@
 import { AsyncLocalStorage, createHook } from 'node:async_hooks';
 import { fork } from 'node:child_process';
-import { EventEmitter, on, once } from 'node:events';
-import { existsSync } from 'node:fs';
-import { readdir, realpath, rm, stat } from 'node:fs/promises';
+import { EventEmitter, once } from 'node:events';
+import { existsSync, statSync } from 'node:fs';
+import { readFile, rm } from 'node:fs/promises';
 import nodeModule, { register } from 'node:module';
-import { isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { join, relative, resolve } from 'node:path';
 import { setImmediate as settled } from 'node:timers/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { isDeepStrictEqual } from 'node:util';
 import { MessageChannel } from 'node:worker_threads';
+import { isDeepStrictEqual } from 'node:util';
 import { launchDirect } from './direct.js';
 import { shareBrowser, sharedBrowserClient } from './shared-browser.js';
 import { browserPath, operationTimeout, timeoutSignal } from './launcher.js';
@@ -32,11 +32,16 @@ import { WebSocketRoutes } from './runner-websocket.js';
 import { APIRequestContext, createRequestContext, request } from './runner-request.js';
 import { applyStorageState, saveStorageState } from './runner-storage.js';
 import { withLocation } from './runner-location.js';
+import { addGitInfo } from './runner-git-info.js';
 import { runStep } from './runner-steps.js';
-import { currentTestInfo, modifierAnnotation, recorded, serializeError, setCurrentTestInfo, SkipTest, TestInfo, TestTimeout } from './runner-test-info.js';
-import { canIgnoreUse, checkChoices, checkContextOptions, checkFileLaunchOptions, contextTimeouts, defined, launchContext, launchSettings, mergeUse } from './runner-options.js';
+import { currentTestInfo, Interruption, modifierAnnotation, recorded, serializeError, setCurrentTestInfo, SkipTest, TestInfo, TestTimeout } from './runner-test-info.js';
+import { canIgnoreUse, checkChoices, checkContextOptions, checkFileLaunchOptions, checkSettings, contextTimeouts, defined, launchContext, launchSettings, mergeUse } from './runner-options.js';
 import { watchTargets } from './runner-targets.js';
-import { assertions, decodeConfig, encodeConfig, fullConfig, loadConfig, projectOptions, startWebServers, workerCount } from './runner-config.js';
+import { assertions, decodeConfig, encodeConfig, loadConfig, resolveConfig, startWebServers } from './runner-config.js';
+import { Dispatcher } from './runner-dispatcher.js';
+import { createFileFinder, filterProjects, loadTestList, locationFilters, projectClosure, projectPhases, setupsOf } from './runner-projects.js';
+import { createReporter, readLastFailed, writeLastRun } from './runner-reporter.js';
+import { createJobs, projectSuite, shardJobs, shuffleJobs, Suite, TestPlan } from './runner-suite.js';
 
 export { ElementHandle, Frame, JSHandle } from './runner-handles.js';
 export { FrameLocator, Locator, Page, selectors } from './runner-page.js';
@@ -66,7 +71,7 @@ const timerHook = createHook({
   },
 });
 const exitProcess = process.exit.bind(process);
-let activeTest; // The test an error outside any awaited promise belongs to when its own test is unknown.
+let activeTest; // The running test, which gets errors from outside any awaited promise.
 let failPhase; // Fails the running test body, hook, or fixture. Set only while one runs.
 let current;
 let specRoots;
@@ -327,30 +332,6 @@ function createTest(fixtures = new Map()) {
 export const test = createTest();
 export default test;
 
-const specPattern = /(?:^|[.-])(?:spec|test)\.(?:[cm]?js|m?ts)$/;
-async function specFiles(paths, matchesFile) {
-  const files = new Set();
-  const seen = new Set();
-  async function visit(path, explicit = false) {
-    const info = await stat(path);
-    if (info.isDirectory()) {
-      path = await realpath(path);
-      if (seen.has(path)) return;
-      seen.add(path);
-      const entries = await readdir(path, { withFileTypes: true });
-      for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name))) {
-        if (entry.name.startsWith('.') || entry.name === 'node_modules') continue;
-        const child = join(path, entry.name);
-        if (entry.isDirectory() || entry.isFile() && (matchesFile ?? (file => specPattern.test(file)))(child)) await visit(child);
-      }
-    } else if (info.isFile() && (matchesFile ? matchesFile(path) : explicit || specPattern.test(path))) {
-      files.add(await realpath(path));
-    }
-  }
-  for (const path of paths.length ? paths : ['.']) await visit(resolve(path), true);
-  return [...files];
-}
-
 let loaderPort;
 async function setLoaderActive(active) {
   if (!loaderPort) {
@@ -425,14 +406,12 @@ async function importSpecs(files) {
           ids.add(id);
           const annotations = [...groups.flatMap(({ annotations, configuration, location }) =>
             [...(configuration.mode === 'serial' ? [{ type: 'serial', location }] : []), ...annotations]), ...entry.annotations];
-          const inherited = groups.flatMap(({ tags }) => tags);
           cases.push({
             ...entry, groups, id, file, titlePath, name, annotations,
-            skipped: annotations.some(({ type }) => type === 'skip' || type === 'fixme'),
             focused: focused?.has(entry) ?? false,
-            grepTitle: [root.title, ...groups.slice(1).flatMap(({ title, tags }) => [...(title ? [title] : []), ...tags]),
-              entry.title, ...entry.tags].join(' '),
-            tags: [...titles.join(' ').match(/@\S+/g) ?? [], ...inherited, ...entry.tags],
+            tagPath: [...groups.slice(1).flatMap(({ title, tags }) => [title, ...tags]), entry.title].join(' '),
+            grepPath: [...groups.slice(1).flatMap(({ title, tags }) => [...(title ? [title] : []), ...tags]), entry.title, ...entry.tags],
+            ownTags: entry.tags,
             locks: [...entry.locks, ...groups.toReversed().flatMap(({ locks }) => locks)],
           });
         }
@@ -459,7 +438,7 @@ const testsIn = group => group.entries.flatMap(entry => entry.entries ? testsIn(
 /** Runs `fn` within what remains of the time budget `slot`. `message` describes the timeout. */
 async function withTimeout(fn, slot, message, info) {
   const controller = new AbortController();
-  const scope = { signal: controller.signal, timers: new Set(), timedOut: false, pendingSteps: new Set(), info, test: activeTest,
+  const scope = { signal: controller.signal, timers: new Set(), timedOut: false, pendingSteps: new Set(), info,
     softErrors: info ? { push: error => info.record(error) } : [] };
   let paused = 0;
   let timer, startedAt = performance.now();
@@ -524,19 +503,6 @@ async function withTimeout(fn, slot, message, info) {
   return result;
 }
 
-const serialSuite = ({ groups }) => groups.find(group => group.configuration.mode === 'serial');
-
-/** Groups neighboring tests of one serial suite. Every other test is alone. */
-function serialBlocks(cases) {
-  const blocks = [];
-  for (const entry of cases) {
-    const serial = serialSuite(entry);
-    if (serial && blocks.at(-1)?.serial === serial) blocks.at(-1).entries.push(entry);
-    else blocks.push({ serial, entries: [entry] });
-  }
-  return blocks;
-}
-
 const errorText = error => error?.stack ?? String(error);
 
 const testTimeout = (during = '') => timeout => 'Test timeout of ' + timeout + 'ms exceeded' + during + '.';
@@ -545,29 +511,15 @@ const fixtureTimeout = (title, phase) => timeout => 'Fixture "' + title + '" tim
 const workerTimeout = timeout => 'Worker teardown timeout of ' + timeout + 'ms exceeded.';
 const exhausted = ({ timeout, elapsed }) => timeout > 0 && elapsed >= timeout - 1;
 
-function collectResults() {
-  const results = [];
-  return {
-    results,
-    add: result => { results.push(result); },
-    amend(index, error) {
-      const result = results[index];
-      if (result.status === 'failed') result.error += '\n' + error;
-      else Object.assign(result, { status: 'failed', error });
-    },
-  };
-}
-
-/** Keeps a stray rejection, uncaught error, or process.exit() inside the test that caused it. */
-function containStrayErrors(report) {
+/** Keeps a stray rejection, uncaught error, or process.exit() inside the test that runs. Without one, `onFatal` gets it. */
+function containStrayErrors(onFatal) {
   let exitError;
   function onError(error) {
     if (error === exitError) return;
-    const test = runtime.getStore()?.test ?? activeTest;
-    if (!test) throw error;
-    if (test.index !== undefined) report.amend(test.index, errorText(error));
-    else if (test === activeTest && failPhase) failPhase(error);
-    else test.errors.push(error);
+    if (!activeTest) return onFatal(error);
+    activeTest.hasStrayError ||= !(activeTest.expectedStatus === 'failed' && error?.matcherResult);
+    if (failPhase) failPhase(error);
+    else activeTest.record(error);
   }
   const exit = process.exit;
   process.exit = code => {
@@ -621,7 +573,6 @@ function startFixture(name, setup, deps, info) {
     get softErrors() { return phase.softErrors; },
     get finished() { return phase.finished; },
     get deadline() { return phase.deadline; },
-    get test() { return phase.test; },
   };
   const done = Promise.resolve().then(() => runtime.run(scope, setup, deps, async value => {
     if (used || stopped) throw new Error('Fixture ' + name + ' called use after setup or more than once');
@@ -662,9 +613,12 @@ async function withSignalCleanup(run, worker = false) {
       for (const result of results) {
         if (result.status === 'rejected') console.error('Shutdown failed: ' + closeErrorText(result.reason));
       }
+      // The run still reports its results and runs global teardowns.
+      if (!worker) await finished.promise;
       exitProcess(exitCode);
     })();
   }
+  const finished = Promise.withResolvers();
   const interrupt = () => stop('SIGINT', 130);
   const terminate = () => stop('SIGTERM', 143);
   const hangUp = () => stop('SIGTERM', 129);
@@ -680,6 +634,7 @@ async function withSignalCleanup(run, worker = false) {
   try {
     return await run({ signal: controller.signal, cleanups });
   } finally {
+    finished.resolve();
     await stopping;
     process.off('SIGINT', interrupt);
     process.off('SIGTERM', terminate);
@@ -1227,6 +1182,9 @@ async function openConnection(endpoint, options, silent) {
   return client;
 }
 
+/** How the runner opens a context it can recycle in a browser on its own connection. */
+const contextOpeners = new WeakMap();
+
 /** A browser on its own connection. `ownContext` holds the options of the browser's default context, when that one is used too. */
 async function attachedBrowser(client, { launched, ownContext }) {
   const timeout = connectionTimeout();
@@ -1236,19 +1194,27 @@ async function attachedBrowser(client, { launched, ownContext }) {
   const downloads = new Set();
   const state = {};
   let closing;
-  const browser = createBrowser(async (pageOptions, ownsPage) => {
+  const openContext = async (pageOptions, contextOptions) => {
     if (closing) throw new Error('CDP browser connection is closed');
     const settings = { timeout, ...launched, ...defined({ ...runtime.getStore()?.pageOptions, ...pageOptions }) };
-    const { context } = await createRunnerContext(client, browser, { ...settings, ...contextTimeouts(settings) }, downloads, {
-      ownsPage, onClosed: context => contexts.delete(context), isDisconnected: () => state.disconnected,
+    const managed = await createRunnerContext(client, browser, { ...settings, ...contextTimeouts(settings) }, downloads, {
+      ...contextOptions, onClosed: context => contexts.delete(context), isDisconnected: () => state.disconnected,
     });
     if (closing) {
-      await context.close().catch(() => {});
+      await managed.context.close().catch(() => {});
       throw new Error('CDP browser connection is closed');
     }
-    contexts.add(context);
-    return context;
-  }, { getClient: () => client, state });
+    contexts.add(managed.context);
+    return managed;
+  };
+  const browser = createBrowser((pageOptions, ownsPage) => openContext(pageOptions, { ownsPage }).then(({ context }) => context),
+    { getClient: () => client, state });
+  contextOpeners.set(browser, openContext);
+  const { contextReleased } = browser;
+  browser.contextReleased = context => {
+    contexts.delete(context);
+    contextReleased(context);
+  };
   browser.bind = async (_title, { host, port, wsPath } = {}) => {
     if (bound) throw new Error('Browser is already bound');
     bound = await listenForClients(client, { host, port, path: wsPath && (wsPath.startsWith('/') ? wsPath : '/' + wsPath) });
@@ -1292,17 +1258,17 @@ async function attachedBrowser(client, { launched, ownContext }) {
   return browser;
 }
 
-function execute(units, options, workerIndex, shutdown, report, shared = false) {
+function execute(jobs, options, slot, shutdown, report, shared = false) {
   const controller = new AbortController();
   const browsers = new Set();
   return attachments.run({ controller, browsers, timeout: options.timeout },
-    () => executeWorker(units, options, workerIndex, shutdown, report, shared));
+    () => executeWorker(jobs, options, slot, shutdown, report, shared));
 }
 
-async function executeWorker(units, options, workerIndex, shutdown, report, shared) {
-  let reported = 0;
+async function executeWorker(jobs, options, slot, shutdown, report, shared) {
+  const { workerIndex, parallelIndex } = slot;
   const attached = attachments.getStore();
-  const { timeout, retries = 0 } = options;
+  const { timeout } = options;
   const browsers = new Map();
   const browserFixtures = new Map();
   const activeDownloads = new Set();
@@ -1334,8 +1300,7 @@ async function executeWorker(units, options, workerIndex, shutdown, report, shar
   const disposeRecycled = async slot => {
     if (!slot) return;
     await slot.ready.catch(() => {});
-    const client = await browsers.get(slot.target)?.catch(() => {});
-    await client?.send('Target.disposeBrowserContext', { browserContextId: slot.browserContextId }).catch(() => {});
+    await slot.client.send('Target.disposeBrowserContext', { browserContextId: slot.browserContextId }).catch(() => {});
   };
   /** Opens the browser of the `browser` fixture. */
   async function openBrowser(target) {
@@ -1367,15 +1332,15 @@ async function executeWorker(units, options, workerIndex, shutdown, report, shar
     const client = await getBrowser(target);
     const settings = { engine: options.engine, executablePath: options.executablePath, ...launchContext(target.launchOptions),
       ...defined(pageOptions), ...contextTimeouts({ timeout, ...pageOptions }) };
-    return { ...await createRunnerContext(client, browser, settings, activeDownloads, contextOptions), target };
+    return createRunnerContext(client, browser, settings, activeDownloads, contextOptions);
   }
   let closeError;
   const closeBrowser = async () => {
     attached.controller.abort();
-    const detached = Promise.allSettled([...attached.browsers].map(browser => browser.close()));
     const slot = recycled;
     recycled = null;
     await disposeRecycled(slot);
+    const detached = Promise.allSettled([...attached.browsers].map(browser => browser.close()));
     const closed = await Promise.allSettled([...browsers.values()].map(async browser => {
       const client = await browser.catch(error => {
         if (shutdown.signal.aborted && error !== shutdown.signal.reason) throw error;
@@ -1391,9 +1356,10 @@ async function executeWorker(units, options, workerIndex, shutdown, report, shar
   const configuredFixtures = new Map();
   const workerInstances = [];
   const { config } = options.config;
-  const workerInfo = { config, project: options.config.projects[options.projectIndex].project, workerIndex, parallelIndex: workerIndex };
-  const remaining = new Map();
+  const workerInfo = { config, project: options.config.projects[options.projectIndex].project, workerIndex, parallelIndex };
   const started = new Map();
+  let isStopped = false; // Set when the worker must not run another test.
+  let fatalError, failedSuite;
 
   async function tearDown(instances, errors, slot, message, info) {
     for (const instance of instances.reverse()) {
@@ -1415,26 +1381,30 @@ async function executeWorker(units, options, workerIndex, shutdown, report, shar
     selectors.setTestIdAttribute(pageOptions.testIdAttribute || 'data-testid');
     const headless = options.cliHeadless ?? pageOptions.headless ?? pageOptions.launchOptions?.headless ?? true;
     const target = targetFor({ ...pageOptions, headless });
-    const defaultBrowser = browserFor(target);
+    let fixtureBrowser;
     function getContext(browserFixture) {
       return opening ??= runtime.getStore().withoutDeadline(() => runtime.exit(async () => {
         shutdown.signal.throwIfAborted();
         const recyclableOpts = canRecycleOptions(pageOptions);
-        if (browserFixture === defaultBrowser && recyclableOpts) {
+        const isConnected = target.connectOptions && browserFixture === await target.connection;
+        if ((isConnected || browserFixture === browserFor(target)) && recyclableOpts) {
+          fixtureBrowser = browserFixture;
+          const open = async contextOptions => {
+            managedContext = isConnected ? await contextOpeners.get(browserFixture)(pageOptions, contextOptions)
+              : await newContext(browserFixture, target, pageOptions, contextOptions);
+            browserFixture.contextOpened(managedContext.context);
+            return context = managedContext.context;
+          };
           const slot = recycled;
           recycled = null;
           if (slot && slot.target === target && Boolean(slot.pageOptions.reuseContext) === Boolean(pageOptions.reuseContext) && sameEmulationOptions(slot.pageOptions, pageOptions)) {
             try {
-              managedContext = await newContext(defaultBrowser, target, pageOptions, { slot });
-              defaultBrowser.contextOpened(managedContext.context);
-              return context = managedContext.context;
+              return await open({ slot });
             } catch {
               await disposeRecycled(slot);
             }
           } else if (slot) void disposeRecycled(slot);
-          managedContext = await newContext(defaultBrowser, target, pageOptions);
-          defaultBrowser.contextOpened(managedContext.context);
-          return context = managedContext.context;
+          return open();
         }
         return context = await browserFixture.newContext(pageOptions);
       }));
@@ -1566,15 +1536,16 @@ async function executeWorker(units, options, workerIndex, shutdown, report, shar
           const desc = primary.recycleDescriptor();
           primary.dispose();
           managedContext.releaseSessions();
-          defaultBrowser.contextReleased(managedContext.context);
+          fixtureBrowser.contextReleased(managedContext.context);
           const ready = Page.resetForRecycle(
             managedContext.client, managedContext.browserContextId,
-            desc.targetId, desc.sessionId, desc.frameId, desc.origins,
+            desc.targetId, desc.sessionId, desc.frameId, desc.origins, { keepName: Boolean(pageOptions.reuseContext) },
           );
           void ready.catch(() => {});
           recycled = {
             browserContextId: managedContext.browserContextId,
-            target: managedContext.target,
+            client: managedContext.client,
+            target,
             pageOptions,
             ...desc,
             ready,
@@ -1620,6 +1591,7 @@ async function executeWorker(units, options, workerIndex, shutdown, report, shar
       const error = await attempt(info, () => hook(scope), { timeout, elapsed: 0 }, hookTimeout(kind));
       if (error) passed = false;
       if (error instanceof SkipTest) break;
+      if (error && kind === 'beforeAll') failedSuite ??= group;
     }
     const errors = [];
     await scope.close(errors, slot);
@@ -1650,29 +1622,19 @@ async function executeWorker(units, options, workerIndex, shutdown, report, shar
     }, { timeout, elapsed: 0 }, testTimeout(' while setting up worker fixtures'));
     if (failed) return false;
     for (const group of groups) {
-      let state = started.get(group);
-      if (!state) {
-        started.set(group, state = { annotations: [] });
-        const known = new Set(info.annotations);
-        state.failed = !await allHooks(entry, info, group, 'beforeAll');
-        state.annotations = info.annotations.filter(annotation => !known.has(annotation));
-        state.errors = [...info.errors];
-      } else if (state.failed && info.status === 'passed') {
-        info.status = 'failed';
-        info.errors.push(...state.errors);
-      }
-      if (state.failed) return false;
+      if (started.has(group)) continue;
+      const annotations = [];
+      started.set(group, annotations);
+      const known = new Set(info.annotations);
+      const passed = await allHooks(entry, info, group, 'beforeAll');
+      annotations.push(...info.annotations.filter(annotation => !known.has(annotation)));
+      if (!passed) return false;
     }
     return true;
   }
 
   async function run(entry, info) {
     const { groups, body } = entry;
-    for (const group of groups) for (const annotation of started.get(group)?.annotations ?? []) info.annotate(annotation);
-    if (info.expectedStatus === 'skipped') {
-      info.status = 'skipped';
-      return;
-    }
     const scope = testScope(entry, info);
     const isSetUp = await setUpSuites(entry, info, scope);
     if (isSetUp) {
@@ -1709,84 +1671,84 @@ async function executeWorker(units, options, workerIndex, shutdown, report, shar
     for (const error of errors) info.record(error);
     info.duration += Math.trunc(slot.elapsed);
   }
-  /** Runs a test, or the tests of a serial suite, which skip after a failure and retry together. */
-  async function runBlock({ entries, serial }) {
-    const totals = entries.map(({ name }) => ({ name, status: 'skipped', duration: 0 }));
-    const tests = entries.map(() => ({ errors: [] }));
-    const isInner = entry => group => serial !== undefined && entry.groups.indexOf(group) >= entry.groups.indexOf(serial);
-    let retrying = true;
-    for (let retry = entries[0].retry ?? 0; retrying; retry++) {
-      retrying = false;
-      for (const [index, entry] of entries.entries()) {
-        shutdown.signal.throwIfAborted();
-        const began = performance.now();
-        const test = activeTest = tests[index];
-        if (retry || serial) report.attempt?.({ retry, index, totals });
-        const configuration = Object.assign({}, ...entry.groups.map(group => group.configuration));
-        const info = new TestInfo(entry, {
-          config: options.config, projectIndex: options.projectIndex, workerIndex, retry, timeout: configuration.timeout ?? timeout,
-        });
-        const hasFailed = () => info.outcome().status === 'failed';
-        const end = async isEnding => {
-          for (const group of entry.groups.toReversed()) {
-            if (!started.has(group) || !isEnding(group)) continue;
-            await allHooks(entry, info, group, 'afterAll');
-            started.delete(group);
-          }
-        };
-        const inner = isInner(entry), later = entries.slice(index + 1);
-        setCurrentTestInfo(info);
-        try {
+  /** Ends the suites of `groups` that `isOver` selects, inner ones first. */
+  async function endSuites(entry, info, isOver) {
+    for (const group of entry.groups.toReversed()) {
+      if (!started.has(group) || !isOver(group)) continue;
+      started.delete(group);
+      await allHooks(entry, info, group, 'afterAll');
+    }
+  }
+
+  /** Runs a test once, and ends the suites that `next` is not in. A failure also cleans up the whole worker. */
+  async function runTest({ entry, ...details }, next) {
+    const configuration = Object.assign({}, ...entry.groups.map(group => group.configuration));
+    const info = new TestInfo(entry, { config: options.config, projectIndex: options.projectIndex, workerIndex, parallelIndex,
+      timeout: configuration.timeout ?? timeout }, details);
+    for (const group of entry.groups) for (const annotation of started.get(group) ?? []) info.annotate(annotation);
+    report.testBegin({ testId: info.testId, startTime: Date.now() });
+    const isNext = group => next?.entry.groups.includes(group) ?? false;
+    const isSkipped = info.expectedStatus === 'skipped';
+    if (isSkipped) info.status = 'skipped';
+    if (!isSkipped || !next || entry.groups.some(group => started.has(group) && !isNext(group) && group.hooks.afterAll.length)) {
+      activeTest = info;
+      setCurrentTestInfo(info);
+      try {
+        if (!isSkipped) {
           if (existsSync(info.outputDir)) await rm(info.outputDir, { recursive: true, force: true });
           await run(entry, info);
           // A rejection that nothing handles surfaces only after pending promises settle.
           await settled();
-          for (const error of test.errors.splice(0)) info.record(error);
-          await end(group => inner(group) && !later.some(({ groups }) => groups.includes(group)));
-          if (hasFailed()) await end(inner);
-          retrying = hasFailed() && !info.shouldNotRetry && retry < (configuration.retries ?? retries);
-          if (hasFailed() || !later.length) {
-            await end(group => !inner(group) && remaining.get(group) === entries.length && (!retrying || started.get(group).failed));
-          }
-        } finally { setCurrentTestInfo(undefined); }
-        const total = totals[index];
-        const outcome = info.outcome();
-        // A test that passed in one attempt stays passed when a later attempt of its serial suite skips or fails it.
-        if (total.status !== 'passed' && outcome.status !== 'skipped') Object.assign(total, { error: undefined }, outcome);
-        total.duration += Math.round(performance.now() - began);
-        if (!hasFailed()) continue;
-        retrying = !info.shouldNotRetry && retry < (configuration.retries ?? retries);
-        if (retrying) for (const group of entry.groups) if (started.get(group)?.failed) started.delete(group);
-        break;
+        }
+        await endSuites(entry, info, group => !isNext(group) || info.isFailure());
+        isStopped ||= info.isFailure() || info.hasStrayError;
+        if (isStopped) {
+          await endSuites(entry, info, () => true);
+          const errors = [];
+          await tearDown(workerInstances.splice(0), errors, { timeout, elapsed: 0 }, workerTimeout);
+          for (const error of errors) info.record(error);
+        }
+      } finally {
+        setCurrentTestInfo(undefined);
+        activeTest = undefined;
       }
     }
-    for (const [index, entry] of entries.entries()) {
-      for (const group of entry.groups) remaining.set(group, remaining.get(group) - 1);
-      report.add(totals[index]);
-      const test = tests[index];
-      test.index = reported++;
-      for (const error of test.errors.splice(0)) report.amend(test.index, errorText(error));
+    report.testEnd({ testId: info.testId, duration: info.duration, status: info.status, expectedStatus: info.expectedStatus,
+      errors: info.errors, annotations: info.annotations, attachments: info.attachments, timeout: info.timeout, canRetry: info.canRetry });
+    const { preserveOutput } = config;
+    if (preserveOutput === 'never' || preserveOutput === 'failures-only' && !info.isFailure()) {
+      await rm(info.outputDir, { recursive: true, force: true });
     }
   }
+
   timerHook.enable();
-  const release = containStrayErrors(report);
+  const release = containStrayErrors(error => {
+    fatalError ??= serializeError(error);
+    isStopped = true;
+  });
+  slot.interrupt = () => {
+    isStopped = true;
+    failPhase?.(new Interruption());
+  };
+  const errors = [];
   try {
-    for await (const cases of units) {
-      for (const { groups } of cases) for (const group of groups) remaining.set(group, (remaining.get(group) ?? 0) + 1);
-      for (const block of serialBlocks(cases)) await runBlock(block);
+    for await (const tests of jobs) {
+      let index = 0;
+      for (; index < tests.length && !isStopped; index++) await runTest(tests[index], tests[index + 1]);
+      await settled();
+      const failedSetup = tests.slice(index).filter(({ entry }) => entry.groups.includes(failedSuite)).map(({ testId }) => testId);
+      report.done({ errors: fatalError ? [fatalError] : [], failedSetup, isStopped });
+      fatalError = undefined;
     }
-    const errors = [];
     await tearDown(workerInstances, errors, { timeout, elapsed: 0 }, workerTimeout);
-    if (errors.length) report.amend(reported - 1, errors.map(errorText).join('\n'));
   } finally {
     timerHook.disable();
     try { await closeBrowser(); }
-    catch (error) { closeError = closeErrorText(error); }
+    catch (error) { errors.push(new Error('Browser teardown failed: ' + closeErrorText(error).replace(/\s*\n\s*/g, ' '))); }
     await settled();
     release();
-    activeTest = undefined;
   }
-  return { closeError };
+  return [...(fatalError ? [fatalError] : []), ...errors.map(serializeError)];
 }
 
 const workerFlag = '--bloodwright-test-worker';
@@ -1808,17 +1770,112 @@ async function workerExitedWithin(child, timeout) {
   }
 }
 
+/** Starts a worker process. `env` is the environment it inherited. */
 function forkWorker() {
   const execArgv = legacyTypeScriptArgs().filter(flag => process.execArgv.includes(flag) || process.features.typescript === 'transform');
-  const child = fork(fileURLToPath(import.meta.url), [workerFlag], { execArgv });
-  // An early spawn failure also fails the first send, which is what reports it.
+  const env = { ...process.env };
+  const child = fork(fileURLToPath(import.meta.url), [workerFlag], { execArgv, env });
+  // An early spawn failure also fails the first send.
   child.on('error', () => {});
-  return child;
+  return { child, env };
 }
 
-/** Runs units in one worker. A worker that dies fails only its running test and hands back the rest as `unfinished`. */
-function worker(child, unit, nextUnit, tests, knownFiles, options, workerIndex, shutdown, sharing, project) {
-  return new Promise((resolve, reject) => {
+/** Jobs that reach a worker one at a time. */
+class JobQueue {
+  #waiting = [];
+  #wake = Promise.withResolvers();
+  push(tests) {
+    this.#waiting.push(tests);
+    this.#wake.resolve();
+  }
+  close() { this.push(undefined); }
+  async *[Symbol.asyncIterator]() {
+    for (;;) {
+      while (!this.#waiting.length) {
+        await this.#wake.promise;
+        this.#wake = Promise.withResolvers();
+      }
+      const tests = this.#waiting.shift();
+      if (!tests) return;
+      yield tests;
+    }
+  }
+}
+
+const changedEnv = before => Object.fromEntries([...new Set([...Object.keys(before), ...Object.keys(process.env)])]
+  .filter(key => before[key] !== process.env[key]).map(key => [key, process.env[key] ?? null]));
+function applyEnv(env) {
+  for (const [key, value] of Object.entries(env)) {
+    if (value === null) delete process.env[key];
+    else process.env[key] = value;
+  }
+}
+
+const jobTest = test => ({ testId: test.id, tags: test.tags, retry: test.results.length, repeatEachIndex: test.repeatEachIndex,
+  annotations: [...test.entry.annotations, ...test.planAnnotations] });
+
+/** What a worker of one project needs from the resolved config and the command line. */
+function workerOptions({ cliHeadless, ...options }, config, projectIndex) {
+  const { expect, project: { use, timeout } } = config.projects[projectIndex];
+  return { ...options, use, cliHeadless, config, projectIndex, timeout,
+    headless: cliHeadless ?? use.headless ?? use.launchOptions?.headless,
+    expect: { timeout: expect.timeout === undefined ? undefined : operationTimeout(expect.timeout), toPass: expect.toPass } };
+}
+
+/** Runs the first jobs of a single-worker run in this process, which already loaded the test files. */
+class LocalWorker {
+  #jobs = new JobQueue();
+  #listener;
+  #done;
+  #finished;
+  #env = { ...process.env };
+  #stopping;
+
+  constructor({ project, parallelIndex, workerIndex, options, env, shutdown }) {
+    Object.assign(this, { project, workerIndex, parallelIndex });
+    applyEnv({ ...env, TEST_WORKER_INDEX: String(workerIndex), TEST_PARALLEL_INDEX: String(parallelIndex) });
+    this.startEnv = { ...process.env };
+    const report = {
+      testBegin: message => this.#listener.testBegin(message),
+      testEnd: message => this.#listener.testEnd(message),
+      done: message => this.#done.resolve(message),
+    };
+    const { config, ...rest } = options;
+    const own = workerOptions(rest, config, project.index);
+    this.#finished = assertions.run(own.expect, () => execute(this.#jobs, own, this, shutdown, report));
+    this.#finished.catch(error => this.#done?.reject(error));
+  }
+  run(job, listener) {
+    this.#listener = listener;
+    this.#done = Promise.withResolvers();
+    this.#jobs.push(job.tests.map(test => ({ ...jobTest(test), entry: test.entry })));
+    return this.#done.promise;
+  }
+  stop() {
+    return this.#stopping ??= (async () => {
+      this.interrupt();
+      this.#jobs.close();
+      const errors = await this.#finished;
+      const env = changedEnv(this.startEnv);
+      applyEnv(changedEnvBack(this.#env));
+      return { errors, env };
+    })();
+  }
+}
+const changedEnvBack = before => Object.fromEntries(Object.keys(changedEnv(before)).map(key => [key, before[key] ?? null]));
+
+/** Runs jobs in a process of its own. */
+class ForkedWorker {
+  #child;
+  #listener;
+  #done;
+  #exited = Promise.withResolvers();
+  #stopping;
+  #result = {};
+
+  constructor({ child, project, parallelIndex, workerIndex, start, shutdown, sharing }) {
+    Object.assign(this, { project, workerIndex, parallelIndex });
+    this.#child = child;
     sharing?.serve(child);
     shutdown.cleanups.push(async signal => {
       if (child.connected) child.send({ type: 'shutdown', signal }, () => {});
@@ -1826,274 +1883,388 @@ function worker(child, unit, nextUnit, tests, knownFiles, options, workerIndex, 
       child.kill('SIGKILL');
       if (!await workerExitedWithin(child, 500)) throw new Error('Test worker did not exit: ' + child.pid);
     });
-    let reply;
-    const report = collectResults();
-    let done = 0, started = { retry: unit.retry ?? 0, index: 0, totals: [] };
-    function send(message) {
-      child.send(message, error => {
-        // A dead worker also emits `exit`, which settles its tests.
-        if (error && !shutdown.signal.aborted && child.exitCode === null && child.signalCode === null) {
-          child.kill();
-          reject(error);
-        }
-      });
-    }
     child.on('message', message => {
       switch (message.type) {
-        case 'cdp': return;
-        case 'result':
-          report.add(message.result);
-          done++;
-          started = { retry: 0, index: 0, totals: [] };
-          return;
-        case 'amend': report.amend(message.index, message.error); return;
-        case 'attempt': started = message.running; return;
-        case 'ready':
-          if (shutdown.signal.aborted) return;
-          unit = nextUnit();
-          done = 0;
-          send(unit ?? null);
-          return;
-        default: reply = message;
+        case 'testBegin': return this.#listener.testBegin(message);
+        case 'testEnd':
+          for (const attachment of message.attachments) if (attachment.body !== undefined) attachment.body = Buffer.from(attachment.body, 'base64');
+          return this.#listener.testEnd(message);
+        case 'done': return this.#done.resolve(message);
+        case 'stopped': this.#result = message;
       }
     });
-    child.once('error', reject);
-    child.once('exit', (code, signal) => {
-      const { results } = report;
-      if (reply?.error) return reject(new Error(reply.error));
-      if (code === 0 && reply) return resolve({ results, closeError: reply.closeError });
-      const exit = 'Test worker exited with ' + (signal ?? code);
-      const { entries = [] } = serialBlocks(unit?.ids.slice(done).map(id => tests.get(id)) ?? [])[0] ?? {};
-      if (shutdown.signal.aborted || !entries.length && !results.length) return reject(new Error(exit));
-      if (!entries.length) {
-        report.amend(results.length - 1, exit + ' after its tests ran');
-        return resolve({ results, crashed: true });
-      }
-      const { retry, index, totals } = started;
-      const retries = Object.assign({}, ...entries[index].groups.map(group => group.configuration)).retries ?? options.retries ?? 0;
-      if (retry < retries) return resolve({ results, unfinished: { file: unit.file, ids: unit.ids.slice(done), retry: retry + 1 } });
-      for (const [position, { name }] of entries.entries()) {
-        if (position === index) report.add({ name, status: 'failed', duration: 0, error: exit + ' while running this test' });
-        else report.add(totals[position] ?? { name, status: 'skipped', duration: 0 });
-      }
-      const rest = unit.ids.slice(done + entries.length);
-      resolve({ results, crashed: true, unfinished: rest.length ? { file: unit.file, ids: rest } : undefined });
-    });
-    send({ unit, knownFiles, options, workerIndex, shared: Boolean(sharing), project });
-  });
-}
-
-// The next unit from the parent, skipping shared-browser traffic on the same channel.
-async function nextMessage(signal) {
-  for await (const [message] of on(process, 'message', { signal })) {
-    if (message?.type !== 'cdp' && message?.type !== 'cdp-closed') return message;
+    child.once('error', error => this.#exit({ message: 'Error: ' + error.message }));
+    child.once('exit', (code, signal) => this.#exit({ message: 'Error: worker process exited unexpectedly (code=' + code + ', signal=' + signal + ')' }));
+    this.#send({ type: 'start', ...start });
+  }
+  #send(message) { if (this.#child.connected) this.#child.send(message, () => {}); }
+  #exit(error) {
+    this.exited = true;
+    this.#done?.resolve(this.#stopping ? { isStopped: true } : { exitError: error });
+    this.#exited.resolve();
+  }
+  run(job, listener) {
+    this.#listener = listener;
+    this.#done = Promise.withResolvers();
+    if (this.exited) this.#exit({ message: 'Error: worker process exited unexpectedly' });
+    this.#send({ type: 'run', file: job.file, tests: job.tests.map(test => ({ ...jobTest(test), key: test.entry.id })) });
+    return this.#done.promise;
+  }
+  stop() {
+    return this.#stopping ??= (async () => {
+      this.#send({ type: 'stop' });
+      await this.#exited.promise;
+      return this.#result;
+    })();
   }
 }
 
-async function* workerUnits(unit, knownFiles, { signal }, project, rootDir) {
-  const roots = createSpecRoots(knownFiles, rootDir);
-  const loaded = new Map();
-  while (unit) {
-    const { file, ids, retry } = unit;
-    let byId = loaded.get(file);
-    if (!byId) {
-      const cases = await collectSpecs([file], roots);
-      byId = new Map(cases.map(entry => [entry.id, entry]));
-      loaded.set(file, byId);
+async function workerMain() {
+  const jobs = new JobQueue();
+  const slot = {};
+  const { promise: started, resolve: start } = Promise.withResolvers();
+  process.on('message', message => {
+    if (message?.type === 'start') start(message);
+    else if (message?.type === 'run') jobs.push(message);
+    else if (message?.type === 'stop') {
+      slot.interrupt?.();
+      jobs.close();
     }
-    const selected = ids.map(id => byId.get(id));
-    if (selected.some(entry => !entry || entry.skipped)) throw new Error('Worker and parent discovered different tests');
-    yield selected.map((entry, index) => ({ ...inProject(entry, project), retry: index ? undefined : retry }));
-    signal.throwIfAborted();
-    [unit] = await Promise.all([
-      nextMessage(signal),
-      new Promise((resolve, reject) => process.send({ type: 'ready' }, error => error ? reject(error) : resolve())),
-    ]);
-  }
-}
-
-const workerReport = Object.fromEntries(Object.entries({
-  add: result => ({ type: 'result', result }),
-  amend: (index, error) => ({ type: 'amend', index, error }),
-  attempt: running => ({ type: 'attempt', running }),
-}).map(([name, message]) => [name, (...args) => { if (process.connected) process.send(message(...args), () => {}); }]));
-
-function workerMain() {
-  process.once('message', async ({ unit, knownFiles, options, workerIndex, shared, project }) => {
-    await withSignalCleanup(async shutdown => {
-      let reply;
-      try {
-        options.config = decodeConfig(options.config);
-        reply = await assertions.run(options.expect,
-          () => execute(workerUnits(unit, knownFiles, shutdown, project, options.config.config.rootDir), options, workerIndex, shutdown, workerReport, shared));
-      } catch (error) { reply = { error: errorText(error) }; }
-      if (shutdown.signal.aborted || !process.connected) return;
-      await new Promise(resolve => process.send(reply, () => {
-        if (process.connected) process.disconnect();
-        resolve();
-      }));
-    }, true);
   });
-}
-
-function workUnits(active, parallel, fullyParallel) {
-  const ordered = new Map();
-  const units = [];
-  for (const entry of active) {
-    const root = entry.groups[0];
-    const mode = entry.groups.findLast(group => group.configuration.mode !== undefined)?.configuration.mode;
-    if (!root.serial && (mode === 'parallel' || (mode !== 'default' && parallel && (fullyParallel || !root.wholeFile)))) {
-      units.push({ file: entry.file, ids: [entry.id] });
-    } else {
-      let unit = ordered.get(entry.file);
-      if (!unit) {
-        unit = { file: entry.file, ids: [] };
-        ordered.set(entry.file, unit);
-        units.push(unit);
+  process.once('disconnect', () => process.kill(process.pid, 'SIGTERM'));
+  const send = message => process.connected && process.send(message, () => {});
+  const { config: packed, options, projectIndex, knownFiles, shared, env, ...indexes } = await started;
+  Object.assign(slot, indexes);
+  await withSignalCleanup(async shutdown => {
+    applyEnv({ ...env, TEST_WORKER_INDEX: String(slot.workerIndex), TEST_PARALLEL_INDEX: String(slot.parallelIndex) });
+    const before = { ...process.env };
+    const config = await decodeConfig(packed, setLoaderActive);
+    const roots = createSpecRoots(knownFiles, config.config.rootDir);
+    const loaded = new Map();
+    async function* loadedJobs() {
+      for await (const { file, tests } of jobs) {
+        if (!loaded.has(file)) {
+          try { loaded.set(file, new Map((await collectSpecs([file], roots)).map(entry => [entry.id, entry]))); }
+          catch (error) {
+            send({ type: 'done', errors: [serializeError(error)], isStopped: true });
+            continue;
+          }
+        }
+        const found = tests.map(({ key, ...test }) => ({ ...test, entry: loaded.get(file).get(key) }));
+        if (found.every(({ entry }) => entry)) yield found;
+        else send({ type: 'done', errors: [{ message: 'Error: Test not found in the worker process. Make sure test title does not change.' }], isStopped: true });
       }
-      unit.ids.push(entry.id);
     }
-  }
-  return units.sort((a, b) => b.ids.length - a.ids.length);
+    const own = workerOptions(options, config, projectIndex);
+    const report = {
+      testBegin: message => send({ type: 'testBegin', ...message }),
+      testEnd: message => send({ type: 'testEnd', ...message,
+        attachments: message.attachments.map(({ body, ...attachment }) => ({ ...attachment, body: body && Buffer.from(body).toString('base64') })) }),
+      done: message => send({ type: 'done', ...message }),
+    };
+    const errors = await assertions.run(own.expect, () => execute(loadedJobs(), own, slot, shutdown, report, shared))
+      .catch(error => [serializeError(error)]);
+    if (shutdown.signal.aborted || !process.connected) return;
+    await new Promise(resolve => process.send({ type: 'stopped', errors, env: changedEnv(before) }, resolve));
+    process.removeAllListeners('disconnect');
+    process.disconnect();
+  }, true);
 }
 
-function titleFilter(grep, project) {
-  if (grep === undefined) return () => true;
-  const patterns = [grep].flat().map(value => {
-    const literal = typeof value === 'string' && /^\/(.*)\/([a-z]*)$/.exec(value);
-    return literal ? new RegExp(literal[1], literal[2])
-      : typeof value === 'string' ? new RegExp(value, 'i') : new RegExp(value);
-  });
-  return entry => patterns.some(pattern => {
-    pattern.lastIndex = 0;
-    return pattern.test([project, entry.grepTitle].filter(Boolean).join(' '));
-  });
-}
-
-export async function runTests(paths = [], options = {}) {
+/** Runs tests and reports them. `error` is the first error outside any test, which the report also has. */
+export function runSuite(paths = [], options = {}) {
   return withSignalCleanup(shutdown => run(paths, options, shutdown));
 }
 
-function inProject(entry, project) {
-  return project ? { ...entry, name: '[' + project + '] ' + entry.name } : entry;
+export async function runTests(paths, options) {
+  const { error, ...result } = await runSuite(paths, options);
+  if (error) throw error;
+  return result;
 }
 
-async function run(paths, { config: configPath, project: selected, workers: cliWorkers, timeout: cliTimeout,
-  grep: cliGrep, durations = false, headless: cliHeadless, ...options }, shutdown) {
-  const { config, root, path, configured } = await loadConfig(configPath, setLoaderActive);
-  const workers = workerCount(cliWorkers ?? config.workers);
-  const projects = projectOptions(config, root, selected === undefined ? undefined : [selected].flat(), specPattern);
+const titlePattern = value => {
+  const literal = typeof value === 'string' && /^\/(.*)\/([a-z]*)$/.exec(value);
+  return literal ? new RegExp(literal[1], literal[2]) : typeof value === 'string' ? new RegExp(value, 'i') : new RegExp(value);
+};
+/** Whether `patterns` match the project, file, suites, title and tags of a test. */
+function titleFilter(patterns, project, file, tags) {
+  const matchers = [patterns].flat().map(titlePattern);
+  return entry => matchers.some(matcher => {
+    matcher.lastIndex = 0;
+    return matcher.test(['', project, file(entry), ...tags, ...entry.grepPath].join(' '));
+  });
+}
+
+/** Finds the test files of each project that runs: the selected ones, and the setups and teardowns they need. */
+async function findFiles(projects, filters, paths, configured) {
+  const filesOf = createFileFinder();
+  const found = new Map();
+  const given = await filters?.resolvePaths() ?? [];
+  const isOutside = path => projects.every(({ project }) => relative(project.testDir, path).startsWith('..'));
+  // Without a config, a path outside the working directory is the place to search.
+  const searched = configured || !given.length || !given.every(isOutside) || given.length < paths.length;
   for (const project of projects) {
-    const found = await specFiles(paths.length ? paths : [project.testDir], configured ? project.matchesFile : undefined);
-    if (configured && paths.length) {
-      const testDir = await realpath(project.testDir);
-      project.files = new Set(found.filter(file => {
-        const within = relative(testDir, file);
-        return !isAbsolute(within) && within !== '..' && !within.startsWith('..' + sep);
-      }));
-    } else project.files = new Set(found);
-  }
-  const files = [...new Set(projects.flatMap(project => [...project.files]))];
-  const resolved = fullConfig(config, root, path, { workers, defaultTimeout: operationTimeout(),
-    timeout: cliTimeout === undefined ? undefined : operationTimeout(cliTimeout),
-    updateSnapshots: options.updateSnapshots, ignoreSnapshots: options.ignoreSnapshots });
-  const discovered = await collect(files, resolved.config.rootDir);
-  if (config.forbidOnly && discovered.some(entry => entry.focused)) throw new Error('test.only and test.describe.only are forbidden');
-  for (const project of projects) {
-    const grep = titleFilter(cliGrep ?? project.grep, project.name);
-    const invert = titleFilter(project.grepInvert, project.name);
-    project.cases = discovered.filter(entry => project.files.has(entry.file) && grep(entry)
-      && (project.grepInvert === undefined || !invert(entry)));
-    if (!Number.isSafeInteger(project.retries ?? 0) || (project.retries ?? 0) < 0) {
-      throw new Error('Retries must be a non-negative integer');
+    let files = searched ? (await filesOf(project)).filter(file => !filters || filters.matchesFile(file)) : [];
+    if (!configured) {
+      for (const path of given) {
+        if (statSync(path).isFile()) files.push(path);
+        else if (isOutside(path)) files.push(...(await filesOf({ ...project, project: { ...project.project, testDir: path } })));
+      }
+      files = [...new Set(files)];
     }
+    found.set(project, files);
   }
-  const total = projects.reduce((sum, project) => sum + project.cases.length, 0);
-  if (!total) throw new Error('No tests found');
-  const focused = projects.some(project => project.cases.some(entry => entry.focused));
-  const runs = projects.map(project => {
-    const active = project.cases.filter(entry => !entry.skipped && (!focused || entry.focused))
-      .map(entry => inProject(entry, project.name));
-    return { project, active, units: workUnits(active, project.fullyParallel ?? !configured, project.fullyParallel === true) };
-  }).filter(({ active }) => active.length);
-  const reports = [];
-  // Workers boot while the web servers start, and load no test file until they get their first unit.
-  const booted = config.webServer && workers > 1 && runs.length
-    ? Array.from({ length: Math.min(workers, runs[0].units.length) }, forkWorker) : [];
-  let closeWebServers;
+  for (const [project, kind] of projectClosure(projects)) if (kind === 'dependency') found.set(project, await filesOf(project));
+  return found;
+}
+
+/** Builds the tree of tests to run, and applies `only`, filters, a reporter's changes, and the shard. */
+async function planTests({ resolved, projects, files, filters, options, reporter, configured }) {
+  const { config } = resolved;
+  const known = [...new Set([...files.values()].flat())];
+  const discovered = await collect(known, config.rootDir);
+  const fileTitle = entry => relative(config.rootDir, entry.file);
+  const build = (project, cases, repeatEach) => projectSuite(project, cases, { rootDir: config.rootDir, tags: config.tags, splitFiles: !configured, repeatEach });
+  const casesOf = project => {
+    const { name, grep, grepInvert } = project.project;
+    const wanted = titleFilter(grep, name, fileTitle, config.tags);
+    const unwanted = grepInvert ? titleFilter(grepInvert, name, fileTitle, config.tags) : () => false;
+    const own = new Set(files.get(project));
+    return discovered.filter(entry => own.has(entry.file) && wanted(entry) && !unwanted(entry));
+  };
+  const selected = new Map(projects.map(project => {
+    const { name } = project.project;
+    const wanted = options.grep === undefined ? () => true : titleFilter(options.grep, name, fileTitle, config.tags);
+    const unwanted = options.grepInvert === undefined ? () => false : titleFilter(options.grepInvert, name, fileTitle, config.tags);
+    return [project, casesOf(project).filter(entry => (!filters || filters.matchesTest(entry) || !configured && filters.matchesFile(entry.file))
+      && wanted(entry) && !unwanted(entry) && options.testFilters.every(filter => filter(entry, name)))];
+  }));
+  const focused = [...selected.values()].flat().filter(entry => entry.focused);
+  if (focused.length && config.forbidOnly) {
+    throw new Error('test.only and test.describe.only are forbidden:\n' + focused.map(({ name }) => '  ' + name).join('\n'));
+  }
+  if (focused.length && !options.list) for (const [project, cases] of selected) selected.set(project, cases.filter(entry => entry.focused));
+  const closure = projectClosure(projects, project => selected.get(project).length > 0);
+  const root = new Suite('', 'root');
+  const fixed = new Map();
+  for (const [project, kind] of closure) {
+    if (kind === 'top-level') root.add(build(project, selected.get(project), resolved.repeatEach ?? project.project.repeatEach));
+    else fixed.set(project, build(project, casesOf(project), project.project.repeatEach));
+  }
+  for (const suite of fixed.values()) root.add(suite, true);
+  const plan = new TestPlan(root, new Set(fixed.values()));
+  await reporter.preprocess({ config, suite: root, testRun: plan });
+  const { skipsSharding } = plan.close();
+  for (const suite of fixed.values()) root.detach(suite);
+  const count = root.allTests().length;
+  const suiteProject = suite => resolved.projects.find(({ project }) => project === suite.project());
+  if (config.shard && !skipsSharding) {
+    const jobs = root.suites.flatMap(suite => createJobs(suiteProject(suite), suite, config.shard.total));
+    const kept = new Set(shardJobs(jobs, config.shard, options.shardWeights).flatMap(({ tests }) => tests));
+    root.keep(test => kept.has(test));
+  }
+  if (options.lastFailedIds) root.keep(test => options.lastFailedIds.has(test.id));
+  for (const [project, kind] of projectClosure(root.suites.map(suiteProject))) if (kind === 'dependency') root.add(fixed.get(project));
+  const order = suite => resolved.projects.indexOf(suiteProject(suite));
+  root.sort((a, b) => order(a) - order(b));
+  return { root, known, count, suites: new Map(root.suites.map(suite => [suiteProject(suite), suite])) };
+}
+
+/** Calls the function that a global setup or teardown file exports. */
+async function callScript(path, config) {
+  await setLoaderActive(true);
+  let script = await import(pathToFileURL(path).href);
+  for (let depth = 0; depth < 2 && script && typeof script === 'object' && 'default' in script; depth++) script = script.default;
+  if (typeof script !== 'function') throw new Error(relative(process.cwd(), path) + ': file must export a single function.');
+  return script(config);
+}
+
+async function removeOutput(projects, configDir) {
+  for (const folder of new Set(projects.map(({ project }) => project.outputDir))) {
+    // A folder that holds the config also holds the tests.
+    if (!relative(folder, configDir).startsWith('..')) continue;
+    await rm(folder, { recursive: true, force: true });
+  }
+}
+
+/** Splits the projects that run into phases, and their tests into jobs. */
+function planPhases(resolved, suites) {
+  const { config } = resolved;
+  const phases = projectPhases([...suites.keys()]).flatMap(phase => [false, true].map(isTeardown => ({ isTeardown,
+    projects: phase.filter(project => (setupsOf(project, resolved.projects).length > 0) === isTeardown) })))
+    .filter(({ projects }) => projects.length)
+    .map(phase => ({ ...phase, jobs: new Map(phase.projects.map(project => [project, createJobs(project, suites.get(project), config.workers)])) }));
+  const concurrent = phases.map(({ jobs }) => [...jobs].reduce((sum, [{ project }, { length }]) => sum + Math.min(project.workers ?? Infinity, length), 0));
+  config.metadata.actualWorkers = Math.min(config.workers, Math.max(0, ...concurrent));
+  return phases;
+}
+
+/**
+ * How many workers the first tests can use, guessed before the files are loaded: each file takes one, and each test of
+ * a file that runs in parallel. A wrong guess only changes how many workers start early.
+ */
+async function usefulWorkers(files, workers) {
+  let most = 0;
+  for (const [{ project }, paths] of files) {
+    most = Math.max(most, paths.length && project.fullyParallel ? workers : paths.length);
+    if (most >= workers) return workers;
+    const sources = await Promise.all(paths.map(path => readFile(path, 'utf8')));
+    if (sources.some(source => /\bparallel\b/.test(source))) return workers;
+  }
+  return most;
+}
+
+/** Runs the phases of a plan: setups before the projects that need them, and teardowns after. */
+async function runPhases({ resolved, overrides, known, suites, phases, options, state, shutdown, booted }) {
+  const { config } = resolved;
+  const successful = new Set(), envs = new Map();
+  const packed = encodeConfig(resolved, overrides);
+  let workerIndex = 0;
+  const sharings = new Map();
+  const shareFor = project => {
+    if (!options.shareBrowser || config.workers === 1) return;
+    if (!sharings.has(project)) {
+      const sharing = shareBrowser(browserOptions(workerOptions(options, resolved, project.index)), shutdown.signal);
+      shutdown.cleanups.push(sharing.close);
+      sharings.set(project, sharing);
+    }
+    return sharings.get(project);
+  };
+  function createWorker({ project }, parallelIndex) {
+    const common = { project, parallelIndex, workerIndex: workerIndex++, shutdown };
+    const env = envs.get(project);
+    if (config.workers === 1 && common.workerIndex === 0) return new LocalWorker({ ...common, env, options: { ...options, config: resolved } });
+    const sharing = shareFor(project);
+    const { child, env: known_ } = booted.shift() ?? forkWorker();
+    return new ForkedWorker({ ...common, child, sharing, start: { config: packed, options, projectIndex: project.index, knownFiles: known,
+      shared: Boolean(sharing), env: { ...changedEnv(known_), ...env }, workerIndex: common.workerIndex, parallelIndex } });
+  }
+  const isReady = project => project.deps.every(dep => successful.has(dep));
   try {
-    closeWebServers = await startWebServers(config.webServer, root, shutdown);
-    for (const { project, active, units } of runs) {
-      const { use, retries, expect } = project;
-      if (workers > 1) checkTransferable(use);
-      const execution = { ...options, use, retries, cliHeadless, config: resolved, projectIndex: project.index,
-        headless: cliHeadless ?? use.headless ?? use.launchOptions?.headless,
-        timeout: operationTimeout(cliTimeout ?? project.timeout),
-        expect: { timeout: expect?.timeout === undefined ? undefined : operationTimeout(expect.timeout), toPass: expect?.toPass } };
-      reports.push(...await runProject(active, units, files, workers, execution, shutdown, project.name, booted));
+    for (const { isTeardown, projects, jobs: jobsOf } of phases) {
+      for (const project of projects) {
+        envs.set(project, Object.assign({}, ...[...project.deps, ...setupsOf(project, resolved.projects)].map(dep => envs.get(dep))));
+      }
+      let jobs = projects.filter(isReady).flatMap(project => jobsOf.get(project));
+      if (resolved.shuffle) jobs = shuffleJobs(jobs, resolved.shuffle);
+      else if (config.workers > 1) jobs.sort((a, b) => b.tests.length - a.tests.length);
+      if (jobs.length && !state.stopReason) {
+        const dispatcher = new Dispatcher(config.workers, state, createWorker, { ignoresMaxFailures: isTeardown && config.maxFailures > 0 });
+        state.dispatcher = dispatcher;
+        await dispatcher.run(jobs);
+        state.dispatcher = undefined;
+        for (const [project, env] of dispatcher.producedEnv) envs.set(project, { ...envs.get(project), ...env });
+      }
+      if (!state.error) for (const project of projects) {
+        if (isReady(project) && suites.get(project).allTests().every(test => test.ok())) successful.add(project);
+      }
     }
   } finally {
-    for (const child of booted) child.kill();
-    await closeWebServers?.();
+    await Promise.all([...sharings.values()].map(sharing => sharing.close()));
   }
-  return reportResults(reports, total, durations, shutdown);
 }
 
-/** Workers receive `use` as JSON, which would silently change a function, RegExp or Date. */
-function checkTransferable(use) {
-  for (const [name, value] of Object.entries(use)) {
-    if (value !== undefined && !isDeepStrictEqual(JSON.parse(JSON.stringify(value) ?? 'null'), value)) {
-      throw new Error('use.' + name + ' must be plain JSON data to run with more than one worker. Use --workers 1');
+async function run(paths, { config: configPath, list = false, lastFailed, lastFailedFile, testList, testListInvert, passWithNoTests, onlyChanged, noDeps,
+  project: selected, grep, grepInvert, shardWeights, durations = false, headless: cliHeadless, overrides: given = {}, workers, timeout,
+  updateSnapshots, ignoreSnapshots, ...launch }, shutdown) {
+  const overrides = { ...given, ...defined({ workers, timeout, updateSnapshots, ignoreSnapshots }) };
+  const loaded = await loadConfig(configPath, setLoaderActive);
+  const resolved = resolveConfig(loaded, overrides);
+  resolved.repeatEach = overrides.repeatEach;
+  if (noDeps) for (const project of resolved.projects) {
+    Object.assign(project, { deps: [], teardown: undefined });
+    Object.assign(project.project, { dependencies: [], teardown: undefined });
+  }
+  const { config } = resolved;
+  const projects = filterProjects(resolved.projects, selected === undefined ? undefined : [selected].flat());
+  config.filteredProjects = projects.map(({ project }) => project);
+  const ignored = checkSettings(loaded.config, [...projectClosure(projects).keys()]
+    .map(({ index, project: { use } }) => ({ ...loaded.config.projects?.[index], use })));
+  if (ignored.length) console.warn('bloodwright test ignores these config settings: ' + ignored.join(', '));
+
+  const reporter = createReporter({ durations });
+  const state = { reporter, maxFailures: config.maxFailures, failedCount: 0, retryStrategy: resolved.retryStrategy,
+    hasMaxFailures: () => config.maxFailures > 0 && state.failedCount >= config.maxFailures,
+    addError({ message, stack, value }, worker) {
+      state.error ??= Object.assign(new Error(message ?? value), stack && { stack });
+      reporter.onError({ message, stack, value }, worker);
+    } };
+  const lastRunFile = resolve(lastFailedFile ?? process.env.PLAYWRIGHT_LAST_RUN_OUTPUT_FILE ?? join(projects[0].project.outputDir, '.last-run.json'));
+  const options = { ...launch, cliHeadless };
+  const stopped = Promise.withResolvers();
+  stopped.promise.catch(() => {});
+  const stop = (reason, error) => {
+    state.stopReason ??= reason;
+    stopped.reject(error);
+  };
+  shutdown.signal.addEventListener('abort', () => {
+    stop('interrupted', shutdown.signal.reason);
+    state.dispatcher?.abandon();
+  }, { once: true });
+  const globalTimer = config.globalTimeout ? setTimeout(() => {
+    stop('timedout', new Error('Timed out waiting ' + config.globalTimeout / 1000 + 's for the test suite to run'));
+    void state.dispatcher?.stop();
+  }, config.globalTimeout) : undefined;
+  /** Runs a step before the tests, unless the run stops first. */
+  const step = task => Promise.race([task(), stopped.promise]);
+  const teardowns = [];
+  const booted = [];
+  let plan;
+  const fail = error => {
+    if (shutdown.signal.aborted) return;
+    state.error ??= error;
+    reporter.onError(serializeError(error));
+  };
+  try {
+    const testFilters = [];
+    const filters = paths.length ? locationFilters(paths) : undefined;
+    const lists = await Promise.all([testList, testListInvert].map(path => path && loadTestList(resolve(path), config.rootDir)));
+    if (lists[0]) testFilters.push(lists[0].matchesTest);
+    if (lists[1]) testFilters.push((entry, project) => !lists[1].matchesTest(entry, project));
+    const lastFailedIds = lastFailed ? await readLastFailed(lastRunFile) : undefined;
+    const files = await findFiles(projects, filters, paths, loaded.configured);
+    if (!list) {
+      await removeOutput(projects, resolved.configDir);
+      await step(() => addGitInfo(config.metadata, resolved.captureGitInfo, resolved.configDir));
+      if (resolved.webServers.length && config.workers > 1) {
+        const count = await usefulWorkers(files, config.workers);
+        booted.push(...Array.from({ length: count }, forkWorker));
+      }
+      teardowns.push(await step(() => startWebServers(resolved.webServers, resolved.configDir, shutdown)));
+      for (const path of resolved.globalTeardowns) teardowns.push(() => callScript(path, config));
+      for (const path of resolved.globalSetups) {
+        const teardown = await step(() => callScript(path, config));
+        if (typeof teardown === 'function') teardowns.push(teardown);
+      }
+      for (const project of projectClosure(projects).keys()) {
+        teardowns.push(await step(() => startWebServers(project.project.webServer, resolved.configDir, shutdown)));
+      }
+    }
+    plan = await step(() => planTests({ resolved, projects, files, filters, reporter, configured: loaded.configured,
+      options: { grep, grepInvert, list, testFilters, lastFailedIds, shardWeights } }));
+    if (!(config.shard ? plan.count : plan.root.allTests().length) && !passWithNoTests && !onlyChanged && !testList && !testListInvert) {
+      throw new Error('No tests found');
+    }
+    const phases = list ? [] : planPhases(resolved, plan.suites);
+    for (const { child } of booted.splice(config.metadata.actualWorkers ?? 0)) child.kill();
+    reporter.onBegin(config, plan.root);
+    if (!list) await runPhases({ resolved, overrides, known: plan.known, suites: plan.suites, phases, options, state, shutdown, booted });
+    if (state.stopReason === 'timedout') fail(await stopped.promise.catch(error => error));
+  } catch (error) { fail(error); }
+  finally {
+    clearTimeout(globalTimer);
+    for (const { child } of booted) child.kill();
+    for (const teardown of teardowns.reverse()) {
+      try { await teardown(); }
+      catch (error) { fail(error); }
     }
   }
+  const tests = plan?.root.allTests() ?? [];
+  const isFlaky = config.failOnFlakyTests && tests.some(test => test.outcome() === 'flaky');
+  const status = state.stopReason ?? (state.error || state.hasMaxFailures() || isFlaky || tests.some(test => !test.ok())
+    ? 'failed' : 'passed');
+  if (!list && plan) await writeLastRun(lastRunFile, status, tests);
+  return { ...reporter.onEnd({ status }), ...(state.error && { error: state.error }) };
 }
 
-async function runProject(active, units, files, workers, execution, shutdown, project, booted) {
-  if (workers === 1) {
-    const report = collectResults();
-    const { closeError } = await assertions.run(execution.expect, () => execute([active], execution, 0, shutdown, report));
-    return [{ results: report.results, closeError }];
-  }
-  const queue = [...units];
-  const tests = new Map(active.map(entry => [entry.id, entry]));
-  const message = { ...execution, config: encodeConfig(execution.config) };
-  const sharing = execution.shareBrowser ? shareBrowser(browserOptions(execution), shutdown.signal) : undefined;
-  if (sharing) shutdown.cleanups.push(sharing.close);
-  async function runSlot(index) {
-    const reports = [];
-    let unit = queue.shift();
-    while (unit) {
-      const report = await worker(booted.shift() ?? forkWorker(), unit, () => queue.shift(), tests, files, message, index,
-        shutdown, sharing, project);
-      reports.push(report);
-      unit = report.unfinished ?? (report.crashed ? queue.shift() : undefined);
-    }
-    return reports;
-  }
-  const batches = await Promise.allSettled(Array.from({ length: Math.min(workers, units.length) }, (_, index) => runSlot(index)));
-  await sharing?.close();
-  const error = batches.find(batch => batch.status === 'rejected');
-  if (error) throw error.reason;
-  return batches.flatMap(batch => batch.value);
-}
-
-function reportResults(reports, total, durations, shutdown) {
-  shutdown.signal.throwIfAborted();
-  const results = reports.flatMap(report => report.results);
-  for (const { name, status, duration, error } of results) {
-    const line = { passed: 'PASS ', failed: 'FAIL ', skipped: 'SKIP ' }[status] + name
-      + (durations ? ' (' + duration + ' ms)' : '');
-    if (status === 'failed') console.error(line + '\n' + error);
-    else if (durations) console.log(line);
-  }
-  const passed = results.filter(result => result.status === 'passed').length;
-  const failed = results.filter(result => result.status === 'failed').length;
-  const skipped = total - passed - failed;
-  console.log(passed + ' passed, ' + failed + ' failed, ' + skipped + ' skipped');
-  const closeErrors = reports.filter(report => report.closeError !== undefined)
-    .map(report => report.closeError.replace(/\s*\n\s*/g, ' '));
-  if (closeErrors.length) throw new Error('Browser teardown failed: ' + closeErrors.join('; '));
-  return { passed, failed, skipped };
-}
-
-if (process.send && process.argv[2] === workerFlag && process.argv[1] === fileURLToPath(import.meta.url)) workerMain();
+if (process.send && process.argv[2] === workerFlag && process.argv[1] === fileURLToPath(import.meta.url)) void workerMain();

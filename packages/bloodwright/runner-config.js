@@ -9,10 +9,10 @@ import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 import { deserialize, serialize } from 'node:v8';
-import { timeoutSignal } from './launcher.js';
+import { operationTimeout, timeoutSignal } from './launcher.js';
 import { devices } from './runner-devices.js';
-import { defined, checkSettings } from './runner-options.js';
-import { globPattern } from './runner-route.js';
+import { defined } from './runner-options.js';
+import { normalizeRetries } from './runner-suite.js';
 
 const names = ['ts', 'mts', 'js', 'mjs', 'cjs'].map(ext => 'playwright.config.' + ext);
 // The Playwright Test version whose behavior the runner follows, reported as `testInfo.config.version`.
@@ -74,42 +74,6 @@ export function loadCommonJSConfig(path) {
   finally { Module.prototype.require = require; }
 }
 
-function fileFilter(patterns, fallback) {
-  if (patterns === undefined) return fallback;
-  const matchers = [patterns].flat().map(pattern => typeof pattern === 'string'
-    ? globPattern(isAbsolute(pattern) || pattern.startsWith('**/') ? pattern : '**/' + pattern)
-    : new RegExp(pattern));
-  return file => matchers.some(pattern => {
-    pattern.lastIndex = 0;
-    return pattern.test(file.replaceAll('\\', '/'));
-  });
-}
-
-export function projectOptions(config, root, selected, specPattern) {
-  const { webServer } = config;
-  const defaultBaseURL = webServer && typeof webServer === 'object' && !Array.isArray(webServer)
-    && webServer.port && !webServer.url ? `http://localhost:${webServer.port}` : undefined;
-  const projects = (config.projects ?? [{}]).filter(project => selected?.length ? selected.some(name => {
-    if (!project.name) return false;
-    return globPattern(name.toLowerCase()).test(project.name.toLowerCase());
-  }) : project.default !== false);
-  if (selected?.length && !projects.length) throw new Error('No projects matched: ' + selected.join(', '));
-  const resolved = projects.map(project => {
-    const match = fileFilter(project.testMatch ?? config.testMatch, file => specPattern.test(file));
-    const ignore = fileFilter(project.testIgnore ?? config.testIgnore, () => false);
-    const use = { ...defined(config.use), ...defined(project.use) };
-    if (defaultBaseURL !== undefined && !Object.hasOwn({ ...use.contextOptions, ...use }, 'baseURL')) use.baseURL = defaultBaseURL;
-    return {
-      ...config, ...project, testDir: resolve(root, project.testDir ?? config.testDir ?? '.'),
-      use, index: config.projects ? config.projects.indexOf(project) : 0,
-      matchesFile: file => match(file) && !ignore(file),
-    };
-  });
-  const withoutEffect = checkSettings(config, projects.map((project, index) => ({ ...project, use: resolved[index].use })));
-  if (withoutEffect.length) console.warn('bloodwright test ignores these config settings: ' + withoutEffect.join(', '));
-  return resolved;
-}
-
 const first = (...values) => values.find(value => value !== undefined);
 
 function packageFolder(folder) {
@@ -119,69 +83,149 @@ function packageFolder(folder) {
   }
 }
 
-/** Resolves a config to what Playwright exposes as `testInfo.config` and `testInfo.project`. */
-export function fullConfig(config, root, path, { workers, timeout, defaultTimeout, updateSnapshots, ignoreSnapshots }) {
-  updateSnapshots = first(updateSnapshots, config.updateSnapshots);
-  if (updateSnapshots !== undefined && !['all', 'changed', 'missing', 'none'].includes(updateSnapshots)) {
+const defaultMatch = '**/*.@(spec|test).?(c|m)[jt]s?(x)';
+const list = value => [value ?? []].flat();
+
+function checkWebServers(servers, name) {
+  for (const server of servers) {
+    if (server.port !== undefined && server.url !== undefined) {
+      throw new Error("Either 'port' or 'url' should be specified in " + name + '.');
+    }
+  }
+}
+
+/** The address of a single `webServer` that names only a port, which is the default `baseURL`. */
+const serverAddress = server => server && !Array.isArray(server) && server.port && !server.url ? 'http://localhost:' + server.port : undefined;
+
+/** Links each project to its `dependencies` and `teardown`. */
+function linkProjects(projects) {
+  const find = (name, missing, repeated) => {
+    const found = projects.filter(({ project }) => project.name === name);
+    if (found.length === 1) return found[0];
+    throw new Error(found.length ? repeated + ' should have unique names, reading ' + name : missing);
+  };
+  for (const item of projects) {
+    const { name, dependencies, teardown } = item.project;
+    item.deps = dependencies.map(dep => find(dep, "Project '" + name + "' depends on unknown project '" + dep + "'", 'Project dependencies'));
+    if (teardown) item.teardown = find(teardown, "Project '" + name + "' has unknown teardown project '" + teardown + "'", 'Project teardowns');
+  }
+  const teardowns = new Set(projects.map(({ teardown }) => teardown).filter(Boolean));
+  for (const { deps, project } of teardowns) {
+    if (deps.length) throw new Error('Teardown project ' + project.name + ' must not have dependencies');
+  }
+  for (const { deps, project } of projects) {
+    const wrong = deps.find(dep => teardowns.has(dep));
+    if (wrong) throw new Error('Project ' + project.name + ' must not depend on a teardown project ' + wrong.project.name);
+  }
+}
+
+/**
+ * Resolves a loaded config and the command line `overrides` to everything the runner needs. `config` and each
+ * `project` are what Playwright exposes as `testInfo.config` and `testInfo.project`.
+ */
+export function resolveConfig({ config, root, path }, overrides = {}) {
+  const updateSnapshots = first(overrides.updateSnapshots, config.updateSnapshots);
+  if (updateSnapshots !== undefined && !(updateSnapshots === 'default' && overrides.updateSnapshots === 'default')
+    && !['all', 'changed', 'missing', 'none'].includes(updateSnapshots)) {
     throw new Error('updateSnapshots must be one of all, changed, missing or none');
   }
-  const folder = (key, project) => first(project[key], config[key]) && resolve(root, first(project[key], config[key]));
+  if (overrides.projects && config.projects) {
+    throw new Error('Cannot use --browser option when configuration file defines projects. Specify browserName in the projects instead.');
+  }
+  const folder = (...folders) => {
+    const own = folders.find(Boolean);
+    return own && resolve(root, own);
+  };
   const defaultOutput = join(packageFolder(root), 'test-results');
+  const tags = list(config.tag);
+  for (const tag of tags) if (tag[0] !== '@') throw new Error('Tag must start with "@" symbol, got "' + tag + '" instead.');
+  const webServers = list(config.webServer);
+  const defaultBaseURL = serverAddress(config.webServer);
   const used = new Set();
-  const projects = (config.projects ?? [config]).map(project => {
-    const testDir = folder('testDir', project) ?? root;
+  const projects = (overrides.projects ?? config.projects ?? [{ ...config, webServer: undefined, workers: undefined }]).map((project, index) => {
+    const testDir = folder(project.testDir, config.testDir) ?? root;
     const name = first(project.name, config.name, '');
     let id = name;
     for (let suffix = 1; used.has(id); suffix++) id = name + suffix;
     used.add(id);
+    const retries = normalizeRetries(first(overrides.retries, project.retries, config.retries, 0));
+    const servers = list(project.webServer);
+    checkWebServers(servers, 'projects[' + name + '].webServer');
+    const use = { ...defined(config.use), ...defined(project.use), ...defined(overrides.use) };
+    const baseURL = serverAddress(project.webServer) ?? defaultBaseURL;
+    if (baseURL !== undefined && !Object.hasOwn({ ...use.contextOptions, ...use }, 'baseURL')) use.baseURL = baseURL;
     return {
-      id, expect: first(project.expect, config.expect, {}),
+      id, index, retries, expect: first(project.expect, config.expect, {}), default: project.default ?? true,
+      fullyParallel: first(overrides.fullyParallel, project.fullyParallel, config.fullyParallel),
       snapshotPathTemplate: first(project.snapshotPathTemplate, config.snapshotPathTemplate),
+      respectGitIgnore: first(project.respectGitIgnore, config.respectGitIgnore, !project.testDir && !config.testDir),
       project: {
         grep: first(project.grep, config.grep, /.*/), grepInvert: first(project.grepInvert, config.grepInvert, null),
-        outputDir: folder('outputDir', project) ?? defaultOutput, repeatEach: first(project.repeatEach, config.repeatEach, 1),
-        retries: first(project.retries, config.retries, 0), metadata: first(project.metadata, config.metadata, {}), name, testDir,
-        snapshotDir: folder('snapshotDir', project) ?? testDir, testIgnore: first(project.testIgnore, config.testIgnore, []),
-        testMatch: first(project.testMatch, config.testMatch, '**/*.@(spec|test).?(c|m)[jt]s?(x)'),
-        timeout: first(timeout, project.timeout, config.timeout, defaultTimeout), use: { ...config.use, ...project.use },
+        outputDir: overrides.outputDir ?? folder(project.outputDir, config.outputDir) ?? defaultOutput,
+        repeatEach: first(project.repeatEach, config.repeatEach, 1), retries: Math.max(0, ...retries.map(({ count }) => count)),
+        metadata: { ...first(project.metadata, config.metadata) }, name, testDir,
+        snapshotDir: folder(project.snapshotDir, config.snapshotDir) ?? testDir, testIgnore: first(project.testIgnore, config.testIgnore, []),
+        testMatch: first(project.testMatch, config.testMatch, defaultMatch),
+        timeout: operationTimeout(first(overrides.timeout, project.timeout, config.timeout)), use,
         dependencies: project.dependencies ?? [], teardown: project.teardown,
-        ignoreSnapshots: first(ignoreSnapshots, project.ignoreSnapshots, config.ignoreSnapshots, false),
+        ignoreSnapshots: first(overrides.ignoreSnapshots, project.ignoreSnapshots, config.ignoreSnapshots, false),
+        webServer: servers, workers: project.workers ? workerCount(project.workers) : undefined,
       },
     };
   });
+  linkProjects(projects);
   const all = projects.map(({ project }) => project);
   return {
-    configDir: root, projects,
+    configDir: root, path, projects, webServers, tsconfig: overrides.tsconfig ?? folder(config.tsconfig), build: config.build,
+    retryStrategy: first(config.retryStrategy, 'immediate'), captureGitInfo: config.captureGitInfo, shuffle: overrides.shuffle,
+    globalSetups: list(config.globalSetup).map(id => resolveScript(id, root)), globalTeardowns: list(config.globalTeardown).map(id => resolveScript(id, root)),
     config: {
-      argv: process.argv.slice(2), configFile: path, rootDir: config.testDir ? resolve(root, config.testDir) : root,
-      failOnFlakyTests: first(config.failOnFlakyTests, false), forbidOnly: first(config.forbidOnly, false),
-      fullyParallel: first(config.fullyParallel, false), globalSetup: [config.globalSetup].flat()[0] ?? null,
-      globalTeardown: [config.globalTeardown].flat()[0] ?? null, globalTimeout: first(config.globalTimeout, 0),
-      grep: first(config.grep, /.*/), grepInvert: first(config.grepInvert, null), maxFailures: first(config.maxFailures, 0),
-      metadata: first(config.metadata, {}), preserveOutput: first(config.preserveOutput, 'always'),
-      projects: all, filteredProjects: all, quiet: first(config.quiet, false),
-      reporter: typeof config.reporter === 'string' ? [[config.reporter]] : first(config.reporter, [['list']]),
-      reportSlowTests: first(config.reportSlowTests, { max: 5, threshold: 300_000 }), shard: first(config.shard, null),
-      tags: [config.tag ?? []].flat(), updateSnapshots: updateSnapshots ?? 'default',
-      updateSourceMethod: first(config.updateSourceMethod, 'patch'), version: playwrightVersion, workers,
-      webServer: Array.isArray(config.webServer) ? null : config.webServer ?? null,
+      argv: overrides.argv ?? [], configFile: path, rootDir: folder(config.testDir) ?? root,
+      failOnFlakyTests: first(overrides.failOnFlakyTests, config.failOnFlakyTests, false),
+      forbidOnly: first(overrides.forbidOnly, config.forbidOnly, false),
+      fullyParallel: first(overrides.fullyParallel, config.fullyParallel, false),
+      globalSetup: list(config.globalSetup).map(id => resolveScript(id, root))[0] ?? null,
+      globalTeardown: list(config.globalTeardown).map(id => resolveScript(id, root))[0] ?? null,
+      globalTimeout: first(overrides.globalTimeout, config.globalTimeout, 0),
+      grep: first(config.grep, /.*/), grepInvert: first(config.grepInvert, null),
+      maxFailures: first(overrides.maxFailures, config.maxFailures, 0),
+      metadata: config.metadata ??= {}, preserveOutput: first(config.preserveOutput, 'always'),
+      projects: all, filteredProjects: all, quiet: first(overrides.quiet, config.quiet, false),
+      reporter: overrides.reporter ?? (typeof config.reporter === 'string' ? [[config.reporter]] : first(config.reporter, [['list']])),
+      reportSlowTests: first(config.reportSlowTests, { max: 5, threshold: 300_000 }), shard: first(overrides.shard, config.shard, null),
+      tags, updateSnapshots: updateSnapshots ?? 'default',
+      updateSourceMethod: first(overrides.updateSourceMethod, config.updateSourceMethod, 'patch'), version: playwrightVersion,
+      workers: workerCount(overrides.workers ?? config.workers), webServer: Array.isArray(config.webServer) ? null : config.webServer ?? null,
     },
   };
 }
 
-/** Copies `value` without the functions, which a worker process cannot receive. */
-function withoutFunctions(value, copies = new Map()) {
-  if (typeof value === 'function' || typeof value === 'symbol') return undefined;
-  if (!value || typeof value !== 'object' || ArrayBuffer.isView(value) || value instanceof RegExp || value instanceof Date) return value;
-  if (!copies.has(value)) {
-    const copy = Array.isArray(value) ? [] : {};
-    copies.set(value, copy);
-    for (const [key, item] of Object.entries(value)) copy[key] = withoutFunctions(item, copies);
-  }
-  return copies.get(value);
+function resolveScript(id, root) {
+  const local = resolve(root, id);
+  return existsSync(local) ? local : createRequire(join(root, 'noop.js')).resolve(id);
 }
-export const encodeConfig = config => serialize(withoutFunctions(config)).toString('base64');
-export const decodeConfig = text => deserialize(Buffer.from(text, 'base64'));
+
+/** Whether `value` holds only data that a worker process can receive. */
+function isPlainData(value, seen = new Set()) {
+  if (typeof value === 'function' || typeof value === 'symbol') return false;
+  if (!value || typeof value !== 'object' || seen.has(value) || ArrayBuffer.isView(value) || value instanceof RegExp || value instanceof Date) return true;
+  seen.add(value);
+  if (!Array.isArray(value) && ![Object.prototype, null].includes(Object.getPrototypeOf(value))) return false;
+  return Object.values(value).every(item => isPlainData(item, seen));
+}
+
+/** Packs a resolved config for a worker process. A config with functions is loaded again there, as Playwright does. */
+export function encodeConfig(resolved, overrides) {
+  const packed = isPlainData(resolved) ? { resolved } : { path: resolved.path, overrides, metadata: resolved.config.metadata };
+  return serialize(packed).toString('base64');
+}
+export async function decodeConfig(text, setLoaderActive) {
+  const { resolved, path, overrides, metadata } = deserialize(Buffer.from(text, 'base64'));
+  if (resolved) return resolved;
+  const again = resolveConfig(await loadConfig(path, setLoaderActive), overrides);
+  Object.assign(again.config, { metadata });
+  return again;
+}
 
 export function workerCount(workers = 1) {
   if (typeof workers === 'string' && /^\d+%$/.test(workers) && parseInt(workers) > 0) {

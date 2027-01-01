@@ -351,6 +351,13 @@ export async function poll(probe, timeout, message, signal, strict = false) {
   throw new TimeoutError(typeof message === 'function' ? message() : message);
 }
 
+const moduleStartLimit = 250;
+
+function whenModulesIdle(timeout) {
+  return document.querySelector('script[type=module],link[rel=modulepreload]') !== null
+    && new Promise(resolve => requestIdleCallback(() => resolve(true), { timeout }));
+}
+
 async function inspect({ selectors, operation, value, remaining, previous, motionEv, readKey, position, frame, engineCount, force, scroll, roleRules, readElement, plainRoles }, element) {
   const normalize = text => String(text ?? '').replace(/\s+/g, ' ').trim();
   const match = (text, query) => {
@@ -1536,6 +1543,7 @@ export class Page extends DirectPage {
   #dialog;
   #enabledEvents = new Map();
   #networkLoader;
+  #startedLoader;
   #domContentLoaded = false;
   #lastNetworkActivity = performance.now();
   #networkIdle = false;
@@ -1599,12 +1607,12 @@ export class Page extends DirectPage {
           this.#resetNetworkIdle();
         }
       } else if (method === 'Network.requestWillBeSent') {
-        const { requestId, frameId, loaderId, type } = params;
+        const { requestId, frameId, loaderId, type, request } = params;
         const stale = frameId === this.sessionInfo().frameId && loaderId && this.#networkLoader
           && loaderId !== this.#networkLoader && type !== 'Document';
         if (!stale) {
           if (!this.#requests.size && performance.now() - this.#lastNetworkActivity >= 500) this.#networkIdle = true;
-          this.#requests.set(requestId, { frameId, loaderId });
+          this.#requests.set(requestId, { frameId, loaderId, script: type === 'Script' ? request.url : undefined });
         }
       } else if (method === 'Page.frameDetached') {
         this.#frameContexts.delete(params.frameId);
@@ -1906,7 +1914,7 @@ export class Page extends DirectPage {
     return page;
   }
 
-  static async resetForRecycle(client, browserContextId, targetId, sessionId, frameId, origins = []) {
+  static async resetForRecycle(client, browserContextId, targetId, sessionId, frameId, origins = [], { keepName = false } = {}) {
     let currentFrameId = frameId;
     const { promise: loaded, resolve: onLoaded, reject: onLoadErr } = Promise.withResolvers();
     void loaded.catch(() => {});
@@ -1960,7 +1968,8 @@ export class Page extends DirectPage {
         if (loaderId && !sawLoad && !seenLoaders.has(loaderId)) await loaded;
         if (timedOut) throw new Error('Recycle timed out');
         const clearBatch = [
-          ['Runtime.evaluate', { expression: "window.name = ''" }, sessionId],
+          // Playwright's reuseContext keeps the name.
+          ...keepName ? [] : [['Runtime.evaluate', { expression: "window.name = ''" }, sessionId]],
           ...origins.map(origin => ['Storage.clearDataForOrigin', { origin, storageTypes: 'all' }, sessionId]),
           ['Storage.clearCookies', { browserContextId }],
           ['Network.clearBrowserCache', {}, sessionId],
@@ -2155,6 +2164,34 @@ export class Page extends DirectPage {
     const { result, exceptionDetails } = await this.send('Runtime.evaluate', { expression: script });
     if (exceptionDetails) throw thrown(exceptionDetails);
     return result.objectId;
+  }
+
+  /**
+   * Resolves once the module scripts of a new document have run. They don't delay its `load` event, so a click right
+   * after a navigation can otherwise land before the page has attached its handlers.
+   */
+  async modulesStarted() {
+    const loader = this.#networkLoader;
+    if (!loader || loader === this.#startedLoader || !this.#isoInstalled) return;
+    const deadline = performance.now() + moduleStartLimit;
+    try {
+      for (let remaining = moduleStartLimit; remaining > 0 && loader === this.#networkLoader; remaining = deadline - performance.now()) {
+        const { result } = await this.send('Runtime.evaluate', {
+          contextId: await this.#ensureIsoContext(), expression: '(' + whenModulesIdle + ')(' + remaining + ')',
+          awaitPromise: true, returnByValue: true,
+        });
+        if (!result.value || !this.#loadingOwnScripts(loader)) break;
+      }
+    } catch (error) {
+      if (!contextLost.test(error.message)) throw error;
+      return;
+    }
+    if (loader === this.#networkLoader) this.#startedLoader = loader;
+  }
+
+  #loadingOwnScripts(loader) {
+    const { origin } = new URL(this.url());
+    return [...this.#requests.values()].some(({ loaderId, script }) => loaderId === loader && script?.startsWith(origin + '/'));
   }
 
   async #ensureIsoContext() {
@@ -2946,7 +2983,15 @@ export class Locator {
     const mask = modifiers === undefined ? this.page.modifiers : modifierMask(modifiers);
     const deadline = hold && timeout ? performance.now() + timeout : Infinity;
     const hit = await this.#retry(async remaining => {
+      let started = false;
+      const starting = this.page.modulesStarted().then(() => { started = true; });
+      starting.catch(() => {});
       const state = await this.inspect(operation, value, { position, force, scroll, remaining: Number.isFinite(remaining) ? remaining : undefined });
+      // Scripts that ran after the inspection can have moved the element or added hover code, so check it again below.
+      if (!started) {
+        await starting;
+        state.fastPipeline = false;
+      }
       if (!state.point || touch) return state;
       if (force) {
         await this.page.mouse.move(state.point.x, state.point.y, { modifiers: mask });

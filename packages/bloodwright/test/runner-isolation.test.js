@@ -24,7 +24,7 @@ async function failing(t, source, workers, config = '') {
 }
 
 for (const workers of ['1', '2']) {
-  test('a stray error or process.exit fails only its own test with ' + workers + ' worker(s)', async t => {
+  test('a stray error or process.exit fails only the running test with ' + workers + ' worker(s)', async t => {
     const { stdout, stderr } = await failing(t, `
       const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
       test('rejects', async () => { Promise.reject(new Error('stray one')); await pause(50); });
@@ -37,10 +37,10 @@ for (const workers of ['1', '2']) {
       test('clean', () => pause(100));
     `, workers);
     assert.match(stdout, /2 passed, 7 failed, 0 skipped/);
-    assert.match(stdout, /PASS .*clean/);
+    assert.match(stdout, /PASS .*rejects too late/);
     for (const [name, reason] of [['rejects', 'stray one'], ['rejects last', 'stray two'], ['throws in a timer', 'stray three'],
       ['exits', 'process\\.exit\\(0\\)'], ['exits in a timer', 'process\\.exit\\(3\\)'],
-      ['swallows the exit', 'process\\.exit\\(4\\)'], ['rejects too late', 'stray four']]) {
+      ['swallows the exit', 'process\\.exit\\(4\\)'], ['clean', 'stray four']]) {
       assert.match(stderr, new RegExp('FAIL .* › ' + name + ' \\(\\d+ ms\\)\\n.*' + reason));
     }
   });
@@ -64,6 +64,6 @@ test('a worker that dies fails its running test and a new worker runs the rest',
     test('recovers', async ({}, info) => { test.skip(false); if (info.retry < 2) await die(); });
     test('after', () => {});
   `, '2', 'retries: 2');
-  assert.match(stderr, /FAIL .*dies.*\n.*Test worker exited with SIGKILL while running this test/);
+  assert.match(stderr, /FAIL .*dies.*\n.*worker process exited unexpectedly \(code=null, signal=SIGKILL\)/);
   assert.match(stdout, /4 passed, 1 failed, 0 skipped/);
 });

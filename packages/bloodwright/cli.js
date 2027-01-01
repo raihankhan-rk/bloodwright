@@ -34,7 +34,11 @@ const help = `Usage: bloodwright [global options] <command>
   daemon start | stop | status
   pool status | warm [count] | reap | drain
   mcp [--engine auto|blood|chromium] [--headed] [--cdp-url <url>] [--warm] [--native] [--profile <dir>]
-  test [paths...] [--config|-c PATH] [--project NAME] [--workers N|PERCENT] [--grep|-g PATTERN] [--durations] [--executable-path PATH] [--headless|--headed] [--no-sandbox] [--share-browser] [--timeout MS] [--update-snapshots|-u [MODE]] [--ignore-snapshots]
+  test [paths[:line[:column]]...] [--config|-c PATH] [--project NAME...] [--workers|-j N|PERCENT] [--grep|-g PATTERN] [--grep-invert|-G PATTERN] [--durations]
+       [--browser NAME] [--executable-path PATH] [--headless|--headed] [--no-sandbox] [--share-browser] [--timeout MS] [--global-timeout MS]
+       [--retries N] [--repeat-each N] [--max-failures N|-x] [--fail-on-flaky-tests] [--forbid-only] [--pass-with-no-tests] [--list] [--no-deps]
+       [--fully-parallel] [--shard N/TOTAL] [--shuffle [SEED]] [--last-failed] [--last-failed-file PATH] [--test-list PATH] [--test-list-invert PATH]
+       [--output DIR] [--quiet] [--update-snapshots|-u [MODE]] [--ignore-snapshots]
 
 Targets can be snapshot refs (@e1 or e1), CSS selectors, or text=... selectors.
 Mutations also accept --snap or --snap-diff to include a snapshot.
@@ -80,7 +84,6 @@ const commands = {
   sessions: [0, 0, 'listSessions'],
   close: [0, 0],
   mcp: [0, 0],
-  test: [0, Infinity],
   'tab new': [0, 1, 'newTab'],
   'tab switch': [1, 1, 'switchTab'],
   'tab close': [0, 1, 'closeTab'],
@@ -108,7 +111,6 @@ const commandOptions = {
   snapshot: ['diff', ...snapshotOptions],
   screenshot: ['full-page'],
   'run-trace start': ['include-input-values', 'no-redact'],
-  test: ['config', 'project', 'workers', 'grep', 'durations', 'executable-path', 'headless', 'headed', 'no-sandbox', 'share-browser'],
 };
 
 const timedCommands = new Set([
@@ -268,16 +270,39 @@ function supportsNativeBundle() {
   return true;
 }
 
+async function testCommand(args) {
+  const { legacyTypeScriptArgs, runSuite } = await import('./runner.js');
+  const { testArguments } = await import('./cli-test.js');
+  const { help: wantsHelp, paths, options } = testArguments(args);
+  if (wantsHelp) return void process.stdout.write(help + '\n');
+  const typescriptArgs = legacyTypeScriptArgs().filter(flag => !process.execArgv.includes(flag));
+  if (typescriptArgs.length && process.features.typescript !== 'transform') {
+    const child = spawn(process.execPath, [...process.execArgv, ...typescriptArgs, ...process.argv.slice(1)], { stdio: 'inherit' });
+    const interrupt = () => child.kill('SIGINT');
+    const terminate = () => child.kill('SIGTERM');
+    process.on('SIGINT', interrupt);
+    process.on('SIGTERM', terminate);
+    try {
+      const [code, signal] = await once(child, 'exit');
+      process.exitCode = code ?? (signal === 'SIGINT' ? 130 : signal === 'SIGTERM' ? 143 : 1);
+    } finally {
+      process.off('SIGINT', interrupt);
+      process.off('SIGTERM', terminate);
+    }
+    return;
+  }
+  const { status } = await runSuite(paths, options);
+  process.exitCode ||= status === 'passed' ? 0 : 1;
+}
+
 async function main() {
-  const rawArgs = process.argv.slice(2);
-  for (let index = 0; index < rawArgs.length && rawArgs[index] !== '--'; index++) {
-    if (!['-u', '--update-snapshots'].includes(rawArgs[index])) continue;
-    const next = rawArgs[index + 1];
-    rawArgs.splice(index, next && !next.startsWith('-') ? 2 : 1,
-      '--update-snapshots=' + (next && !next.startsWith('-') ? next : 'all'));
+  const argv = process.argv.slice(2);
+  const testIndex = argv.findIndex(arg => !arg.startsWith('-'));
+  if (argv[testIndex] === 'test') {
+    errorContext = { json: false, action: 'test' };
+    return testCommand(argv.toSpliced(testIndex, 1));
   }
   const { values, positionals } = parseArgs({
-    args: rawArgs,
     allowPositionals: true,
     options: {
       session: { type: 'string', short: 's' },
@@ -305,19 +330,12 @@ async function main() {
       'include-input-values': { type: 'boolean' },
       'no-redact': { type: 'boolean' },
       config: { type: 'string', short: 'c' },
-      project: { type: 'string', multiple: true },
-      workers: { type: 'string' },
-      grep: { type: 'string', short: 'g' },
-      'update-snapshots': { type: 'string', short: 'u' },
-      'ignore-snapshots': { type: 'boolean' },
-      durations: { type: 'boolean' },
       capture: { type: 'boolean' },
       clear: { type: 'boolean' },
       all: { type: 'boolean' },
       'executable-path': { type: 'string' },
       headless: { type: 'boolean' },
       'no-sandbox': { type: 'boolean' },
-      'share-browser': { type: 'boolean' },
       warm: { type: 'boolean' },
       native: { type: 'boolean' },
     },
@@ -355,37 +373,6 @@ async function main() {
   const daemonDir = values['daemon-dir'];
   let result;
   switch (command) {
-    case 'test': {
-      const { legacyTypeScriptArgs, runTests } = await import('./runner.js');
-      const workers = values.workers;
-      if (workers !== undefined && !/^\d+%?$/.test(workers)) throw new Error('Workers must be a positive integer or percentage');
-      if (values.headless && values.headed) throw new Error('Use either --headless or --headed, not both');
-      const typescriptArgs = legacyTypeScriptArgs().filter(flag => !process.execArgv.includes(flag));
-      if (typescriptArgs.length && process.features.typescript !== 'transform') {
-        const child = spawn(process.execPath, [...process.execArgv, ...typescriptArgs, ...process.argv.slice(1)], { stdio: 'inherit' });
-        const interrupt = () => child.kill('SIGINT');
-        const terminate = () => child.kill('SIGTERM');
-        process.on('SIGINT', interrupt);
-        process.on('SIGTERM', terminate);
-        try {
-          const [code, signal] = await once(child, 'exit');
-          process.exitCode = code ?? (signal === 'SIGINT' ? 130 : signal === 'SIGTERM' ? 143 : 1);
-        } finally {
-          process.off('SIGINT', interrupt);
-          process.off('SIGTERM', terminate);
-        }
-        return;
-      }
-      const { failed } = await runTests(args, {
-        config: values.config, project: values.project, grep: values.grep, durations: values.durations,
-        workers: workers === undefined || workers.endsWith('%') ? workers : Number(workers),
-        executablePath: values['executable-path'], headless: values.headed ? false : values.headless,
-        chromiumSandbox: !values['no-sandbox'], timeout, shareBrowser: values['share-browser'],
-        updateSnapshots: values['update-snapshots'], ignoreSnapshots: values['ignore-snapshots'],
-      });
-      process.exitCode = failed ? 1 : 0;
-      return;
-    }
     case 'mcp': {
       if (values.native) {
         const binaryPath = findNativeBinary({ includeBundled: supportsNativeBundle() });

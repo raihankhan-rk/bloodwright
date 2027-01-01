@@ -4,22 +4,19 @@
 const isDefault = (value, fallback) => value === undefined || value === fallback
   || Array.isArray(fallback) && Array.isArray(value) && !value.length;
 
-const shared = { repeatEach: 1, respectGitIgnore: false };
 // Browser context options that have no effect yet, under `use.contextOptions` and browser.newContext().
 const context = { recordVideo: undefined };
 const errors = {
   use: { browserName: 'chromium', defaultBrowserType: 'chromium' },
   launch: {},
-  config: { ...shared, build: undefined, failOnFlakyTests: false, globalSetup: undefined, globalTeardown: undefined, globalTimeout: 0,
-    maxFailures: 0, retryStrategy: undefined, shard: null, tag: [], tsconfig: undefined },
-  project: { ...shared, dependencies: [], teardown: undefined, webServer: undefined, workers: undefined },
+  config: { build: undefined, tsconfig: undefined },
+  project: {},
   webServer: { ignoreHTTPSErrors: false, wait: undefined },
 };
 const warnings = {
   use: { screenshot: 'off', trace: 'off', video: 'off' },
   launch: { tracesDir: undefined },
-  config: { captureGitInfo: undefined, preserveOutput: undefined, quiet: false,
-    reporter: undefined, reportSlowTests: null, updateSourceMethod: undefined },
+  config: { quiet: false, reporter: undefined, reportSlowTests: null, updateSourceMethod: undefined },
   webServer: { gracefulShutdown: undefined, name: undefined, stderr: 'pipe', stdout: 'ignore' },
 };
 

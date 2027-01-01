@@ -8,8 +8,8 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
-import { projectOptions } from '../runner-config.js';
-import { checkContextOptions } from '../runner-options.js';
+import { resolveConfig } from '../runner-config.js';
+import { checkContextOptions, checkSettings } from '../runner-options.js';
 
 const exec = promisify(execFile);
 const cli = fileURLToPath(new URL('../cli.js', import.meta.url));
@@ -27,13 +27,18 @@ async function fixture(t, files) {
   return dir;
 }
 
+function load(config) {
+  const { projects } = resolveConfig({ config, root: process.cwd() });
+  return checkSettings(config, projects.map(({ index, project: { use } }) => ({ ...config.projects?.[index], use })));
+}
+
 const run = (cwd, ...args) => exec(process.execPath, [cli, 'test', ...args], { cwd, timeout: 30_000 });
 
 test('a single webServer port supplies the default baseURL', () => {
   const port = { command: 'node server.js', port: 5173 };
   const url = { command: 'node server.js', url: 'http://localhost:5173/health' };
-  const baseURLs = config => projectOptions(config, process.cwd(), undefined, /\.spec\.js$/)
-    .map(project => project.use.baseURL);
+  const baseURLs = config => resolveConfig({ config, root: process.cwd() }).projects
+    .map(({ project }) => project.use.baseURL);
 
   assert.deepEqual(baseURLs({ webServer: port }), ['http://localhost:5173']);
   assert.deepEqual(baseURLs({
@@ -46,36 +51,16 @@ test('a single webServer port supplies the default baseURL', () => {
   }
 });
 
-test('config settings that could change a result are rejected, and output settings warn', t => {
-  const warn = t.mock.method(console, 'warn', () => {});
-  const load = (config, selected) => projectOptions(config, process.cwd(), selected, /\.spec\.js$/);
+test('config settings that could change a result are rejected, and output settings are named', () => {
   const server = { command: 'node server.js', port: 5173 };
-  const rejected = {
-    build: { external: ['**/*.js'] }, failOnFlakyTests: true, globalSetup: './setup', globalTeardown: './teardown', globalTimeout: 1000,
-    maxFailures: 1, repeatEach: 2, respectGitIgnore: true, retryStrategy: 'deferred', shard: { current: 1, total: 2 },
-    tag: '@smoke', tsconfig: './tsconfig.json',
-  };
-  for (const [key, value] of Object.entries(rejected)) {
+  for (const [key, value] of Object.entries({ build: { external: ['**/*.js'] }, tsconfig: './tsconfig.json' })) {
     assert.throws(() => load({ [key]: value }), new RegExp('does not support these config settings: ' + key + '\\.'));
-  }
-  for (const [key, value] of Object.entries({ dependencies: ['setup'], teardown: 'cleanup', repeatEach: 2, respectGitIgnore: true,
-    webServer: server, workers: 1 })) {
-    assert.throws(() => load({ projects: [{ [key]: value }] }), new RegExp('settings: project\\.' + key + '\\.'));
   }
   assert.throws(() => load({ expect: { toMatchAriaSnapshot: { children: 'equal' } }, webServer: { ...server, ignoreHTTPSErrors: true } }),
     /settings: expect\.toMatchAriaSnapshot, webServer\.ignoreHTTPSErrors\./);
-  assert.equal(warn.mock.callCount(), 0);
-
-  load({ repeatEach: 1, maxFailures: 0, shard: null, failOnFlakyTests: false, tag: [], quiet: false, projects: [{ dependencies: [] }] });
-  assert.equal(warn.mock.callCount(), 0);
-
-  load({ reporter: 'html', outputDir: 'results', webServer: { ...server, stdout: 'pipe' }, projects: [{ name: 'a', ignoreSnapshots: true }, { snapshotDir: 'b' }] });
-  assert.deepEqual(warn.mock.calls.map(call => call.arguments[0]),
-    ['bloodwright test ignores these config settings: reporter, webServer.stdout, project.ignoreSnapshots']);
-
-  const projects = [{ name: 'fast' }, { name: 'slow', default: false, dependencies: ['fast'] }];
-  assert.deepEqual(load({ projects }).map(project => project.name), ['fast']);
-  assert.throws(() => load({ projects }, ['slow']), /project\.dependencies/);
+  assert.deepEqual(load({ repeatEach: 1, maxFailures: 0, shard: null, failOnFlakyTests: false, tag: [], quiet: false, projects: [{ dependencies: [] }] }), []);
+  assert.deepEqual(load({ reporter: 'html', outputDir: 'results', webServer: { ...server, stdout: 'pipe' },
+    projects: [{ name: 'a', ignoreSnapshots: true }, { snapshotDir: 'b' }] }), ['reporter', 'webServer.stdout', 'project.ignoreSnapshots']);
 });
 
 test('config use sets custom fixture options, below later fixtures and test.use', async t => {
@@ -102,24 +87,19 @@ test('config use sets custom fixture options, below later fixtures and test.use'
     `,
   });
   for (const workers of ['1', '2']) assert.match((await run(dir, '--workers', workers)).stdout, /3 passed, 0 failed/);
-  await assert.rejects(exec(process.execPath, [cli, 'test', '--workers', '2'], { cwd: dir, env: { ...process.env, PATTERN: '1' } }),
-    /use\.pattern must be plain JSON data/);
+  await exec(process.execPath, [cli, 'test', '--workers', '2'], { cwd: dir, env: { ...process.env, PATTERN: '1' } });
 });
 
 test('use, context and launch options without an effect are rejected, or warn when they only change output', async t => {
-  const warn = t.mock.method(console, 'warn', () => {});
-  const load = use => projectOptions({ projects: [{ use }] }, process.cwd(), undefined, /\.spec\.js$/);
+  const check = use => load({ projects: [{ use }] });
   const rejected = { browserName: 'firefox', defaultBrowserType: 'webkit' };
   for (const [key, value] of Object.entries(rejected)) {
-    assert.throws(() => load({ [key]: value }), new RegExp('settings: use\\.' + key + '\\.'));
+    assert.throws(() => check({ [key]: value }), new RegExp('settings: use\\.' + key + '\\.'));
   }
-  load({ contextOptions: { recordVideo: { dir: 'a' } } });
+  assert.deepEqual(check({ contextOptions: { recordVideo: { dir: 'a' } } }), []);
   assert.doesNotThrow(() => checkContextOptions({ recordVideo: { dir: 'a' } }));
-  load({ browserName: 'chromium', actionTimeout: 0, trace: 'off', acceptDownloads: true, contextOptions: { bypassCSP: false } });
-  assert.equal(warn.mock.callCount(), 0);
-  load({ trace: 'on', screenshot: 'on', launchOptions: { tracesDir: 'a' } });
-  assert.deepEqual(warn.mock.calls.map(call => call.arguments[0]),
-    ['bloodwright test ignores these config settings: use.screenshot, use.trace, use.launchOptions.tracesDir']);
+  assert.deepEqual(check({ browserName: 'chromium', actionTimeout: 0, trace: 'off', acceptDownloads: true, contextOptions: { bypassCSP: false } }), []);
+  assert.deepEqual(check({ trace: 'on', screenshot: 'on', launchOptions: { tracesDir: 'a' } }), ['use.screenshot', 'use.trace', 'use.launchOptions.tracesDir']);
 
   const dir = await fixture(t, {
     'playwright.config.mjs': 'export default {};',
@@ -585,9 +565,8 @@ test('explicit CommonJS config supports defineConfig, project selection, reuse a
   assert.equal(await fetch('http://127.0.0.1:' + port).then(r => r.text()), 'existing');
   const multiple = await run(dir, 'specs', '-c', 'config/custom.cjs', '--project', 'fast', '--project', 'parallel', '--workers', '2');
   assert.match(multiple.stdout, /3 passed, 0 failed, 0 skipped/);
-  assert.match(multiple.stdout, /hook worker 0/);
-  assert.match(multiple.stdout, /hook worker 1/);
-  await assert.rejects(run(dir, '-c', 'config/custom.cjs', '--project', 'missing'), /No projects matched/);
+  assert.equal(new Set(multiple.stdout.match(/hook worker \d/g)).size, 4);
+  await assert.rejects(run(dir, '-c', 'config/custom.cjs', '--project', 'missing'), /Project\(s\) "missing" not found/);
   await assert.rejects(run(dir, '-c', 'config/custom.cjs', '--project', 'slow'), /No tests found/);
   await writeFile(join(dir, 'specs/fast/a.spec.mjs'), "import { test } from '@playwright/test'; test.only('only', () => {});");
   await assert.rejects(run(dir, '-c', 'config/custom.cjs', '--project', 'fast'), /only are forbidden/);

@@ -190,10 +190,18 @@ export class Page implements Finders {
   title(): Promise<string>;
   url(): string;
   content(): Promise<string>;
+  addStyleTag(options: { url?: string; path?: string; content?: string }): Promise<ElementHandle<HTMLLinkElement | HTMLStyleElement>>;
   evaluate<Result = unknown>(expression: string): Promise<Result>;
   evaluate<Result>(fn: () => Result): Promise<Awaited<Result>>;
   evaluate<Result, Arg>(fn: (arg: Arg) => Result, arg: Arg): Promise<Awaited<Result>>;
   close(): Promise<void>;
+}
+
+export class ElementHandle<Element = any> {
+  private constructor();
+  evaluate<Result>(fn: (element: Element) => Result): Promise<Awaited<Result>>;
+  evaluate<Result, Arg>(fn: (element: Element, arg: Arg) => Result, arg: Arg): Promise<Awaited<Result>>;
+  dispose(): Promise<void>;
 }
 
 export class Locator implements Finders {
@@ -232,6 +240,7 @@ export class Locator implements Finders {
   selectOption(values: SelectOption | readonly SelectOption[], options?: Timed): Promise<string[]>;
   textContent(options?: Timed): Promise<string | null>;
   innerText(options?: Timed): Promise<string>;
+  innerHTML(options?: Timed): Promise<string>;
   inputValue(options?: Timed): Promise<string>;
   getAttribute(name: string, options?: Timed): Promise<string | null>;
   count(): Promise<number>;
@@ -260,6 +269,7 @@ interface Assertions {
   toBeGreaterThanOrEqual(value: number | bigint): void;
   toBeLessThan(value: number | bigint): void;
   toBeLessThanOrEqual(value: number | bigint): void;
+  toBeCloseTo(expected: number, numDigits?: number): void;
   toThrow(expected?: string | RegExp | Error | Function): void;
   toMatchObject(value: object): void;
 }
@@ -297,6 +307,8 @@ export function expect(actual: () => unknown): CallbackAssertions;
 export function expect(actual: unknown): Assertions;
 export namespace expect {
   function poll(probe: () => unknown, options?: { timeout?: number; message?: string }): PollAssertions;
+  function stringContaining(value: string): { asymmetricMatch(actual: unknown): boolean };
+  function arrayContaining(value: readonly unknown[]): { asymmetricMatch(actual: unknown): boolean };
 }
 
 export interface TestInfo {

@@ -42,6 +42,10 @@ async function serve(t) {
     } else if (url.pathname === '/delayed') {
       await delay(200);
       return res.end('done');
+    } else if (url.pathname === '/delayed.css') {
+      await delay(200);
+      res.writeHead(200, { 'content-type': 'text/css' });
+      return res.end('#target { color: rgb(7, 8, 9); }');
     } else {
       const chunks = [];
       for await (const chunk of req) chunks.push(chunk);
@@ -248,6 +252,82 @@ test('navigation responses, load states, locators, page actions, and matchers', 
       expect(() => expect(3).toBeLessThanOrEqual(2)).toThrow(/toBeLessThanOrEqual/);
     });
   `, await serve(t));
+  assert.match(stdout, /1 passed, 0 failed, 0 skipped/);
+});
+
+test('page.addStyleTag loads inline, local, and remote styles and returns the inserted element', live, async t => {
+  const { stdout } = await spec(t, `
+    import assert from 'node:assert/strict';
+    import { writeFile } from 'node:fs/promises';
+    import { join } from 'node:path';
+    import { test, expect } from '@playwright/test';
+    test('styles', async ({ page }) => {
+      await page.goto('TEST_SERVER_URL/missing');
+      await page.setContent('<div id="target">Styled</div>');
+      const color = () => page.locator('#target').evaluate(element => getComputedStyle(element).color);
+      const style = await page.addStyleTag({ content: '#target { color: rgb(1, 2, 3); }' });
+      expect(await color()).toBe('rgb(1, 2, 3)');
+      expect(await style.evaluate(element => element.localName)).toBe('style');
+      await style.dispose();
+      await assert.rejects(style.evaluate(element => element.localName), /disposed/);
+      expect(await color()).toBe('rgb(1, 2, 3)');
+
+      const path = join(import.meta.dirname, 'local.css');
+      await writeFile(path, '#target { color: rgb(4, 5, 6); }');
+      const local = await page.addStyleTag({ path });
+      expect(await color()).toBe('rgb(4, 5, 6)');
+      expect(await local.evaluate(element => element.textContent)).toContain('sourceURL=' + path);
+
+      const link = await page.addStyleTag({ url: '/delayed.css' });
+      expect(await color()).toBe('rgb(7, 8, 9)');
+      expect(await link.evaluate(element => [element.localName, element.rel])).toEqual(['link', 'stylesheet']);
+      await assert.rejects(page.addStyleTag({ content: '' }), /url.*path.*content/);
+      await assert.rejects(page.addStyleTag({ path: path + '.missing' }), /ENOENT/);
+      await assert.rejects(page.addStyleTag({ url: '/missing' }), /Failed to load stylesheet/);
+    });
+  `, await serve(t));
+  assert.match(stdout, /1 passed, 0 failed, 0 skipped/);
+});
+
+test('locator.innerHTML waits for one attached element and returns unmodified markup', live, async t => {
+  const { stdout } = await spec(t, `
+    import assert from 'node:assert/strict';
+    import { test, expect } from '@playwright/test';
+    test('innerHTML', async ({ page }) => {
+      await page.setContent('<div class="empty"></div>');
+      await page.evaluate(() => {
+        setTimeout(() => document.body.insertAdjacentHTML('beforeend', '<div class="later"><b>raw</b> &amp; text</div>'), 50);
+      });
+      expect(await page.locator('.later').innerHTML({ timeout: 1000 })).toBe('<b>raw</b> &amp; text');
+      expect(await page.locator('.empty').innerHTML()).toBe('');
+      await assert.rejects(page.locator('div').innerHTML(), /Strict locator/);
+      await assert.rejects(page.locator('aside').innerHTML({ timeout: 30 }), /element not found/);
+    });
+  `);
+  assert.match(stdout, /1 passed, 0 failed, 0 skipped/);
+});
+
+test('page and locator evaluation serialize nested DOMRect and DOMRectReadOnly values', live, async t => {
+  const { stdout } = await spec(t, `
+    import assert from 'node:assert/strict';
+    import { test } from '@playwright/test';
+    test('rectangles', async ({ page }) => {
+      await page.setContent('<div style="position:absolute;left:10px;top:20px;width:30px;height:40px"></div>');
+      const locator = page.locator('div');
+      const rect = { x: 10, y: 20, width: 30, height: 40, top: 20, right: 40, bottom: 60, left: 10 };
+      assert.deepEqual(await page.evaluate(async () => {
+        const box = document.querySelector('div').getBoundingClientRect();
+        return { boxes: [box, DOMRectReadOnly.fromRect(box)], empty: [] };
+      }), { boxes: [rect, rect], empty: [] });
+      assert.deepEqual(await locator.evaluate(async element => ({
+        box: DOMRectReadOnly.fromRect(element.getBoundingClientRect()),
+      })), { box: rect });
+      assert.deepEqual(await locator.evaluateAll(elements => elements.map(element => element.getBoundingClientRect())), [rect]);
+      assert.deepEqual(await page.evaluate('document.querySelector("div").getBoundingClientRect()'), rect);
+      assert.equal(await page.evaluate(() => undefined), undefined);
+      await assert.rejects(page.evaluate(async () => { throw new Error('evaluation failed'); }), /evaluation failed/);
+    });
+  `);
   assert.match(stdout, /1 passed, 0 failed, 0 skipped/);
 });
 

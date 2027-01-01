@@ -41,6 +41,44 @@ test('runner synchronous matchers and negation', () => {
   assert.throws(() => expect(1).not.not.toBe(2), /toBe/);
 });
 
+test('runner toBeCloseTo uses default and explicit precision', async () => {
+  expect(0.1 + 0.2).toBeCloseTo(0.3);
+  expect(39.75).toBeCloseTo(40, 0);
+  expect(39.5).not.toBeCloseTo(40, 0);
+  expect(Infinity).toBeCloseTo(Infinity);
+  expect(-Infinity).not.toBeCloseTo(Infinity);
+  expect(NaN).not.toBeCloseTo(NaN);
+  assert.throws(() => expect(39.75).toBeCloseTo(40), /toBeCloseTo/);
+  assert.throws(() => expect(1n).toBeCloseTo(1), TypeError);
+  assert.throws(() => expect(1).toBeCloseTo('1'), TypeError);
+  await expect.poll(() => 39.75, { timeout: 50 }).toBeCloseTo(40, 0);
+});
+
+test('runner stringContaining matches strings inside equality and object subsets', () => {
+  const table = expect.stringContaining('was read as <table>');
+  expect(['text was read as <table>']).toEqual([table]);
+  expect({ warnings: [{ message: 'text was read as <table>', code: 'HTML_LABEL_EMPTIED' }] })
+    .toMatchObject({ warnings: [{ message: table }] });
+  expect('').toEqual(expect.stringContaining(''));
+  expect(['unrelated', 42]).not.toEqual([table, table]);
+  expect(42).not.toEqual(expect.stringContaining(''));
+  assert.throws(() => expect(['unrelated']).toEqual([table]), /toEqual/);
+  assert.throws(() => expect({ message: 42 }).toMatchObject({ message: table }), /toMatchObject/);
+  assert.throws(() => expect.stringContaining(/text/), TypeError);
+});
+
+test('runner arrayContaining matches an unordered subset with nested matchers', () => {
+  const expected = expect.arrayContaining([expect.stringContaining('Customer'), { name: 'Payment' }]);
+  expect([{ name: 'Payment' }, 'Catalogue', 'Customer account']).toEqual(expected);
+  expect({ names: ['Auditor', 'Customer', 'extra'] }).toMatchObject({
+    names: expect.arrayContaining(['Customer', 'Auditor']),
+  });
+  expect(['Customer account']).not.toEqual(expected);
+  expect('Customer account').not.toEqual(expected);
+  expect([]).toEqual(expect.arrayContaining([]));
+  assert.throws(() => expect(['Customer account']).toEqual(expect.arrayContaining('Customer')), TypeError);
+});
+
 test('runner resolves extensionless spec imports and runs nested steps', async (t) => {
   const { path, root } = await spec(t, `
     import assert from 'node:assert/strict';

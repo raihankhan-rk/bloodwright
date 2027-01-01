@@ -15,7 +15,7 @@ import { APIRequestContext, createRequestContext, request } from './runner-reque
 import { applyStorageState, saveStorageState } from './runner-storage.js';
 import { assertions, loadConfig, projectOptions, startWebServers, workerCount } from './runner-config.js';
 
-export { Locator, Page } from './runner-page.js';
+export { ElementHandle, Locator, Page } from './runner-page.js';
 export { defineConfig } from './runner-config.js';
 export { devices } from './runner-devices.js';
 export { request };
@@ -30,7 +30,11 @@ const permissionTypes = new Map([
   ['local-network-access', 'localNetworkAccess'], ['screen-wake-lock', 'wakeLockScreen'],
 ]);
 const runtime = new AsyncLocalStorage();
-export const expect = Object.assign(actual => pageExpect(actual, false, runtime.getStore()?.signal), { poll: pageExpect.poll });
+export const expect = Object.assign(actual => pageExpect(actual, false, runtime.getStore()?.signal), {
+  poll: pageExpect.poll,
+  stringContaining: pageExpect.stringContaining,
+  arrayContaining: pageExpect.arrayContaining,
+});
 const timerHook = createHook({
   init(id, type, _trigger, timer) {
     if (type !== 'Timeout') return;

@@ -1632,6 +1632,17 @@ test('runner recycled contexts clear storage, cookies, and history between tests
   assert.match(stdout, /2 passed, 0 failed, 0 skipped/);
 });
 
+test('tests with the same options share one recycled tab', live, async t => {
+  const { path } = await spec(t, `
+    import { test } from '@playwright/test';
+    for (const n of [1, 2, 3]) test('reads the tab ' + n, async ({ page }) => console.log('tab=' + page.targetId));
+  `);
+  const { stdout } = await run(path, '--workers', '1', '--executable-path', executablePath);
+  const tabs = [...stdout.matchAll(/tab=(\w+)/g)].map(([, tab]) => tab);
+  assert.equal(tabs.length, 3);
+  assert.equal(new Set(tabs).size, 1);
+});
+
 test('runner fails closed on file: origins, preserves native timer semantics, and waits for hover CSS transitions', live, async (t) => {
   const { path, root } = await spec(t, `
     import assert from 'node:assert/strict';

@@ -412,6 +412,16 @@ export class Page implements Finders, AsyncDisposable, Bindings {
   goForward(options?: NavigationOptions): Promise<Response | null>;
   waitForLoadState(state?: 'load' | 'domcontentloaded' | 'networkidle', options?: Timed): Promise<void>;
   waitForURL(url: URLMatch, options?: NavigationOptions): Promise<void>;
+  screenshot(options?: Omit<ElementScreenshotOptions, 'signal'> & {
+    fullPage?: boolean; clip?: { x: number; y: number; width: number; height: number };
+  }): Promise<Buffer>;
+  pdf(options?: {
+    path?: string; scale?: number; displayHeaderFooter?: boolean; headerTemplate?: string; footerTemplate?: string;
+    printBackground?: boolean; landscape?: boolean; pageRanges?: string; format?: string;
+    width?: string | number; height?: string | number; preferCSSPageSize?: boolean;
+    margin?: Partial<Record<'top' | 'right' | 'bottom' | 'left', string | number>>;
+    outline?: boolean; tagged?: boolean;
+  }): Promise<Buffer>;
   $(selector: string, options?: { strict?: boolean }): Promise<ElementHandle | null>;
   $$(selector: string): Promise<ElementHandle[]>;
   $eval<Result, Arg = undefined, E = any>(selector: string, fn: string | ((element: E, arg: Unboxed<Arg>) => Result), arg?: Arg): Promise<Awaited<Result>>;

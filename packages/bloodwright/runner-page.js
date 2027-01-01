@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { createReadStream, mkdirSync, mkdtempSync } from 'node:fs';
 import { copyFile, mkdir, readFile, rm, stat } from 'node:fs/promises';
+import inspector from 'node:inspector';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -8,6 +9,7 @@ import { inspect as formatValue, isDeepStrictEqual } from 'node:util';
 import { DirectPage, modifierMask, navigationWaitUntil } from './direct-session.js';
 import { operationTimeout } from './launcher.js';
 import { matchesAriaSnapshot, parseAriaSnapshot } from './runner-aria.js';
+import { debuggable, subtitle } from './runner-debugger.js';
 import { closedMessage, manageListeners, TimeoutError, waitForEvent } from './runner-events.js';
 import { globUrlMatcher, PageRoutes } from './runner-route.js';
 import { userAgentMetadata } from './runner-emulation.js';
@@ -18,8 +20,12 @@ import { PageMessages } from './runner-messages.js';
 import { PageNetwork } from './runner-network.js';
 import { PageWebSockets } from './runner-websocket.js';
 import { Worker } from './runner-worker.js';
+import { Coverage } from './runner-coverage.js';
+import { WebMCP } from './runner-webmcp.js';
+import { WebStorage } from './runner-web-storage.js';
 import { watchTargets } from './runner-targets.js';
 import { hasFrameSelector, inspectAcrossFrames } from './runner-frames.js';
+import { insertScriptTag } from './runner-navigation.js';
 import { createHandle, elementHandles, Frame, thrown } from './runner-handles.js';
 import { argumentSource, decodeResult, encodeArgument, functionSource, remoteValue, resultSource } from './runner-serialize.js';
 
@@ -1285,48 +1291,6 @@ function callElement(page, { objectId, sessionId, frameId }, fn, arg, byValue = 
   return byValue ? handle.evaluate(fn, arg) : handle.evaluateHandle(fn, arg);
 }
 
-async function insertStyleTag({ url, content }) {
-  const element = document.createElement(url === undefined ? 'style' : 'link');
-  if (url === undefined) {
-    element.type = 'text/css';
-    element.textContent = content;
-  } else {
-    element.rel = 'stylesheet';
-    element.href = url;
-  }
-  const loaded = new Promise((resolve, reject) => {
-    element.addEventListener('load', resolve, { once: true });
-    element.addEventListener('error', () => reject(new Error(
-      url === undefined ? 'Failed to load inline stylesheet' : 'Failed to load stylesheet: ' + url,
-    )), { once: true });
-  });
-  document.head.appendChild(element);
-  await loaded;
-  return element;
-}
-
-async function insertScriptTag({ url, content, type }) {
-  const script = document.createElement('script');
-  let failure;
-  if (url) {
-    script.src = url;
-    if (type) script.type = type;
-    const loaded = new Promise((resolve, reject) => {
-      script.onload = resolve;
-      script.onerror = () => reject(new Error('Failed to load script at ' + script.src));
-    });
-    document.head.appendChild(script);
-    await loaded;
-    return script;
-  }
-  script.type = type || 'text/javascript';
-  script.text = content;
-  script.onerror = error => { failure = error; };
-  document.head.appendChild(script);
-  if (failure) throw failure;
-  return script;
-}
-
 async function setFiles(page, files, getElement, release = true) {
   const items = Array.isArray(files) ? files : [files];
   let paths, payloads, directory = false;
@@ -1500,6 +1464,7 @@ export class Page extends DirectPage {
   #viewport;
   #motionEv = '_m' + randomBytes(5).toString('hex');
   #motionPromise;
+  #reads = new Set();
   #tainted = false;
   #isoWorld = '__bw_iso_' + randomBytes(5).toString('hex');
   #isoInstalled = false;
@@ -1522,6 +1487,8 @@ export class Page extends DirectPage {
   #networkIdle = false;
   #extraHeaders;
   #opener;
+  #coverage;
+  #picker;
   #bindings = new Map();
   #documentScripts = new Set();
   #locatorHandlers = new Set();
@@ -1726,7 +1693,10 @@ export class Page extends DirectPage {
   }
 
   #trackFrames(method, params) {
-    if (method === 'Page.frameAttached') {
+    if (method === 'Page.lifecycleEvent') {
+      const main = params.frameId === this.sessionInfo().frameId;
+      (main ? this.mainFrame() : this.#childFrames.get(params.frameId))?.document.event(params);
+    } else if (method === 'Page.frameAttached') {
       const parent = this.#childFrames.get(params.parentFrameId)
         ?? (params.parentFrameId === this.sessionInfo().frameId ? this.mainFrame() : undefined);
       if (parent && !this.#childFrames.has(params.frameId)) this.announce('frameattached', this.childFrame(params.frameId, parent));
@@ -1751,6 +1721,7 @@ export class Page extends DirectPage {
     for (const method of ['Network.enable', 'Log.enable']) void this.client.send(method, {}, sessionId).catch(() => {});
     void this.getFrameDefaultContextId(sessionId, frameId);
     await this.client.send('Page.enable', {}, sessionId);
+    await this.client.send('Page.setLifecycleEventsEnabled', { enabled: true }, sessionId);
     const { frameTree } = await this.client.send('Page.getFrameTree', {}, sessionId);
     const add = ({ frame, childFrames = [] }, parent) => {
       const known = parent ? this.childFrame(frame.id, parent) : this.#childFrames.get(frameId);
@@ -2035,6 +2006,32 @@ export class Page extends DirectPage {
   setOpener(page) { this.#opener = page; }
   async opener() { return this.#opener && !this.#opener.isClosed() ? this.#opener : null; }
 
+  get coverage() {
+    this.#tainted = true;
+    return this.#coverage ??= new Coverage(this);
+  }
+  get localStorage() { return new WebStorage(this, 'localStorage'); }
+  get sessionStorage() { return new WebStorage(this, 'sessionStorage'); }
+  async pause() {
+    if (inspector.url()) return;
+    // A paused test is not held to its time limit, and keeps running without one.
+    void this.getScope()?.withoutDeadline?.(() => new Promise(() => {}));
+    await this.context().debugger.pauseCall();
+  }
+  get webmcp() { return new WebMCP(this); }
+  /** Playwright's highlight and element picker code is large, so it loads on first use. */
+  async picker() {
+    this.#tainted = true;
+    this.#picker ??= import('./runner-picker.js').then(({ Picker }) => new Picker(this, () => ({
+      testIdAttribute, engines: [...customEngines].map(([name, { source }]) => ({ name, source })),
+    })));
+    return this.#picker;
+  }
+  async pickLocator() { return this.locator(await (await this.picker()).pick()); }
+  async cancelPickLocator() { await (await this.#picker)?.cancel(); }
+  async hideHighlight() { await (await this.#picker)?.clear(); }
+  async requestGC() { await this.send('HeapProfiler.collectGarbage'); }
+
   async clearCache() { await this.send('Network.clearBrowserCache'); }
 
   send(method, params) {
@@ -2049,6 +2046,11 @@ export class Page extends DirectPage {
   unroute(...args) {
     this.#tainted = true;
     return this.routing.routes.unroute(...args);
+  }
+  async routeFromHAR(path, options = {}) {
+    this.#tainted = true;
+    if (options.update) await this.context().recordHar(path, options, this);
+    else await this.routing.routes.route(options.url ?? '**/*', await (await import('./runner-har-router.js')).harHandler(path, options));
   }
   async routeWebSocket(url, handler) {
     this.#tainted = true;
@@ -2453,13 +2455,7 @@ export class Page extends DirectPage {
     return identifier;
   }
 
-  addStyleTag({ url, path, content } = {}) {
-    return this.trackStep('page.addStyleTag()', async () => {
-      if (path) content = await readFile(path, 'utf8') + '/*# sourceURL=' + path.replace(/\n/g, '') + '*/';
-      if (!url && !content) throw new Error('Provide an object with a `url`, `path` or `content` property');
-      return this.evaluateHandle(insertStyleTag, { url, content });
-    });
-  }
+  addStyleTag(options) { return this.trackStep('page.addStyleTag()', () => this.mainFrame().addStyleTag(options)); }
 
   addScriptTag({ url, path, content, type = '' } = {}) {
     return this.trackStep('page.addScriptTag()', async () => {
@@ -2609,32 +2605,24 @@ export class Page extends DirectPage {
     });
   }
 
-  async waitForURL(url, { timeout = this.navigationTimeout, waitUntil = 'load' } = {}) {
-    let matches;
-    if (typeof url === 'string') {
-      const current = this.url();
-      const base = url.startsWith('#') && URL.canParse(url, current) ? current : this.options.baseURL ?? current;
-      const expected = new URL(url, base).href;
-      matches = href => href === expected;
-    } else if (url instanceof RegExp) {
-      const pattern = new RegExp(url);
-      matches = href => {
-        pattern.lastIndex = 0;
-        return pattern.test(href);
-      };
-    } else if (typeof url === 'function') {
-      matches = href => url(new URL(href));
-    } else {
-      throw new TypeError('Expected a URL string, RegExp or predicate');
-    }
-    const ms = operationTimeout(timeout);
-    const started = performance.now();
-    if (!matches(this.url())) {
-      await this.waitForEvent('framenavigated', { predicate: frame => matches(frame.url()), timeout: ms });
-    }
-    if (waitUntil !== 'commit') {
-      await this.waitForLoadState(waitUntil, { timeout: ms ? Math.max(1, Math.floor(ms - (performance.now() - started))) : 0 });
-    }
+  waitForURL(url, options) { return this.trackStep('page.waitForURL()', () => this.mainFrame().waitForURL(url, options)); }
+  $(selector, options) { return this.mainFrame().$(selector, options); }
+  $$(selector) { return this.mainFrame().$$(selector); }
+  $eval(selector, fn, arg) { return this.mainFrame().$eval(selector, fn, arg); }
+  $$eval(selector, fn, arg) { return this.mainFrame().$$eval(selector, fn, arg); }
+
+  /** Keeps the document until a recording has read its responses, which Chrome drops with it. */
+  holdNavigation(read) {
+    this.#reads.add(read);
+    void read.then(() => this.#reads.delete(read));
+  }
+
+  async #readsSettled() {
+    if (!this.#reads.size) return;
+    let timer;
+    // A page that is stuck, such as by an open dialog, never answers.
+    await Promise.race([Promise.all(this.#reads), new Promise(done => { timer = setTimeout(done, 1000); })]);
+    clearTimeout(timer);
   }
 
   /** Within the same document no state is reached again, so this waits only when the document is not there yet. */
@@ -2651,6 +2639,7 @@ export class Page extends DirectPage {
   /** `navigate` resolves to the loader ID of the document that it opened. It can ask for the last one that the browser committed. */
   async #navigationResponse(navigate) {
     await this.#ensureNetwork();
+    await this.#readsSettled();
     const requests = new Map();
     let committed;
     const onProtocol = (method, params) => {
@@ -2932,6 +2921,14 @@ export class Locator {
       await this.page.release(objectId, sessionId);
     }
   }
+  async highlight({ style } = {}) {
+    const css = typeof style !== 'object' ? style : Object.entries(style)
+      .map(([key, value]) => (key.startsWith('--') ? key : key.replace(/[A-Z]/g, letter => '-' + letter.toLowerCase())) + ': ' + value).join('; ');
+    await (await this.page.picker()).highlight(this, css);
+    const dispose = () => this.hideHighlight();
+    return { dispose, [Symbol.asyncDispose]: dispose };
+  }
+  async hideHighlight() { await (await this.page.picker()).unhighlight(this); }
   hover(options) { return this.#step('hover', step => this.#click('hover', undefined, options, step), options); }
   focus(options) {
     return this.#step('focus', async step => { await this.#find('focus', undefined, options, step); }, options);
@@ -3118,13 +3115,14 @@ function bindWebMatchers(actual, negated, defaultTimeout) {
     + ' ' + (negated ? 'not ' : '') + name + (expected === undefined ? '' : ' ' + format(expected));
   function retry(name, expected, timeout, probe) {
     const scope = page.getScope();
-    return page.trackStep('expect(' + (locator ? 'locator' : 'page') + ').' + name + '()', () => poll(async remaining => {
+    const title = () => 'Expect "' + name.replace(/[A-Z]/g, letter => '.' + letter.toLowerCase()) + '"' + (locator ? subtitle(actual) : '');
+    return debuggable(page, title, () => page.trackStep('expect(' + (locator ? 'locator' : 'page') + ').' + name + '()', () => poll(async remaining => {
       if (page.hasLocatorHandlers) await page.runLocatorHandlers(remaining);
       const pass = await unlessNavigated(probe);
       return pass !== undefined && Boolean(pass) !== negated || undefined;
     }, timeout ?? defaultTimeout, message(name, expected), scope?.signal).catch(error => {
       if (!scope?.finished) throw error;
-    }));
+    })));
   }
   const web = (name, probe) => (expected, { timeout } = {}) => retry(name, expected, timeout, () => probe(expected));
   const state = (name, probe) => ({ timeout } = {}) => retry(name, undefined, timeout, probe);

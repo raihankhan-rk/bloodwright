@@ -13,7 +13,7 @@ class TargetWatcher {
       for (const { reject } of this.#waiting.values()) reject(new Error('Browser disconnected'));
     });
     this.ready = client.send('Target.setAutoAttach', {
-      autoAttach: true, waitForDebuggerOnStart: true, flatten: true, filter: [{ type: 'page' }],
+      autoAttach: true, waitForDebuggerOnStart: true, flatten: true, filter: [{ type: 'page' }, { type: 'service_worker' }],
     });
     void this.ready.catch(() => {});
   }
@@ -24,20 +24,21 @@ class TargetWatcher {
       for (const [targetId, sessionId] of this.#sessions) if (sessionId === params.sessionId) this.#sessions.delete(targetId);
       return;
     }
-    if (method !== 'Target.attachedToTarget') return;
-    const { sessionId, targetInfo: { targetId, browserContextId, openerId, url } } = params;
+    if (method !== 'Target.attachedToTarget' || params.targetInfo.type === 'browser') return;
+    const { sessionId, targetInfo: { type, targetId, browserContextId, openerId, url } } = params;
     const context = this.#contexts.get(browserContextId);
     if (!context) {
       const release = () => this.client.send('Target.detachFromTarget', { sessionId }).catch(() => {});
       void this.client.send('Runtime.runIfWaitingForDebugger', {}, sessionId).then(release, release);
-    } else if (openerId) context.popup({ targetId, sessionId, openerId, url });
+    } else if (type === 'service_worker') context.serviceWorker({ sessionId, url });
+    else if (openerId) context.popup({ targetId, sessionId, openerId, url });
     else if (this.#waiting.has(targetId)) {
       this.#waiting.get(targetId).resolve(sessionId);
       this.#waiting.delete(targetId);
     } else this.#sessions.set(targetId, sessionId);
   };
 
-  watch(browserContextId, popup) { this.#contexts.set(browserContextId, { popup }); }
+  watch(browserContextId, popup, serviceWorker = () => {}) { this.#contexts.set(browserContextId, { popup, serviceWorker }); }
   unwatch(browserContextId) { this.#contexts.delete(browserContextId); }
 
   /** The session of a page that this client created. */

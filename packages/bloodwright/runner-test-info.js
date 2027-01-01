@@ -5,7 +5,7 @@ import { inspect } from 'node:util';
 import { userFrames, withLocation } from './runner-location.js';
 
 export class SkipTest extends Error {}
-export class TestTimeout extends Error {}
+export class TestTimeout extends Error { name = ''; }
 
 /** Thrown after an error is already recorded, to leave the running phase. */
 export const recorded = new Error('Recorded in testInfo.errors');

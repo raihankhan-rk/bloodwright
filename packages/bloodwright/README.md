@@ -160,6 +160,8 @@ The supported subset includes:
 
 With `--workers` above 1, `--share-browser` runs every worker against one browser process instead of one each. Workers still give every test its own BrowserContext, and reach the browser through the runner's private CDP pipe, so no debugging port opens. A browser crash then fails the tests of every worker.
 
+An unhandled rejection, an error thrown in a timer, or a `process.exit()` fails the test that caused it, and the rest of the run continues. If a worker process dies, its running test fails (or is retried) and a new worker runs the remaining tests. With one worker, tests run in the CLI process, so a native crash still ends the run.
+
 ### Use an existing Chromium CDP browser
 
 Override the worker-scoped `browser` fixture to attach the lightweight runner to a trusted CDP browser you started separately:

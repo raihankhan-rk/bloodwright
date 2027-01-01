@@ -717,6 +717,23 @@ test('locator and page selectOption select by value, label and index', live, asy
   assert.match((await run(path, '--executable-path', executablePath)).stdout, /1 passed, 0 failed, 0 skipped/);
 });
 
+test('evaluate names windows, documents and nodes in its result', live, async t => {
+  const path = await spec(t, `
+    import assert from 'node:assert/strict';
+    import { expect, test } from '@playwright/test';
+    test('references', async ({ page }) => {
+      await page.setContent('<p>Text</p>');
+      assert.equal(await page.evaluate(() => Object.assign(window, { marked: true })), 'ref: <Window>');
+      assert.equal(await page.evaluate(() => marked), true);
+      assert.deepEqual(await page.evaluate(() => ({ page: document, list: [document.body, 1] })),
+        { page: 'ref: <Document>', list: ['ref: <Node>', 1] });
+      assert.equal(await page.evaluate(() => new DOMParser().parseFromString('<p>', 'text/html')), 'ref: <Document>');
+      assert.equal(await page.locator('p').evaluate(element => element), 'ref: <Node>');
+    });
+  `);
+  assert.match((await run(path, '--executable-path', executablePath)).stdout, /1 passed, 0 failed, 0 skipped/);
+});
+
 test('page waits for events, downloads and timeout', live, async t => {
   const path = await spec(t, `
     import assert from 'node:assert/strict';

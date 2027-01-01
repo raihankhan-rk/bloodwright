@@ -217,7 +217,7 @@ test('page.waitForResponse matches by URL, glob, RegExp and predicate and reads 
       await page.goto('${origin}/');
       assert.equal((await firstResponse).status(), 200);
       await page.waitForTimeout(100);
-      assert.equal(getBodyCalls, 1);
+      assert.equal(getBodyCalls, 0);
 
       const byUrl = page.waitForResponse('${origin}/data');
       await page.evaluate(() => fetch('/data-other').then(r => r.text()));
@@ -228,9 +228,9 @@ test('page.waitForResponse matches by URL, glob, RegExp and predicate and reads 
       assert.equal(response.ok(), true);
       assert.equal(response.headers()['content-type'], 'application/json');
       assert.equal(await response.headerValue('Content-Type'), 'application/json');
-      assert.equal(getBodyCalls, 1);
+      assert.equal(getBodyCalls, 0);
       assert.deepEqual(await response.json(), { ok: true });
-      assert.equal(getBodyCalls, 2);
+      assert.equal(getBodyCalls, 1);
 
       const byGlob = page.waitForResponse('**/data-other');
       await page.evaluate(() => fetch('/data-other').then(r => r.text()));

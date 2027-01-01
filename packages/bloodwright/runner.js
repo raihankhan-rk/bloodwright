@@ -12,13 +12,14 @@ import { launchDirect } from './direct.js';
 import { shareBrowser, sharedBrowserClient } from './shared-browser.js';
 import { operationTimeout } from './launcher.js';
 import { filterCookies, fromProtocolCookie, toProtocolCookie } from './runner-cookies.js';
-import { closedMessage, waitForEvent } from './runner-events.js';
+import { closedMessage, manageListeners, waitForEvent } from './runner-events.js';
 import { setExpectScope } from './runner-expect.js';
 import { checkHeaders, DownloadStore, initScriptSource, Page, selectors } from './runner-page.js';
 import { Routes } from './runner-route.js';
 import { APIRequestContext, createRequestContext, request } from './runner-request.js';
 import { applyStorageState, saveStorageState } from './runner-storage.js';
 import { checkContextOptions, launchSettings, canIgnoreUse } from './runner-options.js';
+import { watchTargets } from './runner-targets.js';
 import { assertions, loadConfig, projectOptions, startWebServers, workerCount } from './runner-config.js';
 
 export { ElementHandle, Frame, JSHandle } from './runner-handles.js';
@@ -584,7 +585,34 @@ async function createRunnerContext(client, browserValue, settings, activeDownloa
   // Reading and restoring storage needs scripts.
   const createStoragePage = () => Page.create(client, browserContextId, { ...settings, javaScriptEnabled: true }, getScope);
   const assertOpen = () => { if (closing) throw new Error(closedMessage(closeReason)); };
-  const context = Object.defineProperties(new EventEmitter(), Object.getOwnPropertyDescriptors({
+  function adopt(page) {
+    pages.add(page);
+    page.context = () => context;
+    page.enableDownloads = () => {
+      activeDownloads.add(downloads);
+      return downloads.enable();
+    };
+  }
+  const applySettings = page => Promise.all([
+    ...scripts.map(source => page.addInitScript(source)),
+    ...(offline === undefined ? [] : [page.setOffline(offline)]),
+    ...(geolocation ? [page.setGeolocation(geolocation)] : []),
+    page.routing.update(),
+  ]);
+  async function openPopup({ targetId, sessionId, openerId }) {
+    touched = true;
+    const opener = [...pages].find(page => page.targetId === openerId);
+    const page = await Page.open(client, { targetId, session: sessionId }, settings, getScope, routes, undefined, page => {
+      page.setOpener(opener);
+      adopt(page);
+      return applySettings(page);
+    });
+    context.emit('page', page);
+    opener?.emit('popup', page);
+  }
+  const targets = watchTargets(client);
+  targets.watch(browserContextId, target => { if (!closing) void openPopup(target).catch(() => {}); });
+  const context = Object.defineProperties(manageListeners(new EventEmitter()), Object.getOwnPropertyDescriptors({
     browser: () => browserValue,
     pages: livePages,
     isClosed: () => Boolean(closing),
@@ -618,23 +646,13 @@ async function createRunnerContext(client, browserValue, settings, activeDownloa
         page.dispose();
         assertOpen();
       }
-      pages.add(page);
-      page.context = () => context;
-      page.enableDownloads = () => {
-        activeDownloads.add(downloads);
-        return downloads.enable();
-      };
-      try {
-        await Promise.all([
-          ...scripts.map(source => page.addInitScript(source)),
-          ...(offline === undefined ? [] : [page.setOffline(offline)]),
-          ...(geolocation ? [page.setGeolocation(geolocation)] : []),
-          page.routing.update(),
-        ]);
-      } catch (error) {
+      adopt(page);
+      try { await applySettings(page); }
+      catch (error) {
         await page.close().catch(() => {});
         throw error;
       }
+      context.emit('page', page);
       return page;
     },
     async setOffline(value) {
@@ -741,6 +759,7 @@ async function createRunnerContext(client, browserValue, settings, activeDownloa
         try {
           if (!isDisconnected?.()) await client.send('Target.disposeBrowserContext', { browserContextId });
         } finally {
+          targets.unwatch(browserContextId);
           activeDownloads.delete(downloads);
           try { await downloads.close(); }
           finally {
@@ -753,6 +772,12 @@ async function createRunnerContext(client, browserValue, settings, activeDownloa
     },
     async [Symbol.asyncDispose]() { await context.close(); },
   }));
+  context.on('newListener', event => {
+    if (event !== 'download') return;
+    touched = true;
+    activeDownloads.add(downloads);
+    void downloads.enable().catch(() => {});
+  });
   if (settings.storageState !== undefined || settings.permissions?.length) {
     try {
       if (settings.permissions?.length) await context.grantPermissions(settings.permissions);

@@ -14,13 +14,13 @@ jobs:
         with: { node-version: 22, package-manager-cache: false }
       - run: npm ci --ignore-scripts
         working-directory: packages/bloodwright
-      - name: fixed code, first use of this machine
-        working-directory: packages/bloodwright
-        run: node --test --test-concurrency=1 test/[a-c]*.test.js test/daemon-cli.test.js > o.log 2>&1 || true; grep -E "^(not ok|ok).*persists a CLI|persists a CLI profile" o.log; grep -A25 "not ok.*persists" o.log || true; grep -qE "^ *ok .*persists a CLI|✔ persists a CLI" o.log
       - name: both versions
         if: always()
         run: |
           ln -s $PWD/packages/bloodwright/node_modules main193/packages/bloodwright/node_modules
           google-chrome --version
-          for r in $PWD $PWD/main193 $PWD $PWD/main193; do node reopen.mjs $r 0 40; node reopen.mjs $r 400 20; done 2>&1 | tee h.log
-          ! grep MISS h.log
+          for k in 1 2; do
+            for v in base delay noclose; do n=45; [ $v = noclose ] && n=12; BW_VAR=$v node reopen.mjs $PWD/main193 0 $n; done
+            BW_VAR=flushfirst node reopen.mjs $PWD 0 45; BW_VAR=flushfirst400 node reopen.mjs $PWD 400 15
+          done 2>&1 | tee h.log
+          ! grep -q Error h.log

@@ -246,6 +246,8 @@ export class CDPClient extends EventEmitter {
   // Chrome holds localStorage writes for up to 5 seconds and can quit without saving them. Closing a page queues its
   // writes, and the storage process answers a later command only after saving them.
   async #savePages() {
+    if (process.env.BW_VAR === 'noclose') return;
+    if (process.env.BW_VAR === 'delay') await delay(100);
     await this.send('Target.setDiscoverTargets', { discover: true });
     const pages = new Set((await this.send('Target.getTargets')).targetInfos
       .filter(({ type }) => type === 'page').map(({ targetId }) => targetId));

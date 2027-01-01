@@ -262,16 +262,18 @@ export class CDPClient extends EventEmitter {
         this.send('Fetch.fulfillRequest', { requestId: event.params.requestId, responseCode: 200 }, sessionId).catch(() => {});
       }
     });
-    await Promise.all([...pages].map(id => this.send('Target.closeTarget', { targetId: id }).catch(() => forget(id))));
-    await closed;
     await this.send('Fetch.enable', {}, sessionId);
     await this.send('Page.navigate', { url: 'https://bloodwright.invalid/' }, sessionId);
-    await this.send('Runtime.evaluate', { expression: 'localStorage.setItem("saved", "")' }, sessionId);
-    // Clearing the site saves at once, but the first command can overtake the write. The last one clears a site with no
-    // data, which Chrome answers only after the save.
-    for (const origin of ['https://bloodwright.invalid', 'https://bloodwright.invalid', 'https://empty.bloodwright.invalid']) {
-      await this.send('Storage.clearDataForOrigin', { origin, storageTypes: 'local_storage' }, sessionId);
-    }
+    const flush = async () => {
+      await this.send('Runtime.evaluate', { expression: 'localStorage.setItem("saved", String(Math.random()))' }, sessionId);
+      for (const origin of ['https://bloodwright.invalid', 'https://bloodwright.invalid', 'https://empty.bloodwright.invalid']) {
+        await this.send('Storage.clearDataForOrigin', { origin, storageTypes: 'local_storage' }, sessionId);
+      }
+    };
+    await flush();
+    await Promise.all([...pages].map(id => this.send('Target.closeTarget', { targetId: id }).catch(() => forget(id))));
+    await closed;
+    await flush();
   }
 
   async close() {

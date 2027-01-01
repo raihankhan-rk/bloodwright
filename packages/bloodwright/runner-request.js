@@ -9,7 +9,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { inspect } from 'node:util';
 import { constants, createBrotliDecompress, createGunzip, createUnzip } from 'node:zlib';
 import { getDomain } from 'tldts';
-import { operationTimeout } from './launcher.js';
+import { operationTimeout, timeoutSignal } from './launcher.js';
 import { cookieFilter, filterCookies, toProtocolCookie } from './runner-cookies.js';
 import { AbortError, TimeoutError } from './runner-events.js';
 import { headerObject } from './runner-network.js';
@@ -264,7 +264,7 @@ export class APIRequestContext {
   /** `input` is a URL, or a request of a page to repeat. */
   async fetch(input, options = {}) {
     const timeout = operationTimeout(options.timeout ?? this.#options.timeout);
-    const deadline = timeout ? AbortSignal.timeout(timeout) : undefined;
+    const deadline = timeout ? timeoutSignal(timeout) : undefined;
     if (options.signal?.aborted) throw new AbortError('The operation was aborted', { cause: options.signal.reason });
     try { return await this.#fetch(input, options, deadline); }
     catch (error) {

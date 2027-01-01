@@ -11,7 +11,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { MessageChannel } from 'node:worker_threads';
 import { launchDirect } from './direct.js';
 import { shareBrowser, sharedBrowserClient } from './shared-browser.js';
-import { operationTimeout } from './launcher.js';
+import { operationTimeout, timeoutSignal } from './launcher.js';
 import { disposable, installBinding } from './runner-bindings.js';
 import { devices } from './runner-devices.js';
 import { cookieFilter, filterCookies, fromProtocolCookie, toProtocolCookie } from './runner-cookies.js';
@@ -1096,7 +1096,7 @@ export const chromium = {
     const worker = attachments.getStore();
     const baseTimeout = worker?.timeout === undefined ? 30_000 : worker.timeout && Math.max(worker.timeout, 30_000);
     const clientTimeout = baseTimeout && Math.max(baseTimeout, timeout);
-    const deadline = AbortSignal.timeout(timeout);
+    const deadline = timeoutSignal(timeout);
     const signal = AbortSignal.any([deadline, runtime.getStore()?.signal, worker?.controller.signal].filter(Boolean));
     let client;
     let probing = false;
@@ -1663,7 +1663,7 @@ export function legacyTypeScriptArgs() {
 async function workerExitedWithin(child, timeout) {
   if (!child.pid || child.exitCode !== null || child.signalCode !== null) return true;
   try {
-    await once(child, 'exit', { signal: AbortSignal.timeout(timeout) });
+    await once(child, 'exit', { signal: timeoutSignal(timeout) });
     return true;
   } catch (error) {
     if (error.name === 'AbortError') return false;

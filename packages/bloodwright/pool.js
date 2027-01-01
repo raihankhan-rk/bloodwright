@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdir } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { launchDirect } from './direct.js';
-import { linuxGroupHasLiveProcesses, operationTimeout, profileParent } from './launcher.js';
+import { linuxGroupHasLiveProcesses, operationTimeout, profileParent, timeoutSignal } from './launcher.js';
 import { processAlive, reapZombieProfiles } from './profile-reaper.js';
 
 export { reapZombieProfiles };
@@ -24,7 +24,7 @@ function requestSignal(timeout, signal, message) {
 }
 
 async function bounded(operation, timeout, signal) {
-  const deadline = AbortSignal.timeout(timeout);
+  const deadline = timeoutSignal(timeout);
   const combined = signal ? AbortSignal.any([deadline, signal]) : deadline;
   combined.throwIfAborted();
   let abort;

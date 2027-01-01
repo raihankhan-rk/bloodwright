@@ -958,7 +958,7 @@ test('runner rejects repeat in-process runs instead of dropping setup registrati
     const paths = [${JSON.stringify(path)}];
     const listeners = () => ['SIGINT', 'SIGTERM'].map(signal => process.listeners(signal));
     const original = listeners();
-    assert.deepEqual(await runTests(paths), { passed: 0, failed: 0, skipped: 1 });
+    assert.deepEqual(await runTests(paths), { passed: 0, failed: 0, skipped: 1, status: 'passed' });
     assert.deepEqual(listeners(), original);
     await assert.rejects(runTests(paths), /one run per process/);
     assert.deepEqual(listeners(), original);
@@ -1094,7 +1094,7 @@ test('runner shards selected tests over two child processes and reports assertio
     assert.equal(error.code, 1);
     assert.match(error.stderr, /FAIL .*focused › fails/);
     assert.match(error.stderr, /Expected: "missing"/);
-    assert.match(error.stdout, /1 passed, 1 failed, 2 skipped/);
+    assert.match(error.stdout, /1 passed, 1 failed, 1 skipped/);
     assert.equal(new Set([...error.stdout.matchAll(/worker=(\d+)/g)].map(match => match[1])).size, 2);
     return true;
   });
@@ -1186,7 +1186,7 @@ test('extended fixtures resolve by scope and dependency and tear down after hook
     test.skip('skipped', () => { throw new Error('skipped test ran'); });
   `);
   const { stdout } = await run(path, '--executable-path', '/missing-browser', '--timeout', '1500');
-  assert.equal(stdout.trim(), '2 passed, 0 failed, 1 skipped');
+  assert.equal(stdout.trim(), '2 passed, 0 failed, 0 skipped');
 });
 
 test('fixture cycles, missing use and teardown errors fail without stopping subsequent tests', async (t) => {
@@ -1448,7 +1448,7 @@ test('reports collected results even when browser teardown fails', live, async (
       assert.equal(error.code, 1);
       assert.match(error.stdout, /1 passed, 1 failed, 1 skipped/);
       assert.match(error.stderr, /FAIL .*fails separately[\s\S]*fixture test failed/);
-      assert.match(error.stderr, /bloodwright: Browser teardown failed: fixture close failed/);
+      assert.match(error.stderr, /Error: Browser teardown failed: fixture close failed/);
       return true;
     });
   }

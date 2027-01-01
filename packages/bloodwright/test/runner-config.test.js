@@ -211,8 +211,8 @@ test('context init scripts and offline settings apply to current and future page
         assert.equal(await otherPage.evaluate(() => globalThis.initialized), undefined);
         assert.equal(await otherPage.evaluate(() => navigator.onLine), true);
         await other.close();
-        await assert.rejects(other.setOffline(true), /Browser context is closed/);
-        await assert.rejects(other.addInitScript(''), /Browser context is closed/);
+        await assert.rejects(other.setOffline(true), /context or browser has been closed/);
+        await assert.rejects(other.addInitScript(''), /context or browser has been closed/);
 
         await context.setOffline(false);
         for (const tab of [page, future]) {
@@ -252,7 +252,7 @@ test('context grants Chromium permissions by origin without leaking to other con
         await tab.goto(url);
         assert.notEqual(await status(tab, 'clipboard-read'), 'granted');
         await other.close();
-        await assert.rejects(other.grantPermissions(['clipboard-read']), /Browser context is closed/);
+        await assert.rejects(other.grantPermissions(['clipboard-read']), /context or browser has been closed/);
       });
     `,
   });

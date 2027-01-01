@@ -326,7 +326,7 @@ test('page waitForURL matches current and future URLs, including relative hashes
       await page.locator('a').click();
       await hash;
       await page.waitForURL(url => url.hash === '#anchor', { waitUntil: 'commit' });
-      await assert.rejects(page.waitForURL('#missing', { timeout: 30 }), /Timed out waiting/);
+      await assert.rejects(page.waitForURL('#missing', { timeout: 30 }), /Timeout 30ms exceeded/);
       await assert.rejects(page.waitForURL(42), /Expected a URL string, RegExp or predicate/);
     });
     test.describe('without baseURL', () => {

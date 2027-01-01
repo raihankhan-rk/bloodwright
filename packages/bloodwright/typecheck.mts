@@ -275,6 +275,10 @@ fastTest('routing and storage types', async ({ browser, context, page, request }
   await page.unrouteAll();
   const state: StorageState = await context.storageState({ path: 'fixtures/auth.json' });
   const restored = await browser.newContext({ storageState: state });
+  await restored.addCookies([{ name: 'a', value: 'b', url: 'https://example.org' }, ...await context.cookies()]);
+  await restored.setHTTPCredentials({ username: 'user', password: 'pass', send: 'always' });
+  restored.setDefaultNavigationTimeout(1_000);
+  (await restored.waitForEvent('close', { timeout: 1 })).pages()[0]?.setDefaultTimeout(5);
   await restored.clearCookies({ name: /session/, domain: 'example.org', path: '/' });
   const standalone: APIRequestContext = await runnerRequest.newContext({ baseURL: 'https://example.org', storageState: state });
   const response = await standalone.post('/api', { data: { signedIn: true } });

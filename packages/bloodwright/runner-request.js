@@ -5,6 +5,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { createBrotliDecompress, createGunzip, createUnzip } from 'node:zlib';
 import { getDomain } from 'tldts';
 import { operationTimeout } from './launcher.js';
+import { findCredentials } from './runner-route.js';
 import { writeStorageState } from './runner-storage.js';
 
 const cookieKey = ({ name, domain, path, partitionKey }) => JSON.stringify([name, domain, path, partitionKey]);
@@ -203,6 +204,9 @@ export class APIRequestContext {
     const signals = [this.#controller.signal, this.#getSignal?.(), timeout ? AbortSignal.timeout(timeout) : undefined].filter(Boolean);
     const signal = AbortSignal.any(signals);
     signal.throwIfAborted();
+    const authorize = ({ username, password }) => headers.set('authorization', 'Basic ' + Buffer.from(username + ':' + password).toString('base64'));
+    const initial = findCredentials(this.#options.httpCredentials, url);
+    if (initial?.send === 'always') authorize(initial);
     let body = await requestBody(options, headers);
     let count = 0, retries = 0;
     for (;;) {
@@ -241,6 +245,12 @@ export class APIRequestContext {
           for (const key of ['content-type', 'content-length', 'transfer-encoding', 'content-encoding']) headers.delete(key);
         }
         url = destination;
+        continue;
+      }
+      const credentials = findCredentials(this.#options.httpCredentials, url);
+      if (res.statusCode === 401 && credentials && !headers.has('authorization')
+          && res.headers['www-authenticate']?.trim().startsWith('Basic')) {
+        authorize(credentials);
         continue;
       }
       if ((options.failOnStatusCode ?? this.#options.failOnStatusCode) && (res.statusCode < 200 || res.statusCode >= 400)) {

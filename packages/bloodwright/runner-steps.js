@@ -2,9 +2,9 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash } from 'node:crypto';
 import { copyFile, mkdir } from 'node:fs/promises';
 import { extname, join } from 'node:path';
+import { TimeoutError } from './runner-events.js';
 import { withLocation } from './runner-location.js';
 
-export class TimeoutError extends Error { name = 'TimeoutError'; }
 class StepSkip extends Error {}
 
 const contentTypes = {

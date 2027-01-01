@@ -146,8 +146,12 @@ export interface Response extends ResponseMetadata {
   headerValue(name: string): Promise<string | null>;
 }
 
-export class Page implements Finders {
+export class Page implements Finders, AsyncDisposable {
   private constructor();
+  [Symbol.asyncDispose](): Promise<void>;
+  setDefaultTimeout(timeout: number): void;
+  setDefaultNavigationTimeout(timeout: number): void;
+  setExtraHTTPHeaders(headers: Record<string, string>): Promise<void>;
   readonly clock: Clock;
   readonly request: APIRequestContext;
   keyboard: {
@@ -174,7 +178,7 @@ export class Page implements Finders {
     options?: Timed
   ): Promise<Response>;
   waitForEvent<Event extends keyof PageEvents>(
-    event: Event, options?: EventPredicate<PageEvents[Event]> | (Timed & { predicate?: EventPredicate<PageEvents[Event]> })
+    event: Event, options?: EventPredicate<PageEvents[Event]> | (Timed & { predicate?: EventPredicate<PageEvents[Event]>; signal?: AbortSignal })
   ): Promise<PageEvents[Event]>;
   /** Resolves with the first truthy value itself, not a JSHandle. */
   waitForFunction<Result, Arg = undefined>(
@@ -429,8 +433,17 @@ export interface StorageState {
     name: string; value: string; domain: string; path: string; expires: number;
     httpOnly: boolean; secure: boolean; sameSite: 'Strict' | 'Lax' | 'None'; partitionKey?: string;
   }[];
-  origins: { origin: string; localStorage: { name: string; value: string }[] }[];
+  origins: { origin: string; localStorage: { name: string; value: string }[]; indexedDB?: unknown[]; opfs?: unknown[] }[];
 }
+export type Cookie = StorageState['cookies'][number];
+export type CookieParam = Pick<Cookie, 'name' | 'value'> & Partial<Cookie> & { url?: string };
+export interface HTTPCredentials {
+  username: string;
+  password: string;
+  origin?: string;
+  send?: 'unauthorized' | 'always';
+}
+interface ContextEvents { close: BrowserContext }
 interface APIRequestPolicy extends Timed {
   failOnStatusCode?: boolean;
   ignoreHTTPSErrors?: boolean;
@@ -518,18 +531,34 @@ export interface PlaywrightLibrary {
   request: typeof request;
   errors: { TimeoutError: new (message?: string) => Error };
 }
-export interface BrowserContext extends Routing {
-  pages(): Page[];
+export interface BrowserContext extends Routing, AsyncDisposable {
   readonly request: APIRequestContext;
   browser(): Browser;
   newPage(): Promise<Page>;
+  pages(): Page[];
+  isClosed(): boolean;
+  on<Event extends keyof ContextEvents>(event: Event, listener: (value: ContextEvents[Event]) => unknown): this;
+  once<Event extends keyof ContextEvents>(event: Event, listener: (value: ContextEvents[Event]) => unknown): this;
+  off<Event extends keyof ContextEvents>(event: Event, listener: (value: ContextEvents[Event]) => unknown): this;
+  waitForEvent<Event extends keyof ContextEvents>(
+    event: Event, options?: EventPredicate<ContextEvents[Event]>
+      | (Timed & { predicate?: EventPredicate<ContextEvents[Event]>; signal?: AbortSignal })
+  ): Promise<ContextEvents[Event]>;
+  setDefaultTimeout(timeout: number): void;
+  setDefaultNavigationTimeout(timeout: number): void;
+  setExtraHTTPHeaders(headers: Record<string, string>): Promise<void>;
+  setHTTPCredentials(credentials: HTTPCredentials | HTTPCredentials[] | null): Promise<void>;
+  clearPermissions(): Promise<void>;
+  cookies(urls?: string | readonly string[]): Promise<Cookie[]>;
+  addCookies(cookies: readonly CookieParam[]): Promise<void>;
+  setStorageState(state: string | Partial<StorageState>): Promise<void>;
   setOffline(offline: boolean): Promise<void>;
   setGeolocation(geolocation: Geolocation | null): Promise<void>;
   grantPermissions(permissions: readonly string[], options?: { origin?: string }): Promise<void>;
   addInitScript<Arg>(script: InitScript<Arg>, arg?: Arg): Promise<void>;
-  storageState(options?: { path?: string }): Promise<StorageState>;
+  storageState(options?: { path?: string; indexedDB?: boolean; opfs?: boolean }): Promise<StorageState>;
   clearCookies(options?: { name?: Text; domain?: Text; path?: Text }): Promise<void>;
-  close(): Promise<void>;
+  close(options?: { reason?: string }): Promise<void>;
 }
 type AttachOptions = { body?: string | Buffer; path?: string; contentType?: string };
 type StepOptions = { box?: boolean; timeout?: number };

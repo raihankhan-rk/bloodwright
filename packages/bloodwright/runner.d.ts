@@ -212,6 +212,8 @@ export class Page implements Finders, AsyncDisposable {
   setContent(html: string, options?: Timed): Promise<void>;
   goto(url: string, options?: NavigationOptions): Promise<Response | null>;
   reload(options?: NavigationOptions): Promise<Response | null>;
+  goBack(options?: NavigationOptions): Promise<void>;
+  goForward(options?: NavigationOptions): Promise<void>;
   waitForLoadState(state?: 'load' | 'domcontentloaded' | 'networkidle', options?: Timed): Promise<void>;
   waitForURL(url: string | RegExp | ((url: URL) => boolean), options?: NavigationOptions): Promise<void>;
   send<Result = Record<string, unknown>>(method: string, params?: Record<string, unknown>): Promise<Result>;

@@ -96,7 +96,13 @@ const navigationStates = `
         return;
       }
       response.setHeader('content-type', 'text/html');
-      if (route === '/count') {
+      if (route === '/redirect') {
+        response.end('<script>location.href="/old"</script><script src=/x.js></script>');
+      } else if (route === '/late-redirect') {
+        response.end('<script>onload=()=>setTimeout(()=>location.href="/old",100)</script>');
+      } else if (route === '/replace-state') {
+        setTimeout(() => response.end('<p>state</p><script>setInterval(()=>history.replaceState(0,"","#"+Math.random()),5)</script>'), 100);
+      } else if (route === '/count') {
         const count = (counts.get(request.url) ?? 0) + 1;
         counts.set(request.url, count);
         setTimeout(() => response.end('<p>load ' + count + '</p>'), count > 1 ? 40 : 0);
@@ -162,6 +168,30 @@ const navigationStates = `
       await page.reload();
       expect(await text()).toBe('load 2');
     }
+  });
+
+  test('a page that redirects itself still gets to the state', async ({ page }) => {
+    for (const [route, waitUntil] of [['/redirect', 'domcontentloaded'], ['/redirect', 'load'], ['/redirect', 'networkidle'], ['/late-redirect', 'networkidle']]) {
+      const response = await page.goto(url(route), { waitUntil, timeout: 4000 });
+      expect(response.url()).toBe(url(route));
+      expect(page.url()).toBe(url('/old'));
+    }
+  });
+
+  test('history.replaceState in the old page does not end a reload', async ({ page }) => {
+    await page.goto(url('/replace-state'));
+    expect((await page.reload()).status()).toBe(200);
+  });
+
+  test('history in one document, and at its ends', async ({ page }) => {
+    await page.goto(url('/plain'));
+    await page.goto(url('/plain') + '#a');
+    await page.goBack();
+    expect(page.url()).toBe(url('/plain'));
+    await page.goForward();
+    expect(page.url()).toBe(url('/plain') + '#a');
+    await page.goForward();
+    expect(page.url()).toBe(url('/plain') + '#a');
   });
 
   test('a reused page starts without the previous document', async ({ page }) => {

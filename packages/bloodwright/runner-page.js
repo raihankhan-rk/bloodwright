@@ -2248,19 +2248,15 @@ export class Page extends DirectPage {
   async #navigationResponse(navigate) {
     await this.#ensureNetwork();
     const responses = new Map();
-    let loaderId;
     const onProtocol = (method, params) => {
       if (method === 'Network.responseReceived' && params.type === 'Document'
           && params.frameId === this.sessionInfo().frameId && /^https?:/.test(params.response.url)) {
         responses.set(params.loaderId, params);
-      } else if (method === 'Page.frameNavigated' && !params.frame.parentId) {
-        loaderId = params.frame.loaderId;
       }
     };
     this.on('protocol', onProtocol);
     try {
-      await navigate();
-      const received = responses.get(loaderId);
+      const received = responses.get(await navigate());
       if (!received) return null;
       // With `commit` the body can still be on its way. It is read before a later navigation discards it.
       const response = this.#response(received.requestId, received.response, this.#pendingResponses.get(received.requestId)?.finished ?? true);

@@ -172,3 +172,14 @@ test("a file's launchOptions replaces the config's, and the CLI executablePath w
   const cliWins = await run(dir, 'cli.spec.mjs', '--workers', '1', '--executable-path', chrome);
   assert.match(cliWins.stdout, /1 passed, 0 failed/);
 });
+
+test('test.extend({ launchOptions }) is rejected instead of ignored', live, async t => {
+  const dir = await fixture(t, {
+    'a.spec.mjs': `
+      import { test as base } from '@playwright/test';
+      const test = base.extend({ launchOptions: { args: ['--user-agent=x'] } });
+      test('never runs', () => {});
+    `,
+  });
+  await assert.rejects(run(dir, 'a.spec.mjs', '--executable-path', chrome), /cannot override launchOptions in test\.extend\(\)/);
+});

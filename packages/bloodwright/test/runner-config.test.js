@@ -69,9 +69,9 @@ test('config settings that could change a result are rejected, and output settin
   load({ repeatEach: 1, maxFailures: 0, shard: null, failOnFlakyTests: false, tag: [], quiet: false, projects: [{ dependencies: [] }] });
   assert.equal(warn.mock.callCount(), 0);
 
-  load({ reporter: 'html', outputDir: 'results', webServer: { ...server, stdout: 'pipe' }, projects: [{ name: 'a', outputDir: 'a' }, { snapshotDir: 'b' }] });
+  load({ reporter: 'html', outputDir: 'results', webServer: { ...server, stdout: 'pipe' }, projects: [{ name: 'a', ignoreSnapshots: true }, { snapshotDir: 'b' }] });
   assert.deepEqual(warn.mock.calls.map(call => call.arguments[0]),
-    ['bloodwright test ignores these config settings: outputDir, reporter, webServer.stdout, project.outputDir, project.snapshotDir']);
+    ['bloodwright test ignores these config settings: reporter, webServer.stdout, project.ignoreSnapshots']);
 
   const projects = [{ name: 'fast' }, { name: 'slow', default: false, dependencies: ['fast'] }];
   assert.deepEqual(load({ projects }).map(project => project.name), ['fast']);

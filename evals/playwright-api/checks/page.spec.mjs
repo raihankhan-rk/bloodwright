@@ -313,7 +313,10 @@ Q('screenshot#style', async ({ page }) => {
   assert(!(await page.screenshot({ style: 'p{background:red}' })).equals(await page.screenshot()));
 });
 Q('screenshot#animations', async ({ page }) => {
-  await page.setContent('<style>@keyframes k{to{margin-left:500px}}p{animation:k 1s infinite}</style><p>x');
+  // A block, not text: Chromium can antialias text that has moved differently from one screenshot to the next.
+  await page.setContent(
+    '<style>@keyframes k{to{margin-left:500px}}div{width:100px;height:100px;background:red;animation:k 1s infinite}</style><div></div>',
+  );
   const a = await page.screenshot({ animations: 'disabled' });
   await page.waitForTimeout(150);
   assert(a.equals(await page.screenshot({ animations: 'disabled' })));

@@ -57,7 +57,8 @@ test('other origins get no certificate, and server errors are shown', async ({ b
   const strict = await browser.newContext({ clientCertificates: [pem(http1)] });
   const refused = await strict.newPage();
   for (const origin of [http1, http2]) {
-    const response = await refused.goto(origin);
+    // Playwright crashes when the browser cancels an HTTP/2 request here. Frames request no favicon, so nothing is left to cancel.
+    const [response] = await Promise.all([refused.waitForResponse(origin + '/'), refused.setContent('<iframe src="' + origin + '"></iframe>')]);
     assert.equal(response.status(), 503);
     assert.match(await response.text(), /Playwright client-certificate error: self-signed certificate/);
   }

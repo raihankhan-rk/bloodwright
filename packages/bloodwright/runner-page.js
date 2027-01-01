@@ -1,17 +1,17 @@
 import { randomBytes } from 'node:crypto';
 import { createReadStream, mkdirSync, mkdtempSync } from 'node:fs';
 import { copyFile, mkdir, readFile, rm, stat } from 'node:fs/promises';
-import { STATUS_CODES } from 'node:http';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { inspect as formatValue } from 'node:util';
-import { DirectPage, modifierMask } from './direct-session.js';
+import { inspect as formatValue, isDeepStrictEqual } from 'node:util';
+import { DirectPage, modifierMask, navigationWaitUntil } from './direct-session.js';
 import { operationTimeout } from './launcher.js';
 import { matchesAriaSnapshot, parseAriaSnapshot } from './runner-aria.js';
 import { closedMessage, manageListeners, TimeoutError, waitForEvent } from './runner-events.js';
 import { globUrlMatcher, PageRoutes } from './runner-route.js';
 import { userAgentMetadata } from './runner-emulation.js';
+import { answerBinding, bindingChannel, disposable, installBinding } from './runner-bindings.js';
 import { Clock } from './runner-clock.js';
 import { enginesSource, parseSelector, visitAllSelectorParts } from './playwright-selectors.js';
 import { PageMessages } from './runner-messages.js';
@@ -280,6 +280,11 @@ function matchesExact(actual, expected) {
   return expected instanceof RegExp ? new RegExp(expected).test(actual) : actual === expected;
 }
 
+// The error of an action that its `signal` option stopped, as in Playwright.
+function abortError({ reason }, message = reason instanceof Error ? reason.message : String(reason)) {
+  return Object.assign(new Error(message, { cause: reason }), { name: 'AbortError' });
+}
+
 export async function within(promise, ms, signal) {
   const { promise: ended, resolve, reject } = Promise.withResolvers();
   const timer = setTimeout(resolve, ms);
@@ -331,7 +336,7 @@ export async function poll(probe, timeout, message, signal, strict = false) {
   throw new TimeoutError(typeof message === 'function' ? message() : message);
 }
 
-async function inspect({ selectors, operation, value, remaining, previous, motionEv, readKey, position, frame, engineCount }) {
+async function inspect({ selectors, operation, value, remaining, previous, motionEv, readKey, position, frame, engineCount, force, scroll }) {
   const normalize = text => String(text ?? '').replace(/\s+/g, ' ').trim();
   const match = (text, query) => {
     text = normalize(text);
@@ -641,18 +646,18 @@ async function inspect({ selectors, operation, value, remaining, previous, motio
   }
   const blocked = reason => ({ count: 1, reason });
   if (operation === 'selectOption') el = el.closest('label')?.control ?? el;
-  if (operation !== 'hover' && !enabled(el)) return blocked('element disabled');
+  if (operation !== 'hover' && !force && !enabled(el)) return blocked('element disabled');
   if (operation === 'focus') {
     el.focus?.();
     return el.contains(doc.activeElement) ? { count: 1 } : blocked('element not focusable');
   }
-  if (!visible(el)) return blocked('element not visible');
+  if (!force && !visible(el)) return blocked('element not visible');
   if (operation === 'selectOption') {
     if (el.localName !== 'select') throw new Error('Locator does not point to a select element');
     const remaining = new Set(value);
     const selected = [];
     for (const option of el.options) {
-      if (option.matches(':disabled')) continue;
+      if (option.disabled || option.closest('optgroup')?.disabled) continue;
       const matches = [...remaining].filter(criteria => Object.entries(criteria).every(([key, expected]) =>
         key === 'valueOrLabel' ? option.value === expected || option.label === expected : option[key] === expected));
       if (!matches.length) continue;
@@ -681,7 +686,7 @@ async function inspect({ selectors, operation, value, remaining, previous, motio
       el.dispatchEvent(new Event('change', { bubbles: true }));
       return { count: 1, assigned: true };
     }
-    if (el.readOnly || !(el.isContentEditable || el.matches('textarea, input:not([type]), input:is([type=text],[type=search],[type=url],[type=tel],[type=email],[type=password],[type=number])'))) {
+    if (!force && el.readOnly || !(el.isContentEditable || el.matches('textarea, input:not([type]), input:is([type=text],[type=search],[type=url],[type=tel],[type=email],[type=password],[type=number])'))) {
       throw new Error('Locator does not point to an editable text field');
     }
     el.focus();
@@ -745,6 +750,33 @@ async function inspect({ selectors, operation, value, remaining, previous, motio
     }
     if (left < right && top < bottom) return center();
   }
+  // As in Playwright, `force` skips the checks that wait, and fails at once when there is no point to use.
+  function forcedPoint() {
+    if (!el.getClientRects().length) throw new Error('Element is not visible');
+    const inView = ({ x, y }) => x >= 0 && y >= 0 && x < view.innerWidth && y < view.innerHeight;
+    const find = () => {
+      if (position) {
+        const [x, y] = box();
+        return { x: x + el.clientLeft + position.x, y: y + el.clientTop + position.y };
+      }
+      for (const { left, top, right, bottom } of el.getClientRects()) {
+        const x1 = Math.max(0, left), x2 = Math.min(view.innerWidth, right);
+        const y1 = Math.max(0, top), y2 = Math.min(view.innerHeight, bottom);
+        if (x2 > x1 && y2 > y1 && (x2 - x1) * (y2 - y1) > 0.99) return { x: (x1 + x2) / 2, y: (y1 + y2) / 2 };
+      }
+    };
+    if (scroll !== 'none') {
+      el.scrollIntoViewIfNeeded();
+      const point = position && find();
+      if (point && !inView(point)) view.scrollBy(point.x - view.innerWidth / 2, point.y - view.innerHeight / 2);
+    }
+    const point = find();
+    if (!point || !inView(point)) throw new Error('Element is outside of the viewport');
+    const [offsetX, offsetY] = frameOffset(el);
+    // The caller adds the offset of the frame itself.
+    return { count: 1, point: { x: point.x + offsetX - (frame?.offsetX ?? 0), y: point.y + offsetY - (frame?.offsetY ?? 0) } };
+  }
+  if (force) return forcedPoint();
   function hitTest(point) {
     if (!point) return blocked('element outside the viewport');
     let { x, y } = point;
@@ -866,7 +898,7 @@ async function inspect({ selectors, operation, value, remaining, previous, motio
   }
   let scrolled = false;
   let initial = hitTest(clickPoint(box()));
-  if (initial.reason) {
+  if (initial.reason && scroll !== 'none') {
     el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
     scrolled = true;
     initial = hitTest(clickPoint(box()));
@@ -1265,6 +1297,28 @@ async function insertStyleTag({ url, content }) {
   return element;
 }
 
+async function insertScriptTag({ url, content, type }) {
+  const script = document.createElement('script');
+  let failure;
+  if (url) {
+    script.src = url;
+    if (type) script.type = type;
+    const loaded = new Promise((resolve, reject) => {
+      script.onload = resolve;
+      script.onerror = () => reject(new Error('Failed to load script at ' + script.src));
+    });
+    document.head.appendChild(script);
+    await loaded;
+    return script;
+  }
+  script.type = type || 'text/javascript';
+  script.text = content;
+  script.onerror = error => { failure = error; };
+  document.head.appendChild(script);
+  if (failure) throw failure;
+  return script;
+}
+
 async function setFiles(page, files, getElement, release = true) {
   const items = Array.isArray(files) ? files : [files];
   let paths, payloads, directory = false;
@@ -1323,6 +1377,15 @@ function mediaParams({ media, colorScheme, reducedMotion, forcedColors, contrast
       { name: 'prefers-contrast', value: contrast ?? '' },
     ],
   };
+}
+
+/** A function that checks a URL against a glob, RegExp or predicate, or accepts all when there is none. */
+function urlMatcher(url, baseURL) {
+  if (url === undefined || url === '') return () => true;
+  if (typeof url === 'string') return globUrlMatcher(url, baseURL);
+  if (url instanceof RegExp) return href => new RegExp(url).test(href);
+  if (typeof url === 'function') return href => url(new URL(href));
+  throw new TypeError('url: expected a string, RegExp or predicate function');
 }
 
 const contextMedia = ({ colorScheme, reducedMotion, forcedColors, contrast }) =>
@@ -1451,6 +1514,10 @@ export class Page extends DirectPage {
   #networkIdle = false;
   #extraHeaders;
   #opener;
+  #bindings = new Map();
+  #documentScripts = new Set();
+  #locatorHandlers = new Set();
+  #locatorHandlerRun;
 
   constructor(client, targetId, options, getScope, contextRoutes) {
     super(client, targetId);
@@ -1525,6 +1592,7 @@ export class Page extends DirectPage {
         if (this.#requests.delete(params.requestId) && !this.#requests.size) this.#lastNetworkActivity = performance.now();
       }
       this.#observe(method, params);
+      if (method === 'Runtime.bindingCalled') this.#bindingCalled(params);
       if (method === 'Page.loadEventFired') this.announce('load', this, { contextEvent: 'pageload' });
       else if (method === 'Page.domContentEventFired') {
         this.#domContentLoaded = true;
@@ -1538,6 +1606,7 @@ export class Page extends DirectPage {
     this.on('frameprotocol', (method, params, sessionId) => {
       this.#trackFrames(method, params);
       this.#observe(method, params, sessionId);
+      if (method === 'Runtime.bindingCalled') this.#bindingCalled(params, sessionId);
       if (method === 'Page.javascriptDialogOpening') this.#openDialog(params, sessionId);
     });
     this.on('workerprotocol', (method, params, sessionId) => {
@@ -1551,8 +1620,7 @@ export class Page extends DirectPage {
       type: async (text, { delay: pause = 0, signal = this.signal } = {}) => {
         for (const char of text) {
           signal?.throwIfAborted();
-          await this.press(char === '\n' ? 'Enter' : char === '\t' ? 'Tab' : char);
-          if (pause) await delay(pause, undefined, { signal });
+          await this.pressKey(char === '\n' ? 'Enter' : char === '\t' ? 'Tab' : char, { delay: pause, signal });
         }
       },
     });
@@ -1672,7 +1740,7 @@ export class Page extends DirectPage {
 
   async frameAttached(sessionId, frameId) {
     for (const method of ['Network.enable', 'Log.enable']) void this.client.send(method, {}, sessionId).catch(() => {});
-    void Promise.resolve().then(() => this.getFrameDefaultContextId(sessionId, frameId));
+    void this.getFrameDefaultContextId(sessionId, frameId);
     await this.client.send('Page.enable', {}, sessionId);
     const { frameTree } = await this.client.send('Page.getFrameTree', {}, sessionId);
     const add = ({ frame, childFrames = [] }, parent) => {
@@ -1701,6 +1769,25 @@ export class Page extends DirectPage {
   createMainFrame() { return new Frame(this); }
   frames() { return [this.mainFrame(), ...this.#childFrames.values()]; }
   evaluateHandle(expression, arg) { return this.mainFrame().evaluateHandle(expression, arg); }
+
+  /** Presses a key or a chord and holds the last key for `delay` milliseconds. */
+  async pressKey(chord, { delay: hold = 0, signal = this.signal } = {}) {
+    if (!hold) {
+      await this.press(chord);
+      return;
+    }
+    const keys = chord === '+' ? ['+'] : chord.replace(/\+\+$/, '+PLUS').split('+').map(key => key === 'PLUS' ? '+' : key);
+    const down = [];
+    try {
+      for (const key of keys) {
+        await this.keyboard.down(key);
+        down.unshift(key);
+      }
+      await delay(hold, undefined, { signal });
+    } finally {
+      for (const key of down) await this.keyboard.up(key);
+    }
+  }
 
   // Chrome never answers when a navigation to another process replaces the document that was getting the text.
   async #insertText(text) {
@@ -2162,7 +2249,69 @@ export class Page extends DirectPage {
   }
 
   async addInitScript(script, arg) {
-    await this.#addInitScript(await initScriptSource(script, arg));
+    return disposable(await this.installScript(await initScriptSource(script, arg)));
+  }
+
+  /** Runs a script in each new document of every frame, after `commands`. Returns a function that removes it. */
+  async installScript(source, commands = []) {
+    this.#tainted = true;
+    const script = { source, commands };
+    this.#documentScripts.add(script);
+    const installed = [];
+    const install = async sessionId => {
+      const results = [...commands, ['Page.addScriptToEvaluateOnNewDocument', { source }]]
+        .map(([method, params]) => this.sendTo(sessionId, method, params));
+      installed.push({ sessionId, identifier: (await Promise.all(results)).at(-1).identifier });
+    };
+    try {
+      await install();
+      // A frame can go away meanwhile.
+      if (this.#childFrames.size) await Promise.allSettled((await this.oopifSessions()).map(({ sessionId }) => install(sessionId)));
+    } catch (error) {
+      this.#documentScripts.delete(script);
+      throw error;
+    }
+    return async () => {
+      this.#documentScripts.delete(script);
+      await Promise.allSettled(installed.map(({ sessionId, identifier }) =>
+        this.sendTo(sessionId, 'Page.removeScriptToEvaluateOnNewDocument', { identifier })));
+    };
+  }
+
+  /** Evaluates in each frame that has a document now, and does not wait for the others. */
+  async evaluateEverywhere(expression) {
+    const main = this.sessionInfo().frameId;
+    const targets = [...this.#frameContexts].filter(([key]) => key !== main).map(([key, contextId]) => {
+      const [sessionId] = key.includes(':') ? key.split(':') : [];
+      return [sessionId, { expression, contextId }];
+    });
+    await Promise.allSettled([[undefined, { expression }], ...targets].map(([sessionId, params]) => this.sendTo(sessionId, 'Runtime.evaluate', params)));
+  }
+
+  hasBinding(name) { return this.#bindings.has(name); }
+
+  async exposeBinding(name, callback) {
+    if (this.#bindings.has(name)) throw new Error('Function "' + name + '" has been already registered');
+    if (this.context().bindings.has(name)) throw new Error('Function "' + name + '" has been already registered in the browser context');
+    this.#bindings.set(name, callback);
+    try {
+      const remove = await installBinding(this, name);
+      return disposable(async () => {
+        if (this.#bindings.get(name) !== callback) return;
+        this.#bindings.delete(name);
+        await remove();
+      });
+    } catch (error) {
+      this.#bindings.delete(name);
+      throw error;
+    }
+  }
+
+  exposeFunction(name, callback) { return this.exposeBinding(name, (source, ...args) => callback(...args)); }
+
+  #bindingCalled(params, sessionId) {
+    if (params.name !== bindingChannel) return;
+    void answerBinding(this, name => this.#bindings.get(name) ?? this.context().bindings.get(name), params, sessionId);
   }
 
   metrics({ width, height }) {
@@ -2186,6 +2335,7 @@ export class Page extends DirectPage {
       ...(bypassCSP ? [['Page.setBypassCSP', { enabled: true }]] : []),
       ...(serviceWorkers === 'block' ? [['Page.addScriptToEvaluateOnNewDocument', { source: blockServiceWorkers }]] : []),
       ...(this.#geolocation ? [['Emulation.setGeolocationOverride', this.#geolocation]] : []),
+      ...[...this.#documentScripts].flatMap(({ source, commands }) => [...commands, ['Page.addScriptToEvaluateOnNewDocument', { source }]]),
     ];
   }
 
@@ -2210,23 +2360,21 @@ export class Page extends DirectPage {
     return delay(operationTimeout(timeout), undefined, { signal: this.signal });
   }
 
-  waitForResponse(urlOrPredicate, { timeout = this.options.timeout } = {}) {
+  #waitForTraffic(event, urlOrPredicate, { timeout = this.options.timeout, signal } = {}) {
+    const method = event === 'request' ? 'waitForRequest' : 'waitForResponse';
     let predicate;
     if (typeof urlOrPredicate === 'function') predicate = urlOrPredicate;
-    else if (typeof urlOrPredicate === 'string') {
-      const match = globUrlMatcher(urlOrPredicate, this.options.baseURL);
-      predicate = response => match(response.url());
-    } else if (urlOrPredicate instanceof RegExp) {
-      const pattern = new RegExp(urlOrPredicate);
-      predicate = response => {
-        pattern.lastIndex = 0;
-        return pattern.test(response.url());
-      };
-    } else throw new TypeError('waitForResponse expects a URL string, RegExp or predicate function');
-    const promise = this.trackStep('page.waitForResponse()', () => this.waitForEvent('response', { predicate, timeout }));
+    else if (typeof urlOrPredicate === 'string' || urlOrPredicate instanceof RegExp) {
+      const match = urlMatcher(urlOrPredicate, this.options.baseURL);
+      predicate = item => match(item.url());
+    } else throw new TypeError(method + ' expects a URL string, RegExp or predicate function');
+    const promise = this.trackStep('page.' + method + '()', () => this.waitForEvent(event, { predicate, timeout, signal }));
     void promise.catch(() => {});
     return promise;
   }
+
+  waitForResponse(urlOrPredicate, options) { return this.#waitForTraffic('response', urlOrPredicate, options); }
+  waitForRequest(urlOrPredicate, options) { return this.#waitForTraffic('request', urlOrPredicate, options); }
 
   waitForEvent(event, options = {}) {
     const { predicate, timeout = this.options.timeout } = typeof options === 'function' ? { predicate: options } : options;
@@ -2235,7 +2383,7 @@ export class Page extends DirectPage {
       if (this.isClosed()) throw closed();
       const { promise, fail } = waitForEvent(this, event, {
         predicate, timeout, signal: options.signal, scope: this.signal,
-        failures: [[this, 'close', closed], [this, 'crash', () => new Error('Page crashed')], [this.client, 'disconnect', closed]],
+        failures: [...options.failures ?? [], [this, 'close', closed], [this, 'crash', () => new Error('Page crashed')], [this.client, 'disconnect', closed]],
       });
       void this.#enabledEvents.get(event)?.catch(fail);
       return promise;
@@ -2273,6 +2421,108 @@ export class Page extends DirectPage {
       if (!url && !content) throw new Error('Provide an object with a `url`, `path` or `content` property');
       return this.evaluateHandle(insertStyleTag, { url, content });
     });
+  }
+
+  addScriptTag({ url, path, content, type = '' } = {}) {
+    return this.trackStep('page.addScriptTag()', async () => {
+      if (path) content = await readFile(path, 'utf8') + '\n//# sourceURL=' + path.replace(/\n/g, '');
+      if (!url && !content) throw new Error('Provide an object with a `url`, `path` or `content` property');
+      return this.#withPolicyErrors(() => this.evaluateHandle(insertScriptTag, { url, content, type }));
+    });
+  }
+
+  /** Fails when the page's Content Security Policy blocks what `action` adds. */
+  async #withPolicyErrors(action) {
+    const blocked = Promise.withResolvers();
+    const watch = message => {
+      if (message.type() === 'error' && /Content[- ]Security[- ]Policy/.test(message.text())) blocked.resolve(message.text());
+    };
+    this.on('console', watch);
+    try {
+      let result, error, text;
+      await Promise.race([action().then(value => { result = value; }, reason => { error = reason; }), blocked.promise.then(value => { text = value; })]);
+      if (text !== undefined) throw new Error(text);
+      if (error) throw error;
+      return result;
+    } finally {
+      this.off('console', watch);
+    }
+  }
+
+  async waitForSelector(selector, { state = 'visible', strict, timeout = this.options.timeout } = {}) {
+    if (!['attached', 'detached', 'visible', 'hidden'].includes(state)) throw new Error('state: expected one of (attached|detached|visible|hidden)');
+    return this.#target(selector, { strict }).waitForHandle(state, timeout);
+  }
+
+  /** Waits for the main frame to navigate, and returns the response of the new document. */
+  waitForNavigation({ url, waitUntil = 'load', timeout = this.navigationTimeout, signal } = {}) {
+    const promise = this.trackStep('page.waitForNavigation()', () => {
+      navigationWaitUntil(waitUntil);
+      const matches = urlMatcher(url, this.options.baseURL);
+      const ms = operationTimeout(timeout), started = performance.now();
+      let latest;
+      const onRequest = request => { if (request.isNavigationRequest() && request.frame() === this.mainFrame()) latest = request; };
+      this.on('request', onRequest);
+      return this.#navigationResponse(async committed => {
+        try {
+          await this.waitForEvent('framenavigated', {
+            timeout: ms, signal,
+            predicate: frame => frame === this.mainFrame() && matches(frame.url()),
+            failures: [[this, 'requestfailed', request => request === latest ? new Error(request.failure().errorText) : undefined]],
+          });
+        } finally { this.off('request', onRequest); }
+        const loaderId = committed();
+        if (waitUntil !== 'commit') await this.waitForLoadState(waitUntil, { timeout: ms && Math.max(1, Math.floor(ms - (performance.now() - started))) });
+        return loaderId;
+      });
+    });
+    void promise.catch(() => {});
+    return promise;
+  }
+
+  /** Runs `handler` when an action finds the locator visible, before it continues. */
+  async addLocatorHandler(locator, handler, { times, noWaitAfter = false } = {}) {
+    if (locator.page !== this) throw new Error('Locator must belong to the main frame of this page');
+    if (times === 0) return;
+    this.#tainted = true;
+    this.#locatorHandlers.add({ locator, handler, times, noWaitAfter });
+  }
+
+  async removeLocatorHandler(locator) {
+    for (const entry of this.#locatorHandlers) {
+      if (isDeepStrictEqual(entry.locator.selectors, locator.selectors)) this.#locatorHandlers.delete(entry);
+    }
+  }
+
+  get hasLocatorHandlers() {
+    return this.#locatorHandlers.size > 0 && !(performance.now() < this.#locatorHandlerRun?.until);
+  }
+
+  async runLocatorHandlers(remaining = Infinity) {
+    const deadline = performance.now() + remaining;
+    for (const entry of [...this.#locatorHandlers]) {
+      if (!await entry.locator.isVisible() || !this.#locatorHandlers.has(entry)) continue;
+      // The action has ended, so its last attempt must not run a handler.
+      if (performance.now() >= deadline) return;
+      const run = this.#locatorHandlerRun = { until: Infinity };
+      let hidden = true;
+      try {
+        if (entry.times !== undefined) entry.times--;
+        if (entry.times === 0) this.#locatorHandlers.delete(entry);
+        // As in Playwright, the action continues and the error fails the test.
+        try { await entry.handler(entry.locator); }
+        catch (error) { void Promise.reject(error); }
+        if (!entry.noWaitAfter) {
+          // The action can end a moment before its deadline. The next one can then run the handler again.
+          run.until = deadline - 2;
+          hidden = await poll(async () => !await entry.locator.first().isVisible() || undefined,
+            remaining === Infinity ? 0 : Math.max(1, Math.ceil(deadline - performance.now())), 'Timed out', this.signal)
+            .catch(error => { if (!(error instanceof TimeoutError)) throw error; });
+        }
+      } finally { if (this.#locatorHandlerRun === run) this.#locatorHandlerRun = undefined; }
+      // The action has no time left to continue, and must not run the handler again.
+      if (!hidden) return void await delay(Math.max(1, deadline - performance.now() + 5), undefined, { signal: this.signal });
+    }
   }
 
   waitForFunction(fn, arg, options) {
@@ -2363,43 +2613,58 @@ export class Page extends DirectPage {
     clearTimeout(timer);
   }
 
+  /** Within the same document no state is reached again, so this waits only when the document is not there yet. */
+  async #reached(navigate, { timeout, waitUntil }) {
+    const ms = operationTimeout(timeout);
+    const started = performance.now();
+    const loaderId = await navigate({ timeout, waitUntil });
+    if (loaderId === undefined && waitUntil !== 'commit') {
+      await this.waitForLoadState(waitUntil, { timeout: ms ? Math.max(1, Math.floor(ms - (performance.now() - started))) : 0 });
+    }
+    return loaderId;
+  }
+
+  /** `navigate` resolves to the loader ID of the document that it opened. It can ask for the last one that the browser committed. */
   async #navigationResponse(navigate) {
     await this.#ensureNetwork();
     await this.#readsSettled();
     const requests = new Map();
-    let loaderId;
+    let committed;
     const onProtocol = (method, params) => {
       if (method === 'Network.requestWillBeSent' && params.requestId === params.loaderId) {
         requests.set(params.loaderId, this.#traffic.request(params.requestId));
-      } else if (method === 'Page.frameNavigated' && !params.frame.parentId) loaderId = params.frame.loaderId;
+      } else if (method === 'Page.frameNavigated' && !params.frame.parentId) committed = params.frame.loaderId;
     };
     this.on('protocol', onProtocol);
     try {
-      await navigate();
-      return requests.get(loaderId)?.existingResponse() ?? null;
+      return requests.get(await navigate(() => committed))?.existingResponse() ?? null;
     } finally {
       this.off('protocol', onProtocol);
     }
   }
 
-  goto(url, { timeout = this.navigationTimeout } = {}) {
+  goto(url, { timeout = this.navigationTimeout, waitUntil = 'load', referer } = {}) {
     return this.trackStep('page.goto()', async () => {
+      const header = Object.entries(this.#extraHeaders ?? {}).find(([name]) => name.toLowerCase() === 'referer')?.[1];
+      if (referer !== undefined && header !== undefined && header !== referer) {
+        throw new Error('"referer" is already specified as extra HTTP header');
+      }
       await this.#ensureMotionTracker().catch(() => {});
-      return this.#navigationResponse(() => super.goto(this.options.baseURL ? new URL(url, this.options.baseURL).href : url, { timeout }));
+      const target = this.options.baseURL ? new URL(url, this.options.baseURL).href : url;
+      return this.#navigationResponse(() => this.#reached(
+        options => super.goto(target, { ...options, referer: referer ?? header }), { timeout, waitUntil }));
     });
   }
 
-  reload({ timeout = this.navigationTimeout } = {}) {
-    return this.trackStep('page.reload()', () => this.#navigationResponse(() => super.reload({ timeout })));
+  reload({ timeout = this.navigationTimeout, waitUntil = 'load' } = {}) {
+    return this.trackStep('page.reload()', () => this.#navigationResponse(() => super.reload({ timeout, waitUntil })));
   }
 
-  async goBack({ timeout = this.navigationTimeout } = {}) {
-    await this.#readsSettled();
-    return super.goBack({ timeout });
+  goBack({ timeout = this.navigationTimeout, waitUntil = 'load' } = {}) {
+    return this.#navigationResponse(() => this.#reached(options => super.goBack(options), { timeout, waitUntil }));
   }
-  async goForward({ timeout = this.navigationTimeout } = {}) {
-    await this.#readsSettled();
-    return super.goForward({ timeout });
+  goForward({ timeout = this.navigationTimeout, waitUntil = 'load' } = {}) {
+    return this.#navigationResponse(() => this.#reached(options => super.goForward(options), { timeout, waitUntil }));
   }
 
   content() {
@@ -2485,31 +2750,69 @@ export class Locator {
     return state;
   }
 
-  #step(method, action) {
+  async #step(method, action, { signal } = {}) {
+    if (signal?.aborted) throw abortError(signal, 'The operation was aborted');
     const [selector] = this.selectors;
     const target = this.selectors.length === 1 && selector.kind === 'css' ? selector.query : this.selectors;
-    return this.page.trackStep('locator(' + JSON.stringify(target) + ').' + method + '()', action);
+    return this.page.trackStep('locator(' + JSON.stringify(target) + ').' + method + '()', async step => {
+      const scope = this.page.signal;
+      step.signal = signal && scope ? AbortSignal.any([scope, signal]) : signal ?? scope;
+      try { return await action(step); }
+      catch (error) { throw signal?.aborted && !scope?.aborted ? abortError(signal) : error; }
+    });
   }
 
-  #retry(probe, timeout, step) {
+  // Typing continues after the element has focus, so the timeout and the signal also cover the keys.
+  async #typing(method, { timeout = this.page.options.timeout, signal: aborted } = {}, action) {
+    return this.#step(method, async step => {
+      const ms = operationTimeout(timeout);
+      const type = async signal => {
+        await this.#find('focus', undefined, { timeout: ms }, step);
+        signal?.throwIfAborted();
+        await action(signal);
+        return true;
+      };
+      if (!ms) {
+        await type(step.signal);
+        return;
+      }
+      const controller = new AbortController();
+      const signal = step.signal ? AbortSignal.any([step.signal, controller.signal]) : controller.signal;
+      const deadline = performance.now() + ms;
+      try {
+        if (await within(type(signal), ms, step.signal) && performance.now() < deadline) return;
+        throw new TimeoutError('Timed out waiting for ' + step.label + (step.reason ? ': ' + step.reason : ''));
+      } finally {
+        controller.abort();
+      }
+    }, { signal: aborted });
+  }
+
+  #retry(probe, timeout, step, handlers = true) {
     return poll(async remaining => {
+      if (this.page.hasLocatorHandlers && handlers) await this.page.runLocatorHandlers(remaining);
       const state = this.#unique(await unlessNavigated(() => probe(remaining)) ?? { reason: 'page navigated' });
       step.reason = state.reason ?? (state.count === 0 ? 'element not found' : undefined);
       return step.reason === undefined ? state : undefined;
-    }, timeout, () => 'Timed out waiting for ' + step.label + ': ' + (step.reason ?? 'the page did not respond'), this.page.signal);
+    }, timeout, () => 'Timed out waiting for ' + step.label + ': ' + (step.reason ?? 'the page did not respond'), step.signal);
   }
 
-  #find(operation, value, { timeout = this.page.options.timeout, readKey } = {}, step) {
-    return this.#retry(() => this.inspect(operation, value, readKey ? { readKey } : undefined), timeout, step);
+  #find(operation, value, { timeout = this.page.options.timeout, readKey, force } = {}, step) {
+    return this.#retry(() => this.inspect(operation, value, { readKey, force }), timeout, step, operation !== 'read' && !force);
   }
 
   async #click(operation, value, { timeout = this.page.options.timeout, delay: hold = 0, clickCount = 1, button = 'left',
-    modifiers, position, trial = false } = {}, step) {
+    modifiers, position, trial = false, force = false, scroll } = {}, step) {
+    if (![undefined, 'auto', 'none'].includes(scroll)) throw new Error('scroll: expected one of (auto|none)');
     const mask = modifiers === undefined ? this.page.modifiers : modifierMask(modifiers);
     const deadline = hold && timeout ? performance.now() + timeout : Infinity;
     const hit = await this.#retry(async remaining => {
-      const state = await this.inspect(operation, value, { position, remaining: Number.isFinite(remaining) ? remaining : undefined });
+      const state = await this.inspect(operation, value, { position, force, scroll, remaining: Number.isFinite(remaining) ? remaining : undefined });
       if (!state.point) return state;
+      if (force) {
+        await this.page.mouse.move(state.point.x, state.point.y, { modifiers: mask });
+        return state;
+      }
       if (state.fastPipeline && !trial && operation !== 'hover' && hold === 0 && (clickCount === 1 || clickCount === 2)) {
         return state;
       }
@@ -2520,9 +2823,9 @@ export class Locator {
         remaining: Number.isFinite(remaining) ? remaining : undefined,
       });
       return operation === 'hover' && moved.count === 0 ? state : moved;
-    }, timeout, step);
+    }, timeout, step, !force);
     const { point, fastPipeline } = hit;
-    if (!point || trial || operation === 'hover') return;
+    if (!point || trial && !force || operation === 'hover') return;
     const { mouse } = this.page;
     if (fastPipeline && hold === 0 && (clickCount === 1 || clickCount === 2)) {
       await mouse.click(point.x, point.y, { button, clickCount, fastPipeline: true, modifiers: mask });
@@ -2531,14 +2834,14 @@ export class Locator {
     if (operation === 'click' && hold === 0 && clickCount === 1) {
       await mouse.downUp({ button, modifiers: mask });
     } else {
-      const timedOut = () => new Error('Timed out waiting for ' + step.label);
+      const timedOut = () => new TimeoutError('Timed out waiting for ' + step.label);
       for (let count = 1; count <= clickCount; count++) {
         if (performance.now() >= deadline) throw timedOut();
         await mouse.down({ button, clickCount: count, modifiers: mask });
         try {
           const remaining = deadline - performance.now();
           if (hold && remaining > 0) {
-            await delay(Math.min(hold, remaining), undefined, { signal: this.page.signal });
+            await delay(Math.min(hold, remaining), undefined, { signal: step.signal });
           }
           if (remaining <= 0 || hold >= remaining || performance.now() >= deadline) throw timedOut();
         } finally {
@@ -2548,8 +2851,8 @@ export class Locator {
     }
   }
 
-  click(options) { return this.#step('click', step => this.#click('click', undefined, options, step)); }
-  dblclick(options) { return this.#step('dblclick', step => this.#click('click', undefined, { ...options, clickCount: 2 }, step)); }
+  click(options) { return this.#step('click', step => this.#click('click', undefined, options, step), options); }
+  dblclick(options) { return this.#step('dblclick', step => this.#click('click', undefined, { ...options, clickCount: 2 }, step), options); }
   async dispatchEvent(type, eventInit, options) {
     await this.evaluate((el, { type, eventInit }) => {
       const win = el.ownerDocument.defaultView;
@@ -2598,49 +2901,62 @@ export class Locator {
       await this.page.release(objectId, sessionId);
     }
   }
-  hover(options) { return this.#step('hover', step => this.#click('hover', undefined, options, step)); }
+  hover(options) { return this.#step('hover', step => this.#click('hover', undefined, options, step), options); }
   focus(options) {
-    return this.#step('focus', async step => { await this.#find('focus', undefined, options, step); });
+    return this.#step('focus', async step => { await this.#find('focus', undefined, options, step); }, options);
   }
   boundingBox(options) { return this.#read('boundingBox', 'box', undefined, options); }
 
-  scrollIntoViewIfNeeded({ timeout = this.page.options.timeout } = {}) {
+  scrollIntoViewIfNeeded({ timeout = this.page.options.timeout, signal } = {}) {
     return this.#step('scrollIntoViewIfNeeded', async step => {
       const { objectId, sessionId } = await this.#element('element', undefined, timeout, step);
       try { await this.page.sendTo(sessionId, 'DOM.scrollIntoViewIfNeeded', { objectId }); }
       finally { await this.page.release(objectId, sessionId); }
-    });
+    }, { signal });
   }
 
   #element(operation, value, timeout, step) {
-    return poll(async () => {
+    return poll(async remaining => {
+      if (this.page.hasLocatorHandlers) await this.page.runLocatorHandlers(remaining);
       const result = await this.page.inspect({ selectors: this.selectors, operation, value }, {
         returnByValue: false, userGesture: false,
       });
       if (result.objectId) return result;
       this.#unique({ count: result.value });
       step.reason = 'element not found';
-    }, timeout, () => 'Timed out waiting for ' + step.label + ': ' + (step.reason ?? 'the page did not respond'), this.page.signal);
+    }, timeout, () => 'Timed out waiting for ' + step.label + ': ' + (step.reason ?? 'the page did not respond'), step.signal);
   }
 
-  #evaluate(method, fn, arg, timeout, byValue) {
+  #evaluate(method, fn, arg, { timeout = this.page.options.timeout, signal } = {}, byValue) {
     return this.#step(method, async step => {
       const element = await this.#element('element', undefined, timeout, step);
       try { return await callElement(this.page, element, fn, arg, byValue); }
       finally { await this.page.release(element.objectId, element.sessionId); }
-    });
+    }, { signal });
   }
 
-  evaluate(fn, arg, { timeout = this.page.options.timeout } = {}) { return this.#evaluate('evaluate', fn, arg, timeout, true); }
-  evaluateHandle(fn, arg, { timeout = this.page.options.timeout } = {}) {
-    return this.#evaluate('evaluateHandle', fn, arg, timeout, false);
-  }
+  evaluate(fn, arg, options) { return this.#evaluate('evaluate', fn, arg, options, true); }
+  evaluateHandle(fn, arg, options) { return this.#evaluate('evaluateHandle', fn, arg, options, false); }
 
-  elementHandle({ timeout = this.page.options.timeout } = {}) {
+  elementHandle({ timeout = this.page.options.timeout, signal } = {}) {
     return this.#step('elementHandle', async step => {
       const { frameId, sessionId, ...object } = await this.#element('element', undefined, timeout, step);
       return createHandle(this.page, this.page.frameById(frameId), sessionId, object);
-    });
+    }, { signal });
+  }
+
+  /** Waits for a state and returns the element, or null when the state is `hidden` or `detached`. */
+  async waitForHandle(state, timeout) {
+    const ms = operationTimeout(timeout), started = performance.now();
+    const left = () => ms && Math.max(1, Math.floor(ms - (performance.now() - started)));
+    for (;;) {
+      await this.waitFor({ state, timeout: left() });
+      if (state === 'hidden' || state === 'detached') return null;
+      const handle = await this.elementHandle({ timeout: left() });
+      // The page can replace the element between the two steps.
+      if (state === 'attached' || await handle.evaluate(element => element.isConnected).catch(() => false)) return handle;
+      await handle.dispose();
+    }
   }
 
   #elements() {
@@ -2662,9 +2978,9 @@ export class Locator {
     });
   }
 
-  setInputFiles(files, { timeout = this.page.options.timeout } = {}) {
+  setInputFiles(files, { timeout = this.page.options.timeout, signal } = {}) {
     return this.#step('setInputFiles', step =>
-      setFiles(this.page, files, value => this.#element('file-input', value, timeout, step)));
+      setFiles(this.page, files, value => this.#element('file-input', value, timeout, step)), { signal });
   }
   fill(value, options) {
     return this.#step('fill', async step => {
@@ -2673,57 +2989,23 @@ export class Locator {
       if (state.assigned) return;
       if (value) await this.page.keyboard.insertText(value);
       else await this.page.press('Backspace');
-    });
+    }, options);
   }
 
-  type(text, options) {
-    return this.#step('type', async step => {
-      await this.#find('focus', undefined, options, step);
-      await this.page.keyboard.type(text);
-    });
+  type(text, options) { return this.#typing('type', options, signal => this.page.keyboard.type(text, { delay: options?.delay, signal })); }
+  pressSequentially(text, options) {
+    return this.#typing('pressSequentially', options, signal => this.page.keyboard.type(text, { delay: options?.delay, signal }));
   }
-
-  pressSequentially(text, { delay, timeout = this.page.options.timeout } = {}) {
-    return this.#step('pressSequentially', async step => {
-      const ms = operationTimeout(timeout);
-      const type = async signal => {
-        await this.#find('focus', undefined, { timeout: ms }, step);
-        signal?.throwIfAborted();
-        await this.page.keyboard.type(text, { delay, signal });
-        return true;
-      };
-      const scope = this.page.signal;
-      if (!ms) {
-        await type(scope);
-        return;
-      }
-      const controller = new AbortController();
-      const signal = scope ? AbortSignal.any([scope, controller.signal]) : controller.signal;
-      const deadline = performance.now() + ms;
-      try {
-        if (await within(type(signal), ms, scope) && performance.now() < deadline) return;
-        throw new Error('Timed out waiting for ' + step.label + (step.reason ? ': ' + step.reason : ''));
-      } finally {
-        controller.abort();
-      }
-    });
-  }
-
-  press(key, options) {
-    return this.#step('press', async step => {
-      await this.#find('focus', undefined, options, step);
-      await this.page.press(key);
-    });
-  }
+  press(key, options) { return this.#typing('press', options, signal => this.page.pressKey(key, { delay: options?.delay, signal })); }
 
   #check(checked, options) {
     return this.#step(checked ? 'check' : 'uncheck', async step => {
       await this.#click('check', checked, options, step);
-      if (options?.trial) return;
+      if (options?.trial && !options.force) return;
       if ((await this.#find('read', undefined, { ...options, readKey: 'checked' }, step)).checked !== checked) {
         throw new Error('Click did not change the checked state');
       }
-    });
+    }, options);
   }
   check(options) { return this.#check(true, options); }
   uncheck(options) { return this.#check(false, options); }
@@ -2742,10 +3024,10 @@ export class Locator {
         throw new TypeError('Invalid option selector');
       });
       return (await this.#find('selectOption', criteria, options, step)).values;
-    });
+    }, options);
   }
   #read(method, key, attribute, options) {
-    return this.#step(method, async step => (await this.#find('read', attribute, { ...options, readKey: key }, step))[key]);
+    return this.#step(method, async step => (await this.#find('read', attribute, { ...options, readKey: key }, step))[key], options);
   }
   textContent(options) { return this.#read('textContent', 'text', undefined, options); }
   innerText(options) { return this.#read('innerText', 'innerText', undefined, options); }
@@ -2760,16 +3042,19 @@ export class Locator {
   async all() { return Array.from({ length: await this.count() }, (_, index) => this.nth(index)); }
   allTextContents() { return this.inspect('texts'); }
   async isVisible() { return this.#unique(await this.inspect('state')).visible; }
-  async waitFor({ state = 'visible', timeout = this.page.options.timeout } = {}) {
+  async waitFor({ state = 'visible', timeout = this.page.options.timeout, signal } = {}) {
     const predicates = {
       attached: result => result.count === 1, detached: result => result.count === 0,
       visible: result => result.visible, hidden: result => !result.visible,
     };
     if (!Object.hasOwn(predicates, state)) throw new Error('Unknown locator state: ' + state);
-    await this.#step('waitFor', () => poll(
-      async () => predicates[state](this.#unique(await this.inspect('state'))) || undefined,
-      timeout, 'Timed out waiting for locator to be ' + state, this.page.signal,
-    ));
+    await this.#step('waitFor', step => poll(
+      async remaining => {
+        if (this.page.hasLocatorHandlers) await this.page.runLocatorHandlers(remaining);
+        return predicates[state](this.#unique(await this.inspect('state'))) || undefined;
+      },
+      timeout, 'Timed out waiting for locator to be ' + state, step.signal,
+    ), { signal });
   }
 }
 
@@ -2802,7 +3087,8 @@ function bindWebMatchers(actual, negated, defaultTimeout) {
     + ' ' + (negated ? 'not ' : '') + name + (expected === undefined ? '' : ' ' + format(expected));
   function retry(name, expected, timeout, probe) {
     const scope = page.getScope();
-    return page.trackStep('expect(' + (locator ? 'locator' : 'page') + ').' + name + '()', () => poll(async () => {
+    return page.trackStep('expect(' + (locator ? 'locator' : 'page') + ').' + name + '()', () => poll(async remaining => {
+      if (page.hasLocatorHandlers) await page.runLocatorHandlers(remaining);
       const pass = await unlessNavigated(probe);
       return pass !== undefined && Boolean(pass) !== negated || undefined;
     }, timeout ?? defaultTimeout, message(name, expected), scope?.signal).catch(error => {

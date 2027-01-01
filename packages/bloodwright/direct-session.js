@@ -417,7 +417,7 @@ export class DirectPage extends EventEmitter {
 
   title() { return this.evaluate('document.title'); }
 
-  /** Resolves to the loader ID of the new document. `action` resolves to nothing when there is nowhere to go. */
+  /** Resolves to the loader ID of the new document, undefined within the same document, or null when there is nowhere to go. */
   async #navigate(action, timeout, waitUntil = 'load') {
     waitUntil = navigationWaitUntil(waitUntil);
     const lifecycleEvent = lifecycleEvents.get(waitUntil);
@@ -440,9 +440,11 @@ export class DirectPage extends EventEmitter {
           && !(method === 'Page.lifecycleEvent' && params.name === lifecycleEvent)
           && !(method === 'Page.frameNavigated'
             && (waitUntil === 'commit' || params.type === 'BackForwardCacheRestore'))) return;
-      if (matches(method, params)) resolve();
+      if (matches(method, params)) resolve(method);
       else events.push([method, params]);
     };
+    // What came before the command belongs to an earlier navigation.
+    const forget = () => { commits.length = events.length = 0; };
     const onAbort = () => {
       const reason = this.isClosed() ? signal.reason
         : Object.assign(new Error('Timeout ' + milliseconds + 'ms exceeded'), { name: 'TimeoutError' });
@@ -453,10 +455,10 @@ export class DirectPage extends EventEmitter {
     signal.addEventListener('abort', onAbort, { once: true });
     try {
       signal.throwIfAborted();
-      const navigation = await Promise.race([action(signal), cancelled.promise]);
+      const navigation = await Promise.race([action(signal, forget), cancelled.promise]);
       if (navigation?.errorText) throw new Error(navigation.errorText);
       if (navigation?.isDownload) throw new Error('Navigation started a download');
-      if (!navigation) return;
+      if (!navigation) return null;
       const { loaderId, sameDocument } = navigation;
       // The page that is replaced can still send events, and the new one can redirect before it gets to the state.
       matches = (method, params) => {
@@ -464,8 +466,8 @@ export class DirectPage extends EventEmitter {
         const first = loaderId ? commits.indexOf(loaderId) : 0;
         return first >= 0 && commits.includes(params.loaderId ?? params.frame.loaderId, first);
       };
-      if (!events.some(args => matches(...args))) await promise;
-      return loaderId ?? (sameDocument ? undefined : commits[0]);
+      const [method] = events.find(args => matches(...args)) ?? [await promise];
+      return method === 'Page.navigatedWithinDocument' ? undefined : loaderId ?? commits[0];
     } finally {
       signal.removeEventListener('abort', onAbort);
       this.off('protocol', onProtocol);
@@ -473,8 +475,9 @@ export class DirectPage extends EventEmitter {
   }
 
   // Chrome refuses these commands for a moment while a committed page takes over from the last one.
-  async #sendToActive(signal, method, params, onDispatch) {
+  async #sendToActive(signal, forget, method, params, onDispatch) {
     for (let attempt = 1; ; attempt++) {
+      forget();
       try { return await this.send(method, params, onDispatch); }
       catch (error) {
         if (attempt === 50 || !error.message.includes('Not attached to an active page')) throw error;
@@ -492,18 +495,18 @@ export class DirectPage extends EventEmitter {
   }
 
   reload({ timeout, waitUntil, onDispatch } = {}) {
-    return this.#navigate(async signal => {
-      await this.#sendToActive(signal, 'Page.reload', undefined, onDispatch);
+    return this.#navigate(async (signal, forget) => {
+      await this.#sendToActive(signal, forget, 'Page.reload', undefined, onDispatch);
       return {};
     }, timeout, waitUntil);
   }
 
   async #history(offset, { timeout, waitUntil, onDispatch } = {}) {
-    await this.#navigate(async signal => {
-      const { currentIndex, entries } = await this.#sendToActive(signal, 'Page.getNavigationHistory');
+    return this.#navigate(async (signal, forget) => {
+      const { currentIndex, entries } = await this.#sendToActive(signal, forget, 'Page.getNavigationHistory');
       const entry = entries[currentIndex + offset];
       if (!entry) return;
-      await this.#sendToActive(signal, 'Page.navigateToHistoryEntry', { entryId: entry.id }, onDispatch);
+      await this.#sendToActive(signal, forget, 'Page.navigateToHistoryEntry', { entryId: entry.id }, onDispatch);
       return { sameDocument: url => url === entry.url };
     }, timeout, waitUntil);
   }

@@ -75,7 +75,6 @@ const navigationStates = `
   import { createServer } from 'node:http';
   import { test, expect } from '@playwright/test';
   let server, port, refusedUrl, reloads = 0;
-  const counts = new Map();
   const url = path => 'http://127.0.0.1:' + port + path;
   test.beforeAll(async () => {
     server = createServer((request, response) => {
@@ -102,10 +101,6 @@ const navigationStates = `
         response.end('<script>onload=()=>setTimeout(()=>location.href="/old",100)</script>');
       } else if (route === '/replace-state') {
         setTimeout(() => response.end('<p>state</p><script>setInterval(()=>history.replaceState(0,"","#"+Math.random()),5)</script>'), 100);
-      } else if (route === '/count') {
-        const count = (counts.get(request.url) ?? 0) + 1;
-        counts.set(request.url, count);
-        setTimeout(() => response.end('<p>load ' + count + '</p>'), count > 1 ? 40 : 0);
       } else if (route === '/stream') {
         response.write('<p>one</p>' + ' '.repeat(2000));
         setTimeout(() => response.end('<p>two</p>'), 180);
@@ -154,20 +149,10 @@ const navigationStates = `
     expect(await response.text()).toContain('two');
   });
 
-  // Chrome is still changing pages right after a commit, so one round would pass by luck.
-  test('reload and history work right after commit', async ({ page }) => {
-    const text = () => page.evaluate(() => document.querySelector('p')?.textContent);
-    for (let round = 0; round < 15; round++) {
-      await page.goto(url('/old'));
-      await page.goto(url('/new'), { waitUntil: 'commit', timeout: 4000 });
-      await page.goBack();
-      expect(await text()).toBe('old');
-      await page.goForward({ waitUntil: 'commit', timeout: 4000 });
-      await expect(page.locator('p')).toHaveText('new');
-      await page.goto(url('/count?' + round), { waitUntil: 'commit', timeout: 4000 });
-      await page.reload();
-      expect(await text()).toBe('load 2');
-    }
+  test('a same-document navigation waits for the document it is in', async ({ page }) => {
+    await page.goto(url('/idle'), { waitUntil: 'commit', timeout: 4000 });
+    await page.goto(url('/idle') + '#a');
+    expect(await page.evaluate(() => window.loaded)).toBe(true);
   });
 
   test('a page that redirects itself still gets to the state', async ({ page }) => {
@@ -256,3 +241,47 @@ const navigationStates = `
 `;
 
 test('navigation waitUntil matches Playwright', live, t => passesOnBothTools(t, navigationStates, chrome));
+
+// Not in Playwright too: there a reload can fail while Chrome is still changing pages.
+test('reload and history work right after commit', live, async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'bloodwright-commit-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const path = join(dir, 'commit.spec.mjs');
+  await writeFile(path, `
+    import { createServer } from 'node:http';
+    import { test, expect } from '@playwright/test';
+    test('reload and history', async ({ page }) => {
+      const counts = new Map();
+      const server = createServer((request, response) => {
+        if (request.url === '/x.js') return;
+        response.setHeader('content-type', 'text/html');
+        const count = (counts.get(request.url) ?? 0) + 1;
+        counts.set(request.url, count);
+        if (request.url === '/new') response.end('<p>new</p><script src=/x.js></script>');
+        else setTimeout(() => response.end('<p>' + request.url + ' ' + count + '</p>'), count > 1 ? 40 : 0);
+      });
+      await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+      const url = path => 'http://127.0.0.1:' + server.address().port + path;
+      const commit = { waitUntil: 'commit', timeout: 4000 };
+      const text = () => page.evaluate(() => document.querySelector('p')?.textContent);
+      try {
+        for (let round = 0; round < 15; round++) {
+          await page.goto(url('/old'));
+          await page.goto(url('/new'), commit);
+          await page.goBack();
+          expect(await text()).toContain('/old');
+          await page.goForward(commit);
+          await expect(page.locator('p')).toHaveText('new');
+          await page.goto(url('/count' + round), commit);
+          await page.reload();
+          expect(await text()).toBe('/count' + round + ' 2');
+        }
+      } finally {
+        server.closeAllConnections();
+        server.close();
+      }
+    });
+  `);
+  const { stdout } = await promisify(execFile)(process.execPath, [cli, 'test', path, '--executable-path', chrome]);
+  assert.match(stdout, /1 passed, 0 failed/);
+});

@@ -2245,6 +2245,17 @@ export class Page extends DirectPage {
     }
   }
 
+  /** Within the same document no state is reached again, so this waits only when the document is not there yet. */
+  async #reached(navigate, { timeout, waitUntil }) {
+    const ms = operationTimeout(timeout);
+    const started = performance.now();
+    const loaderId = await navigate({ timeout, waitUntil });
+    if (loaderId === undefined && waitUntil !== 'commit') {
+      await this.waitForLoadState(waitUntil, { timeout: ms ? Math.max(1, Math.floor(ms - (performance.now() - started))) : 0 });
+    }
+    return loaderId;
+  }
+
   async #navigationResponse(navigate) {
     await this.#ensureNetwork();
     const responses = new Map();
@@ -2270,7 +2281,8 @@ export class Page extends DirectPage {
   goto(url, { timeout = this.navigationTimeout, waitUntil = 'load' } = {}) {
     return this.trackStep('page.goto()', async () => {
       await this.#ensureMotionTracker().catch(() => {});
-      return this.#navigationResponse(() => super.goto(this.options.baseURL ? new URL(url, this.options.baseURL).href : url, { timeout, waitUntil }));
+      return this.#navigationResponse(() => this.#reached(
+        options => super.goto(this.options.baseURL ? new URL(url, this.options.baseURL).href : url, options), { timeout, waitUntil }));
     });
   }
 
@@ -2278,8 +2290,12 @@ export class Page extends DirectPage {
     return this.trackStep('page.reload()', () => this.#navigationResponse(() => super.reload({ timeout, waitUntil })));
   }
 
-  goBack({ timeout = this.navigationTimeout, waitUntil = 'load' } = {}) { return super.goBack({ timeout, waitUntil }); }
-  goForward({ timeout = this.navigationTimeout, waitUntil = 'load' } = {}) { return super.goForward({ timeout, waitUntil }); }
+  async goBack({ timeout = this.navigationTimeout, waitUntil = 'load' } = {}) {
+    await this.#reached(options => super.goBack(options), { timeout, waitUntil });
+  }
+  async goForward({ timeout = this.navigationTimeout, waitUntil = 'load' } = {}) {
+    await this.#reached(options => super.goForward(options), { timeout, waitUntil });
+  }
 
   content() {
     return this.evaluate(() => (document.doctype ? new XMLSerializer().serializeToString(document.doctype) : '')

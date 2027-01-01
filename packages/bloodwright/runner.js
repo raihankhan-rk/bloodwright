@@ -715,6 +715,7 @@ async function createRunnerContext(client, browserValue, settings, activeDownloa
     exposeFunction: (name, callback) => context.exposeBinding(name, (source, ...args) => callback(...args)),
     webSocketRoutes,
     async routeWebSocket(url, handler) {
+      touched = true;
       webSocketRoutes.add(url, handler);
       if (webSocketRoutes.size === 1) await addScript(page => page.webSockets.install());
       else await Promise.all(livePages().map(page => page.webSockets.install()));

@@ -2017,6 +2017,7 @@ export class Page extends DirectPage {
     return this.routing.routes.unroute(...args);
   }
   async routeWebSocket(url, handler) {
+    this.#tainted = true;
     this.webSockets.routes.add(url, handler);
     await this.webSockets.install();
   }

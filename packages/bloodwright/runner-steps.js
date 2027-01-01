@@ -37,6 +37,12 @@ export async function attach(info, name, { path, body, contentType } = {}) {
   return attachment;
 }
 
+/** Step parameters as reporters receive them: as JSON, or not at all when that is impossible. */
+function reportedParams(params) {
+  try { return params && JSON.parse(JSON.stringify(params)); }
+  catch { return undefined; }
+}
+
 const currentStep = new AsyncLocalStorage();
 const isPhase = ({ category }) => category === 'hook' || category === 'fixture';
 
@@ -56,7 +62,7 @@ export class StepLog {
   begin({ title, subtitle, category, location, params }) {
     const step = { id: 'step@' + ++this.#count, category, annotations: [] };
     const parent = isPhase(step) ? this.#phases.at(-1) : this.#current();
-    this.#send.stepBegin({ stepId: step.id, parentStepId: parent?.id, title, subtitle, category, location, params, wallTime: Date.now() });
+    this.#send.stepBegin({ stepId: step.id, parentStepId: parent?.id, title, subtitle, category, location, params: reportedParams(params), wallTime: Date.now() });
     if (isPhase(step)) this.#phases.push(step);
     step.end = error => {
       if (step.isOver) return;

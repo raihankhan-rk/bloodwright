@@ -16,6 +16,7 @@ import { disposable, installBinding } from './runner-bindings.js';
 import { devices } from './runner-devices.js';
 import { cookieFilter, filterCookies, fromProtocolCookie, toProtocolCookie } from './runner-cookies.js';
 import { listenForClients } from './runner-browser-server.js';
+import { playwrightServerTransport } from './playwright-server.js';
 import { browserBase, connected } from './runner-browser.js';
 import { CDPSession } from './runner-cdp-session.js';
 import { Credentials } from './runner-credentials.js';
@@ -1107,14 +1108,22 @@ export const chromium = {
       [Symbol.asyncDispose]: close,
     });
   },
-  /** Connects to a browser that `launchServer()` or `browser.bind()` shares. */
+  /** Connects to a browser that `launchServer()` or `browser.bind()` shares, in Bloodwright or in Playwright. */
   async connect(endpoint, options = {}) {
     if (typeof endpoint !== 'string') ({ wsEndpoint: endpoint, ...options } = endpoint);
     if (!endpoint) throw new Error('options.wsEndpoint is required');
-    const { headers, slowMo, timeout } = options;
-    const client = await openConnection(endpoint, { headers, timeout },
-      'chromium.connect() can only use a browser shared by bloodwright\'s launchServer() or browser.bind(). Playwright servers are not supported');
-    return attachedBrowser(client, { launched: defined({ slowMo }) });
+    const { exposeNetwork, headers, launchOptions, slowMo, timeout } = options;
+    if (exposeNetwork) throw new Error('chromium.connect() does not support exposeNetwork in bloodwright');
+    const client = await openConnection(endpoint, {
+      timeout,
+      headers: {
+        'x-playwright-browser': 'chromium',
+        ...launchOptions && { 'x-playwright-launch-options': asciiJson(launchOptions) },
+        ...headers,
+      },
+      adaptTransport: playwrightServerTransport,
+    }, 'The endpoint did not respond as a browser server');
+    return attachedBrowser(client, { launched: defined({ slowMo, remote: true }) });
   },
   async connectOverCDP(endpoint, options = {}) {
     if (endpoint !== null && typeof endpoint === 'object') ({ wsEndpoint: endpoint = endpoint.endpointURL, ...options } = endpoint);
@@ -1137,6 +1146,8 @@ const unavailable = name => ({
 const playwright = { chromium, firefox: unavailable('firefox'), webkit: unavailable('webkit'), devices, request, selectors, errors };
 
 const connectOptionNames = new Set(['artifactsDir', 'headers', 'isLocal', 'noDefaults', 'slowMo', 'timeout']);
+
+const asciiJson = value => JSON.stringify(value).replace(/[^\0-\x7f]/g, char => '\\u' + char.charCodeAt(0).toString(16).padStart(4, '0'));
 
 function connectionTimeout() {
   const timeout = attachments.getStore()?.timeout;
@@ -1164,7 +1175,7 @@ async function openConnection(endpoint, options, silent) {
   let probing = false;
   const abort = () => { void client.close(); };
   try {
-    client = await launchDirect({ cdpUrl: endpoint, timeout: baseTimeout && Math.max(baseTimeout, timeout), headers: options.headers }, signal);
+    client = await launchDirect({ cdpUrl: endpoint, timeout: baseTimeout && Math.max(baseTimeout, timeout), headers: options.headers, adaptTransport: options.adaptTransport }, signal);
     signal.throwIfAborted();
     signal.addEventListener('abort', abort, { once: true });
     probing = true;

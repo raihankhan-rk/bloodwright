@@ -626,6 +626,7 @@ export interface TestInfo {
   outputDir: string;
   snapshotDir: string;
   snapshotSuffix: string;
+  attach(name: string, options?: AttachOptions): Promise<void>;
   outputPath(...segments: string[]): string;
   snapshotPath(...name: string[]): string;
   snapshotPath(name: string, options: { kind?: 'snapshot' | 'screenshot' | 'aria' }): string;
@@ -731,6 +732,7 @@ export interface RunnerUseOptions {
   testIdAttribute?: string;
 }
 export interface Browser {
+  version(): string;
   newContext(options?: Omit<RunnerUseOptions, 'headless'>): Promise<BrowserContext>;
   newPage(options?: Omit<RunnerUseOptions, 'headless'>): Promise<Page>;
 }
@@ -738,10 +740,29 @@ export interface AttachedBrowser extends Browser {
   /** Closes owned contexts and detaches from the external browser. */
   close(): Promise<void>;
 }
+export interface RunnerLaunchOptions extends Pick<LaunchOptions, 'headless' | 'executablePath' | 'args' | 'timeout'> {
+  channel?: string;
+  env?: Record<string, string | undefined>;
+  ignoreDefaultArgs?: boolean | string[];
+  chromiumSandbox?: boolean;
+  proxy?: { server: string; bypass?: string; username?: string; password?: string };
+}
 export const chromium: {
+  name(): 'chromium';
+  launch(options?: RunnerLaunchOptions): Promise<AttachedBrowser>;
   /** Attaches to an explicit HTTP(S) discovery URL or browser-level WS(S) endpoint. */
   connectOverCDP(endpoint: string, options?: { timeout?: number }): Promise<AttachedBrowser>;
 };
+/** The value of the `playwright` fixture. */
+export interface PlaywrightLibrary {
+  chromium: typeof chromium;
+  firefox: { name(): 'firefox'; launch(): Promise<never> };
+  webkit: { name(): 'webkit'; launch(): Promise<never> };
+  devices: typeof devices;
+  request: typeof request;
+  selectors: typeof selectors;
+  errors: { TimeoutError: new (message?: string) => Error };
+}
 export interface BrowserContext extends Routing, AsyncDisposable, EventSource<ContextEvents>, ListenerRemoval {
   readonly request: APIRequestContext;
   browser(): Browser;
@@ -763,6 +784,15 @@ export interface BrowserContext extends Routing, AsyncDisposable, EventSource<Co
   storageState(options?: { path?: string; indexedDB?: boolean; opfs?: boolean }): Promise<StorageState>;
   clearCookies(options?: { name?: Text; domain?: Text; path?: Text }): Promise<void>;
   close(options?: { reason?: string }): Promise<void>;
+}
+type AttachOptions = { body?: string | Buffer; path?: string; contentType?: string };
+type StepOptions = { box?: boolean; timeout?: number };
+export interface TestStepInfo {
+  annotations: TestAnnotation[];
+  titlePath: string[];
+  attach(name: string, options?: AttachOptions): Promise<void>;
+  skip(): void;
+  skip(condition: unknown, description?: string): void;
 }
 export interface TestDetails {
   tag?: string | string[];
@@ -787,15 +817,17 @@ interface Hook<Fixtures> {
   (title: string, body: Body<Fixtures>): void;
 }
 
-type Setup<Value, Deps> = (deps: Deps, use: (value: Value) => Promise<void>, testInfo: TestInfo) => unknown;
+type WorkerInfo = Pick<TestInfo, 'config' | 'project' | 'workerIndex' | 'parallelIndex'>;
+type Setup<Value, Deps, Info = TestInfo> = (deps: Deps, use: (value: Value) => Promise<void>, info: Info) => unknown;
+interface FixtureOptions { auto?: boolean; timeout?: number; title?: string; box?: boolean | 'self' }
 type FixtureDefinitions<Test, Worker, TestDeps, WorkerDeps> = {
   [Key in keyof Test]: Test[Key] | Setup<Test[Key], TestDeps>
-    | [Setup<Test[Key], TestDeps>, { scope?: 'test'; auto?: boolean; option?: boolean }]
-    | [Test[Key], { scope?: 'test'; auto?: boolean; option: true }];
+    | [Setup<Test[Key], TestDeps>, FixtureOptions & { scope?: 'test'; option?: boolean }]
+    | [Test[Key], FixtureOptions & { scope?: 'test'; option: true }];
 } & {
-  [Key in keyof Worker]: Worker[Key] | Setup<Worker[Key], WorkerDeps>
-    | [Setup<Worker[Key], WorkerDeps>, { scope: 'worker'; auto?: boolean; option?: boolean }]
-    | [Worker[Key], { scope: 'worker'; auto?: boolean; option: true }];
+  [Key in keyof Worker]: Worker[Key] | Setup<Worker[Key], WorkerDeps, WorkerInfo>
+    | [Setup<Worker[Key], WorkerDeps, WorkerInfo>, FixtureOptions & { scope: 'worker'; option?: boolean }]
+    | [Worker[Key], FixtureOptions & { scope: 'worker'; option: true }];
 };
 
 type TestType<Test, Worker> = TestDefinition<Test & Worker> & {
@@ -817,7 +849,10 @@ type TestType<Test, Worker> = TestDefinition<Test & Worker> & {
   info(): TestInfo;
   expect: typeof expect;
   only: TestDefinition<Test & Worker>;
-  step<Result>(title: string, body: () => Result): Promise<Awaited<Result>>;
+  step: {
+    <Result>(title: string, body: (step: TestStepInfo) => Result, options?: StepOptions): Promise<Awaited<Result>>;
+    skip(title: string, body: (step: TestStepInfo) => unknown, options?: StepOptions): Promise<void>;
+  };
   setTimeout(timeout: number): void;
   use(options: RunnerUseOptions & Partial<Omit<Test & Worker, 'page' | 'context' | 'browser' | 'request'>>): void;
   beforeEach: Hook<Test & Worker>;
@@ -831,8 +866,9 @@ type TestType<Test, Worker> = TestDefinition<Test & Worker> & {
 export const test: TestType<{
   page: Page; context: BrowserContext; request: APIRequestContext; isMobile: boolean; javaScriptEnabled: boolean;
   baseURL: string | undefined;
+  testIdAttribute: string;
 },
-  { browser: Browser; browserName: DeviceDescriptor['defaultBrowserType'] }>;
+  { browser: Browser; browserName: DeviceDescriptor['defaultBrowserType']; playwright: PlaywrightLibrary }>;
 export default test;
 export interface DeviceDescriptor {
   userAgent: string;

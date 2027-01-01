@@ -12,14 +12,16 @@ import { MessageChannel } from 'node:worker_threads';
 import { launchDirect } from './direct.js';
 import { shareBrowser, sharedBrowserClient } from './shared-browser.js';
 import { operationTimeout } from './launcher.js';
+import { devices } from './runner-devices.js';
 import { cookieFilter, filterCookies, fromProtocolCookie, toProtocolCookie } from './runner-cookies.js';
-import { closedMessage, manageListeners, waitForEvent } from './runner-events.js';
+import { closedMessage, manageListeners, TimeoutError, waitForEvent } from './runner-events.js';
 import { expect, setExpectScope } from './runner-expect.js';
 import { checkHeaders, DownloadStore, initScriptSource, Page, selectors } from './runner-page.js';
 import { Routes } from './runner-route.js';
 import { APIRequestContext, createRequestContext, request } from './runner-request.js';
 import { applyStorageState, saveStorageState } from './runner-storage.js';
 import { withLocation } from './runner-location.js';
+import { runStep } from './runner-steps.js';
 import { currentTestInfo, modifierAnnotation, recorded, serializeError, setCurrentTestInfo, SkipTest, TestInfo, TestTimeout } from './runner-test-info.js';
 import { canIgnoreUse, checkChoices, checkContextOptions, contextTimeouts, launchSettings, mergeUse } from './runner-options.js';
 import { watchTargets } from './runner-targets.js';
@@ -29,8 +31,7 @@ export { ElementHandle, Frame, JSHandle } from './runner-handles.js';
 export { FrameLocator, Locator, Page, selectors } from './runner-page.js';
 export { expect, mergeExpects } from './runner-expect.js';
 export { defineConfig } from './runner-config.js';
-export { devices } from './runner-devices.js';
-export { request };
+export { devices, request };
 
 const hookNames = ['beforeEach', 'afterEach', 'beforeAll', 'afterAll'];
 const permissionTypes = new Map([
@@ -139,6 +140,18 @@ function parentsOf(group) {
 
 const activeTestInfo = () => runtime.getStore()?.info ?? currentTestInfo();
 
+const builtInOptions = new Set(['viewport', 'testIdAttribute', 'baseURL', 'colorScheme', 'reducedMotion', 'storageState', 'extraHTTPHeaders', 'headless',
+  'timezoneId', 'isMobile', 'javaScriptEnabled', 'defaultBrowserType', 'ignoreHTTPSErrors', 'geolocation', 'permissions', 'userAgent',
+  'locale', 'offline', 'deviceScaleFactor', 'hasTouch', 'screen', 'httpCredentials', 'navigationTimeout',
+  'actionTimeout', 'acceptDownloads', 'bypassCSP', 'contrast', 'forcedColors', 'locateOnlyVisible', 'serviceWorkers', 'reuseContext',
+  'contextOptions']);
+const optionDefaults = { viewport: { width: 1280, height: 720 }, colorScheme: 'light', isMobile: false, javaScriptEnabled: true,
+  defaultBrowserType: 'chromium', ignoreHTTPSErrors: false, locale: 'en-US', offline: false, hasTouch: false,
+  testIdAttribute: 'data-testid', actionTimeout: 0, navigationTimeout: 0, acceptDownloads: true, bypassCSP: false,
+  serviceWorkers: 'allow', contextOptions: {} };
+/** The fixtures that exist once per worker without a definition in the suite. */
+const workerBuiltIns = new Set(['browser', 'browserName', 'playwright', 'headless', 'defaultBrowserType']);
+
 function createTest(fixtures = new Map()) {
   const definer = options => withLocation((location, ...args) => define(fixtures, options, location, ...args));
   const describer = options => withLocation((location, ...args) => describe(options, location, ...args));
@@ -189,12 +202,17 @@ function createTest(fixtures = new Map()) {
     if (!info) throw new Error('test.setTimeout() can only be called from a test');
     info.setTimeout(operationTimeout(timeout));
   };
-  test.step = async (title, body) => {
+  test.step = withLocation(async (location, title, body, { timeout, box } = {}) => {
+    const info = activeTestInfo();
+    if (!info) throw new Error('test.step() can only be called from a test');
     const pending = runtime.getStore()?.pendingSteps;
     const step = { label: title };
     pending?.add(step);
-    try { return await body(); }
+    try { return await runStep(info, { location, title, body, timeout, box }); }
     finally { pending?.delete(step); }
+  });
+  test.step.skip = async () => {
+    if (!activeTestInfo()) throw new Error('test.step() can only be called from a test');
   };
   test.describe = describer({});
   test.describe.skip = describer({ type: 'skip' });
@@ -226,11 +244,7 @@ function createTest(fixtures = new Map()) {
     const overrides = [];
     for (const [key, value] of Object.entries(options)) {
       const optionKey = fixtures.get(key)?.optionKey;
-      const isBuiltIn = ['viewport', 'baseURL', 'colorScheme', 'reducedMotion', 'storageState', 'extraHTTPHeaders',
-        'headless', 'timezoneId', 'isMobile', 'javaScriptEnabled', 'defaultBrowserType', 'ignoreHTTPSErrors',
-        'geolocation', 'permissions', 'userAgent', 'locale', 'offline', 'deviceScaleFactor', 'hasTouch', 'screen',
-        'httpCredentials', 'navigationTimeout', 'actionTimeout', 'acceptDownloads', 'bypassCSP', 'contrast', 'forcedColors',
-        'locateOnlyVisible', 'serviceWorkers', 'reuseContext', 'contextOptions', 'testIdAttribute'].includes(key);
+      const isBuiltIn = builtInOptions.has(key);
       const ignorable = optionKey ? undefined : canIgnoreUse(key, value);
       if (ignorable && !isBuiltIn) continue;
       if (ignorable === false || !isBuiltIn && !optionKey) {
@@ -267,14 +281,16 @@ function createTest(fixtures = new Map()) {
         && typeof options === 'object' && !Array.isArray(options)
         && (typeof value[0] === 'function'
           || ['option', 'scope', 'auto', 'box', 'timeout', 'title'].some(key => Object.hasOwn(options, key)));
-      const [valueOrSetup, { scope = inherited?.scope ?? (name === 'browser' ? 'worker' : 'test'),
-        auto = inherited?.auto ?? false, option = Boolean(inherited?.optionKey) } = {}] = isTuple ? value : [value];
+      const [valueOrSetup, { scope = inherited?.scope ?? (workerBuiltIns.has(name) ? 'worker' : 'test'),
+        auto = inherited?.auto ?? false, option = Boolean(inherited?.optionKey), timeout = inherited?.timeout,
+        title = inherited?.title ?? name } = {}] = isTuple ? value : [value];
       const setup = typeof valueOrSetup === 'function' ? valueOrSetup : async ({}, use) => use(valueOrSetup);
       if (!['test', 'worker'].includes(scope)) {
         throw new TypeError('Invalid lightweight runner fixture: ' + name);
       }
       const optionKey = option === true ? inherited?.optionKey ?? {} : undefined;
-      extended.set(name, { setup, scope, auto, inherited, optionKey, configurable: isTuple && options.option === true });
+      if (timeout !== undefined) operationTimeout(timeout);
+      extended.set(name, { setup, scope, auto, inherited, optionKey, timeout, title, configurable: isTuple && options.option === true });
     }
     return createTest(extended);
   };
@@ -484,6 +500,7 @@ const errorText = error => error?.stack ?? String(error);
 
 const testTimeout = (during = '') => timeout => 'Test timeout of ' + timeout + 'ms exceeded' + during + '.';
 const hookTimeout = type => timeout => '"' + type + '" hook timeout of ' + timeout + 'ms exceeded.';
+const fixtureTimeout = (title, phase) => timeout => 'Fixture "' + title + '" timeout of ' + timeout + 'ms exceeded during ' + phase + '.';
 const workerTimeout = timeout => 'Worker teardown timeout of ' + timeout + 'ms exceeded.';
 const exhausted = ({ timeout, elapsed }) => timeout > 0 && elapsed >= timeout - 1;
 
@@ -576,6 +593,8 @@ function startFixture(name, setup, deps, info) {
   done.catch(error => ready.reject(error));
   return {
     value: ready.promise,
+    /** Runs what the fixture does from now on as part of `next`. */
+    enter(next) { phase = next; },
     async close() {
       stopped = true;
       phase = runtime.getStore();
@@ -917,7 +936,20 @@ function createBrowser(createContext) {
 
 const attachments = new AsyncLocalStorage();
 
+const launchOptions = ['headless', 'executablePath', 'args', 'channel', 'env', 'timeout', 'ignoreDefaultArgs', 'chromiumSandbox', 'proxy'];
+
 export const chromium = {
+  name: () => 'chromium',
+  async launch(options = {}) {
+    const unsupported = Object.keys(options).find(key => options[key] !== undefined && !launchOptions.includes(key));
+    if (unsupported) throw new TypeError('Unsupported browser launch option: ' + unsupported);
+    const worker = attachments.getStore();
+    const { engine, executablePath } = worker?.launch ?? {};
+    const launch = { engine: engine ?? 'chromium', headless: true, ...(options.channel ? {} : { executablePath }), ...options };
+    const client = await launchDirect(launch, worker?.controller.signal);
+    const { product } = await client.send('Browser.getVersion');
+    return Object.assign(attachedBrowser(client, operationTimeout(options.timeout), worker?.browsers), { version: () => product.split('/').at(-1) });
+  },
   async connectOverCDP(endpoint, options = {}) {
     if (typeof endpoint !== 'string' || !endpoint.trim()) throw new TypeError('Expected a CDP endpoint URL string');
     if (options === null || typeof options !== 'object' || Array.isArray(options)
@@ -953,6 +985,13 @@ export const chromium = {
     return attachedBrowser(client, baseTimeout, worker?.browsers);
   },
 };
+
+const unavailable = name => ({
+  name: () => name,
+  launch: async () => { throw new Error('bloodwright test does not launch ' + name + '. Run this suite with playwright test'); },
+});
+/** The value of the `playwright` fixture. */
+const playwright = { chromium, firefox: unavailable('firefox'), webkit: unavailable('webkit'), devices, request, selectors, errors: { TimeoutError } };
 
 function attachedBrowser(client, timeout, workerBrowsers) {
   const contexts = new Set();
@@ -992,7 +1031,8 @@ function attachedBrowser(client, timeout, workerBrowsers) {
 function execute(units, options, workerIndex, shutdown, report, shared = false) {
   const controller = new AbortController();
   const browsers = new Set();
-  return attachments.run({ controller, browsers, timeout: options.timeout }, () => executeWorker(units, options, workerIndex, shutdown, report, shared));
+  return attachments.run({ controller, browsers, timeout: options.timeout, launch: browserOptions(options) },
+    () => executeWorker(units, options, workerIndex, shutdown, report, shared));
 }
 
 async function executeWorker(units, options, workerIndex, shutdown, report, shared) {
@@ -1023,7 +1063,7 @@ async function executeWorker(units, options, workerIndex, shutdown, report, shar
       const createContext = (pageOptions, ownsPage) => newContext(browser, headless, {
         ...(runtime.getStore()?.pageOptions ?? mergeUse(options.use)), ...pageOptions,
       }, { ownsPage }).then(result => result.context);
-      const browser = createBrowser(createContext);
+      const browser = Object.assign(createBrowser(createContext), { version: () => versions.get(headless) });
       browserFixtures.set(headless, browser);
     }
     return browserFixtures.get(headless);
@@ -1055,12 +1095,21 @@ async function executeWorker(units, options, workerIndex, shutdown, report, shar
   const workerCache = new Map();
   const configured = new Map();
   const workerInstances = [];
+  const { config } = options.config;
+  const workerInfo = { config, project: options.config.projects[options.projectIndex].project, workerIndex, parallelIndex: workerIndex };
+  const versions = new Map();
+  async function startBrowser(headless) {
+    const client = await getBrowser(headless);
+    if (!versions.has(headless)) versions.set(headless, (await client.send('Browser.getVersion')).product.split('/').at(-1));
+    return browserFor(headless);
+  }
   const remaining = new Map();
   const started = new Map();
 
   async function tearDown(instances, errors, slot, message, info) {
     for (const instance of instances.reverse()) {
-      try { await withTimeout(() => instance.close(), slot, message, info); }
+      const own = instance.slot;
+      try { await withTimeout(() => instance.close(), own ?? slot, own ? fixtureTimeout(instance.title, 'teardown') : message, info); }
       catch (error) { errors.push(error); }
     }
   }
@@ -1072,6 +1121,7 @@ async function executeWorker(units, options, workerIndex, shutdown, report, shar
     let managedContext = null;
 
     const pageOptions = { timeout: info.timeout, ...mergeUse(options.use, entry.groups.map(group => group.options)) };
+    const baseOptions = { ...optionDefaults, ...pageOptions };
     const fixtureOptions = new Map(entry.groups.flatMap(group => [...group.fixtureOptions]));
     selectors.setTestIdAttribute(pageOptions.testIdAttribute || 'data-testid');
     const headless = options.cliHeadless ?? pageOptions.headless ?? options.headless ?? true;
@@ -1103,22 +1153,30 @@ async function executeWorker(units, options, workerIndex, shutdown, report, shar
       const definition = previous?.name === name ? previous.definition.inherited : fixtures.get(name);
       runtime.getStore().signal.throwIfAborted();
       if (!definition) {
-        if (name === 'browserName' || name === 'isMobile' || name === 'javaScriptEnabled') {
-          if (worker && name !== 'browserName') throw new Error('Worker fixture cannot depend on test fixture: ' + name);
-          if (name === 'javaScriptEnabled') {
-            const value = pageOptions.javaScriptEnabled ?? true;
-            return { instance: value, value };
-          }
-          const value = name === 'browserName' ? pageOptions.defaultBrowserType ?? 'chromium' : Boolean(pageOptions.isMobile ?? false);
+        if (worker && (builtInOptions.has(name) || ['request', 'context', 'page'].includes(name)) && !workerBuiltIns.has(name)) {
+          throw new Error('Worker fixture cannot depend on test fixture: ' + name);
+        }
+        if (name === 'playwright') return { instance: playwright, value: playwright };
+        if (name === 'browserName' || builtInOptions.has(name)) {
+          const value = name === 'headless' ? headless : baseOptions[name === 'browserName' ? 'defaultBrowserType' : name];
           return { instance: value, value };
         }
         if (name === 'browser') {
-          await runtime.getStore().withoutDeadline(() => runtime.exit(() => getBrowser(headless)));
-          const browserValue = browserFor(headless);
+          const browserValue = await runtime.getStore().withoutDeadline(() => runtime.exit(() => startBrowser(headless)));
           return { instance: browserValue, value: browserValue };
         }
+        if (name === 'request' || name === 'context') {
+          if (chain.some(item => item.definition === name)) {
+            throw new Error('Fixture dependency cycle: ' + [...chain.map(item => item.name), name].join(' -> '));
+          }
+          for (const option of builtInOptions) {
+            if (!fixtures.has(option)) continue;
+            pageOptions[option] = (await resolveFixture(option, fixtures, [...chain, { name, definition: name }])).value;
+          }
+          if (fixtures.has('contextOptions')) Object.assign(pageOptions, { ...pageOptions.contextOptions, ...pageOptions });
+          if (name === 'context') selectors.setTestIdAttribute(pageOptions.testIdAttribute || 'data-testid');
+        }
         if (name === 'request') {
-          if (worker) throw new Error('Worker fixture cannot depend on test fixture: ' + name);
           let instance = cache.get('request');
           if (!instance) {
             const { baseURL, extraHTTPHeaders, storageState, userAgent, ignoreHTTPSErrors, httpCredentials } = pageOptions;
@@ -1129,9 +1187,7 @@ async function executeWorker(units, options, workerIndex, shutdown, report, shar
           }
           return { instance, value: await instance.value };
         }
-        if (name === 'context' || name === 'page' || name === 'baseURL') {
-          if (worker) throw new Error('Worker fixture cannot depend on test fixture: ' + name);
-          if (name === 'baseURL') return { instance: pageOptions.baseURL, value: pageOptions.baseURL };
+        if (name === 'context' || name === 'page') {
           if (name === 'context') {
             const { value } = await resolveFixture('browser', fixtures, chain);
             const base = await getContext(value);
@@ -1172,9 +1228,24 @@ async function executeWorker(units, options, workerIndex, shutdown, report, shar
       if (!entries) table.set(definition, entries = []);
       let instance = entries.find(record => record.dependencies.every((dep, index) => dep === dependencies[index]))?.instance;
       if (!instance) {
-        instance = startFixture(name, definition.setup, Object.fromEntries(args), info);
-        entries.push({ dependencies, instance });
-        (isWorker ? workerInstances : instances).push(instance);
+        const start = () => {
+          instance = startFixture(name, definition.setup, Object.fromEntries(args), isWorker ? { ...workerInfo } : info);
+          entries.push({ dependencies, instance });
+          (isWorker ? workerInstances : instances).push(instance);
+          return instance.value;
+        };
+        if (definition.timeout === undefined && !isWorker) await start();
+        else {
+          const outer = runtime.getStore();
+          const slot = { timeout: definition.timeout ?? timeout, elapsed: 0 };
+          await outer.withoutDeadline(() => withTimeout(() => {
+            runtime.getStore().pageOptions = pageOptions;
+            const value = start();
+            Object.assign(instance, { slot, title: definition.title });
+            return value;
+          }, slot, fixtureTimeout(definition.title, 'setup'), info));
+          instance.enter(outer);
+        }
       }
       return { instance, value: await instance.value };
     }
@@ -1230,10 +1301,9 @@ async function executeWorker(units, options, workerIndex, shutdown, report, shar
     return scope.invoke(callback, callbackFixtures(entry, fixtures));
   }
 
-  const workerFixtures = new Set(['browser', 'browserName']);
   function needsOnlyWorkerFixtures({ callback, fixtures }, entry) {
     const available = callbackFixtures(entry, fixtures);
-    return fixtureNames(callback)?.every(name => (available.get(name)?.scope ?? (workerFixtures.has(name) ? 'worker' : 'test')) === 'worker') ?? false;
+    return fixtureNames(callback)?.every(name => (available.get(name)?.scope ?? (workerBuiltIns.has(name) ? 'worker' : 'test')) === 'worker') ?? false;
   }
 
   /** The hooks of a suite for `kind`, after its conditional annotations, which run once when worker fixtures decide them. */

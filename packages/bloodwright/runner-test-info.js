@@ -3,6 +3,7 @@ import { mkdirSync } from 'node:fs';
 import { basename, dirname, extname, join, normalize, parse, relative, resolve, sep } from 'node:path';
 import { inspect } from 'node:util';
 import { userFrames, withLocation } from './runner-location.js';
+import { attach } from './runner-steps.js';
 
 export class SkipTest extends Error {}
 export class TestTimeout extends Error { name = ''; }
@@ -174,6 +175,8 @@ export class TestInfo {
       ? this.errors.map(({ message, stack, value }) => stack || message || value).join('\n')
       : 'Expected to ' + (this.expectedStatus === 'failed' ? 'fail' : 'be skipped') + ', but passed.' };
   }
+
+  attach(name, options) { return attach(this, name, options); }
 
   outputPath(...segments) {
     const path = join(...segments);

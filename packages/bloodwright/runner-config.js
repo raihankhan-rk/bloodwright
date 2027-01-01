@@ -12,6 +12,7 @@ import { deserialize, serialize } from 'node:v8';
 import { operationTimeout, timeoutSignal } from './launcher.js';
 import { devices } from './runner-devices.js';
 import { defined } from './runner-options.js';
+import { reporterNames } from './runner-reporter.js';
 import { normalizeRetries } from './runner-suite.js';
 
 const names = ['ts', 'mts', 'js', 'mjs', 'cjs'].map(ext => 'playwright.config.' + ext);
@@ -171,7 +172,7 @@ export function resolveConfig({ config, root, path }, overrides = {}) {
   linkProjects(projects);
   const all = projects.map(({ project }) => project);
   return {
-    configDir: root, path, projects, webServers, tsconfig: overrides.tsconfig ?? folder(config.tsconfig), build: config.build,
+    hasReporter: Boolean(overrides.reporter ?? overrides.additionalReporters ?? config.reporter), configDir: root, path, projects, webServers, tsconfig: overrides.tsconfig ?? folder(config.tsconfig), build: config.build,
     retryStrategy: first(config.retryStrategy, 'immediate'), captureGitInfo: config.captureGitInfo, shuffle: overrides.shuffle,
     globalSetups: list(config.globalSetup).map(id => resolveScript(id, root)), globalTeardowns: list(config.globalTeardown).map(id => resolveScript(id, root)),
     config: {
@@ -186,13 +187,22 @@ export function resolveConfig({ config, root, path }, overrides = {}) {
       maxFailures: first(overrides.maxFailures, config.maxFailures, 0),
       metadata: config.metadata ??= {}, preserveOutput: first(config.preserveOutput, 'always'),
       projects: all, filteredProjects: all, quiet: first(overrides.quiet, config.quiet, false),
-      reporter: overrides.reporter ?? (typeof config.reporter === 'string' ? [[config.reporter]] : first(config.reporter, [['list']])),
+      reporter: [...overrides.reporter ?? resolveReporters(config.reporter, root) ?? [['list']], ...overrides.additionalReporters ?? []],
       reportSlowTests: first(config.reportSlowTests, { max: 5, threshold: 300_000 }), shard: first(overrides.shard, config.shard, null),
       tags, updateSnapshots: first(overrides.updateSnapshots, config.updateSnapshots, 'default'),
       updateSourceMethod: first(overrides.updateSourceMethod, config.updateSourceMethod, 'patch'), version: playwrightVersion,
       workers: workerCount(overrides.workers ?? config.workers), webServer: Array.isArray(config.webServer) ? null : config.webServer ?? null,
     },
   };
+}
+
+/** Pairs of reporter and options, with the paths of custom reporters resolved from `root`. */
+function resolveReporters(reporters, root) {
+  if (!reporters) return;
+  return [reporters].flat().map(item => [item].flat()).map(([id, options]) => [resolveReporter(id, root), options]);
+}
+export function resolveReporter(id, root) {
+  return reporterNames.includes(id) ? id : resolveScript(id, root);
 }
 
 function resolveScript(id, root) {

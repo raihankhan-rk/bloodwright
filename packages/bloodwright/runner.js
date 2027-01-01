@@ -2226,7 +2226,7 @@ async function run(paths, { config: configPath, list = false, lastFailed, lastFa
   const { config } = resolved;
   const projects = filterProjects(resolved.projects, selected === undefined ? undefined : [selected].flat());
   config.filteredProjects = projects.map(({ project }) => project);
-  const { reporter, isCustom } = await createReporters(resolved, { durations, load: path => importDefault(path, 'class') });
+  const { reporter, isReported } = await createReporters(resolved, { durations, list, load: path => importDefault(path, 'class') });
   const ignored = checkSettings(loaded.config, [...projectClosure(projects).keys()]
     .map(({ index, project: { use } }) => ({ ...loaded.config.projects?.[index], use })));
   if (ignored.length) console.warn('bloodwright test ignores these config settings: ' + ignored.join(', '));
@@ -2239,7 +2239,7 @@ async function run(paths, { config: configPath, list = false, lastFailed, lastFa
       reporter.onError({ message, stack, value }, worker);
     } };
   const lastRunFile = resolve(lastFailedFile ?? process.env.PLAYWRIGHT_LAST_RUN_OUTPUT_FILE ?? join(projects[0].project.outputDir, '.last-run.json'));
-  const options = { ...launch, cliHeadless, reportsSteps: isCustom, capturesOutput: isCustom || config.quiet };
+  const options = { ...launch, cliHeadless, reportsSteps: isReported, capturesOutput: isReported || config.quiet };
   const stopped = Promise.withResolvers();
   stopped.promise.catch(() => {});
   const stop = (reason, error) => {

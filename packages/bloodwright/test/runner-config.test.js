@@ -61,7 +61,7 @@ test('config settings that could change a result are rejected, and output settin
   assert.deepEqual(load({ repeatEach: 1, maxFailures: 0, shard: null, failOnFlakyTests: false, tag: [], quiet: false, projects: [{ dependencies: [] }] }), []);
   assert.deepEqual(load({ reporter: 'html', outputDir: 'results', webServer: { ...server, stdout: 'pipe' },
     projects: [{ name: 'a', ignoreSnapshots: true }, { snapshotDir: 'b' }] }), ['reporter', 'webServer.stdout', 'project.ignoreSnapshots']);
-  assert.deepEqual(load({ reporter: [['./reporter.ts', { name: 'html' }]] }), []);
+  assert.deepEqual(load({ reporter: [['./cli.js', { name: 'html' }]] }), []);
 });
 
 test('config use sets custom fixture options, below later fixtures and test.use', async t => {

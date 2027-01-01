@@ -152,6 +152,7 @@
     "runner-options.js",
     "shared-browser.js",
     "playwright-peer.js",
+    "reporters",
     "playwright-selectors.js",
     "test.js",
     "test.d.ts",

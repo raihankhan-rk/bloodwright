@@ -1,10 +1,11 @@
 import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { resolveReporter } from './runner-config.js';
 
 const traceModes = ['on', 'off', 'on-first-retry', 'on-all-retries', 'retain-on-failure', 'retain-on-first-failure', 'retain-on-failure-and-retries'];
 /** Flags by name. `value` is 'required', 'optional' (with the `preset` used without one) or 'list'; without it the flag is a switch. */
 const flags = {
-  browser: { value: 'required' }, config: { value: 'required', short: 'c' }, durations: {}, 'executable-path': { value: 'required' },
+  'add-reporter': { value: 'required' }, reporter: { value: 'required' }, browser: { value: 'required' }, config: { value: 'required', short: 'c' }, durations: {}, 'executable-path': { value: 'required' },
   'fail-on-flaky-tests': {}, 'forbid-only': {}, 'fully-parallel': {}, 'global-timeout': { value: 'required' }, grep: { value: 'required', short: 'g' },
   'grep-invert': { value: 'required', short: 'G' }, headed: {}, headless: {}, help: { short: 'h' }, 'ignore-snapshots': {}, json: {}, 'last-failed': {},
   'last-failed-file': { value: 'required' }, list: {}, 'max-failures': { value: 'required' }, 'no-deps': {}, 'no-sandbox': {},
@@ -97,8 +98,9 @@ export function testArguments(args) {
   if (workers !== undefined && !/^\d+%?$/.test(workers)) throw new Error('Workers must be a positive integer or percentage');
   const file = name => values[name] && resolve(values[name]);
   if (values.tsconfig && !existsSync(values.tsconfig)) throw new Error('--tsconfig "' + values.tsconfig + '" does not exist');
+  const reporters = value => value ? value.split(',').map(id => [resolveReporter(id, process.cwd())]) : undefined;
   const overrides = {
-    argv: process.argv, failOnFlakyTests: values['fail-on-flaky-tests'], forbidOnly: values['forbid-only'], fullyParallel: values['fully-parallel'],
+    reporter: reporters(values.reporter), additionalReporters: reporters(values['add-reporter']), argv: process.argv, failOnFlakyTests: values['fail-on-flaky-tests'], forbidOnly: values['forbid-only'], fullyParallel: values['fully-parallel'],
     globalTimeout: number(values, 'global-timeout'), maxFailures: values.x ? 1 : number(values, 'max-failures'), outputDir: file('output'),
     quiet: values.quiet, repeatEach: number(values, 'repeat-each'), retries: number(values, 'retries'), shard: shard(values.shard),
     shuffle: values.shuffle === '' ? String(Math.floor(Math.random() * 1e9)) : values.shuffle, timeout: number(values, 'timeout'),

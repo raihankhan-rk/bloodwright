@@ -14,8 +14,8 @@ const errors = {
   expect: { toMatchAriaSnapshot: undefined },
   webServer: { ignoreHTTPSErrors: false, wait: undefined },
 };
-/** Playwright's own reporters, which this runner replaces with its summary. */
-export const builtInReporters = ['blob', 'perfetto', 'dot', 'failures', 'line', 'list', 'github', 'json', 'junit', 'null', 'html'];
+/** Playwright's own reporters that this runner does not have. */
+export const missingReporters = ['blob', 'perfetto', 'html', 'coverage'];
 const artifacts = { ignoreSnapshots: false };
 const warnings = {
   use: { screenshot: 'off', trace: 'off', video: 'off' },
@@ -110,7 +110,7 @@ export function canIgnoreUse(key, value) {
 /** Throws for settings that could change a result, and returns the ones that only change output. */
 export function checkSettings(config, projects) {
   const check = table => [...new Set([
-    ...unsupported(table.config, { ...config, reporter: [config.reporter ?? []].flat(2).find(name => builtInReporters.includes(name)) }, ''),
+    ...unsupported(table.config, { ...config, reporter: [config.reporter ?? []].flat(2).find(name => missingReporters.includes(name)) }, ''),
     ...unsupported(table.expect, config.expect, 'expect.'),
     ...[config.webServer ?? []].flat().flatMap(server => unsupported(table.webServer, server, 'webServer.')),
     ...projects.flatMap(({ use }) => [

@@ -29,7 +29,7 @@ export function serializeError(error) {
   if (!(error instanceof Error)) return { value: inspect(error) };
   const message = (error.name ? error.name + ': ' : '') + error.message;
   return {
-    message, stack: [message, ...userFrames(error.stack)].join('\n'),
+    message, stack: [message, ...userFrames(error.stack).map(frame => frame.replace(/^( +at )(?:async )?<anonymous> \((.*)\)$/, '$1$2'))].join('\n'),
     cause: error.cause instanceof Error ? serializeError(error.cause) : undefined,
   };
 }

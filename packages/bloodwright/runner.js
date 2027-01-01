@@ -750,6 +750,7 @@ async function createRunnerContext(client, browserValue, settings, activeDownloa
   let recordings;
   const loadRecordings = async () => {
     const { HarRecordings } = await import('./runner-har.js');
+    await watchTargets(client).watchDocuments();
     return recordings ??= new HarRecordings(livePages, client, settings.baseURL);
   };
   if (settings.recordHar) await (await loadRecordings()).start(settings.recordHar);
@@ -809,6 +810,7 @@ async function createRunnerContext(client, browserValue, settings, activeDownloa
       return applySettings(page);
     }, page => {
       page.context = () => context;
+      for (const added of recordings?.addPage(page) ?? []) void added.catch(() => {});
       created(page);
     });
     context.emit('page', page);
@@ -1216,8 +1218,11 @@ async function launchClient(options, { profile, startupPage } = {}) {
   const signal = AbortSignal.any([runtime.getStore()?.signal, worker?.controller.signal].filter(Boolean));
   const launch = { ...launchSettings({ launchOptions: settings }), engine: settings.engine, headless: settings.headless, ...defined({ profile }) };
   if (startupPage) launch.args = [...launch.args ?? [], 'about:blank'];
-  return { client: logProtocol(await launchDirect(launch, signal), settings.logger), settings };
+  return { client: logProtocol(await openOutside(launch, signal), settings.logger), settings };
 }
+
+/** Opens a browser outside the running test or hook, because later events, such as popups, would stop with it. */
+const openOutside = (options, signal) => runtime.exit(() => launchDirect(options, signal));
 
 async function openConnection(endpoint, options, silent) {
   const timeout = operationTimeout(options.timeout);
@@ -1229,7 +1234,7 @@ async function openConnection(endpoint, options, silent) {
   let probing = false;
   const abort = () => { void client.close(); };
   try {
-    client = await launchDirect({ cdpUrl: endpoint, timeout: baseTimeout && Math.max(baseTimeout, timeout), headers: options.headers, adaptTransport: options.adaptTransport }, signal);
+    client = await openOutside({ cdpUrl: endpoint, timeout: baseTimeout && Math.max(baseTimeout, timeout), headers: options.headers, adaptTransport: options.adaptTransport }, signal);
     signal.throwIfAborted();
     signal.addEventListener('abort', abort, { once: true });
     probing = true;

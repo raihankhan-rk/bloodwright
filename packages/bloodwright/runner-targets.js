@@ -48,7 +48,12 @@ class TargetWatcher {
       void this.client.send('Runtime.runIfWaitingForDebugger', {}, sessionId).then(release, release);
     } else if (type === 'service_worker') context.serviceWorker({ sessionId, url });
     else if (openerId) {
-      const created = page => { this.#opening.set(targetId, page); };
+      const created = page => {
+        this.#opening.set(targetId, page);
+        page.closedSignal.addEventListener('abort', () => {
+          for (const [id, owner] of this.#early) if (owner === page) this.#early.delete(id);
+        }, { once: true });
+      };
       void context.popup({ targetId, sessionId, openerId, url, created }).finally(() => this.#opening.delete(targetId));
     }
     else if (this.#waiting.has(targetId)) {

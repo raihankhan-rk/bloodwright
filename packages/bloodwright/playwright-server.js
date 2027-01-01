@@ -71,7 +71,7 @@ export async function playwrightServerTransport(inner) {
       const error = message.error?.error ?? message.error;
       if (error) waiting?.reject(Object.assign(new Error(error.message), { code: error.code }));
       else waiting?.resolve(message.result);
-    } else if (method === '__create__') objects.set(params.guid, params);
+    } else if (method === '__create__' && !tunnel) objects.set(params.guid, params);
     else if (tunnel && guid === tunnel.guid) {
       if (method === 'event' && params.method === 'Target.receivedMessageFromTarget' && params.params.sessionId === tunnel.sessionId) {
         handlers?.message(params.params.message);

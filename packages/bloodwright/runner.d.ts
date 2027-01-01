@@ -19,10 +19,14 @@ interface Finders {
 
 type MouseButton = 'left' | 'right' | 'middle';
 interface MouseOptions { button?: MouseButton; clickCount?: number }
-interface LocatorPointerOptions extends Timed {
+interface ActionOptions extends Timed { signal?: AbortSignal }
+interface LocatorPointerOptions extends ActionOptions {
   modifiers?: readonly ('Alt' | 'Control' | 'ControlOrMeta' | 'Meta' | 'Shift')[];
   position?: { x: number; y: number };
   trial?: boolean;
+  /** Skips the checks that wait for the element to be ready. */
+  force?: boolean;
+  scroll?: 'auto' | 'none';
 }
 interface Mouse {
   move(x: number, y: number, options?: { steps?: number }): Promise<void>;
@@ -441,41 +445,41 @@ export class Locator implements Finders {
   filter(options: { hasText: Text }): Locator;
   click(options?: LocatorPointerOptions & MouseOptions & { delay?: number }): Promise<void>;
   dblclick(options?: LocatorPointerOptions & { button?: MouseButton; delay?: number }): Promise<void>;
-  dispatchEvent(type: string, eventInit?: Record<string, unknown>, options?: Timed): Promise<void>;
+  dispatchEvent(type: string, eventInit?: Record<string, unknown>, options?: ActionOptions): Promise<void>;
   hover(options?: LocatorPointerOptions): Promise<void>;
-  focus(options?: Timed): Promise<void>;
-  boundingBox(options?: Timed): Promise<{ x: number; y: number; width: number; height: number } | null>;
-  scrollIntoViewIfNeeded(options?: Timed): Promise<void>;
+  focus(options?: ActionOptions): Promise<void>;
+  boundingBox(options?: ActionOptions): Promise<{ x: number; y: number; width: number; height: number } | null>;
+  scrollIntoViewIfNeeded(options?: ActionOptions): Promise<void>;
   evaluate<Result, Element = any>(fn: (element: Element) => Result): Promise<Awaited<Result>>;
   evaluate<Result, Arg, Element = any>(
-    fn: (element: Element, arg: Arg) => Result, arg: Arg, options?: Timed
+    fn: (element: Element, arg: Arg) => Result, arg: Arg, options?: ActionOptions
   ): Promise<Awaited<Result>>;
   evaluateHandle<Result, Element = any>(fn: (element: Element) => Result): Promise<HandleFor<Result>>;
   evaluateHandle<Result, Arg, Element = any>(
     fn: (element: Element, arg: Unboxed<Arg>) => Result, arg: Arg, options?: Timed
   ): Promise<HandleFor<Result>>;
-  elementHandle(options?: Timed): Promise<ElementHandle>;
+  elementHandle(options?: ActionOptions): Promise<ElementHandle>;
   elementHandles(): Promise<ElementHandle[]>;
   evaluateAll<Result, Element = any>(fn: (elements: Element[]) => Result): Promise<Awaited<Result>>;
   evaluateAll<Result, Arg, Element = any>(fn: (elements: Element[], arg: Arg) => Result, arg: Arg): Promise<Awaited<Result>>;
-  fill(value: string, options?: Timed): Promise<void>;
-  type(text: string, options?: Timed): Promise<void>;
-  pressSequentially(text: string, options?: Timed & { delay?: number }): Promise<void>;
-  press(key: string, options?: Timed): Promise<void>;
-  setInputFiles(files: string | readonly string[] | FilePayload | readonly FilePayload[], options?: Timed): Promise<void>;
+  fill(value: string, options?: ActionOptions & { force?: boolean }): Promise<void>;
+  type(text: string, options?: ActionOptions & { delay?: number }): Promise<void>;
+  pressSequentially(text: string, options?: ActionOptions & { delay?: number }): Promise<void>;
+  press(key: string, options?: ActionOptions & { delay?: number }): Promise<void>;
+  setInputFiles(files: string | readonly string[] | FilePayload | readonly FilePayload[], options?: ActionOptions): Promise<void>;
   check(options?: LocatorPointerOptions): Promise<void>;
   uncheck(options?: LocatorPointerOptions): Promise<void>;
-  selectOption(values: SelectOption | readonly SelectOption[], options?: Timed): Promise<string[]>;
-  textContent(options?: Timed): Promise<string | null>;
-  innerText(options?: Timed): Promise<string>;
-  innerHTML(options?: Timed): Promise<string>;
-  inputValue(options?: Timed): Promise<string>;
-  getAttribute(name: string, options?: Timed): Promise<string | null>;
+  selectOption(values: SelectOption | readonly SelectOption[], options?: ActionOptions & { force?: boolean }): Promise<string[]>;
+  textContent(options?: ActionOptions): Promise<string | null>;
+  innerText(options?: ActionOptions): Promise<string>;
+  innerHTML(options?: ActionOptions): Promise<string>;
+  inputValue(options?: ActionOptions): Promise<string>;
+  getAttribute(name: string, options?: ActionOptions): Promise<string | null>;
   count(): Promise<number>;
   all(): Promise<Locator[]>;
   allTextContents(): Promise<string[]>;
   isVisible(): Promise<boolean>;
-  waitFor(options?: Timed & { state?: 'attached' | 'detached' | 'hidden' | 'visible' }): Promise<void>;
+  waitFor(options?: ActionOptions & { state?: 'attached' | 'detached' | 'hidden' | 'visible' }): Promise<void>;
 }
 
 export class FrameLocator implements Finders {

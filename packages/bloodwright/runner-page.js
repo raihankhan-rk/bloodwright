@@ -23,6 +23,7 @@ import { PageWebSockets } from './runner-websocket.js';
 import { Worker } from './runner-worker.js';
 import { Coverage } from './runner-coverage.js';
 import { WebMCP } from './runner-webmcp.js';
+import { Screencast } from './runner-screencast.js';
 import { WebStorage } from './runner-web-storage.js';
 import { watchTargets } from './runner-targets.js';
 import { hasFrameSelector, inspectAcrossFrames } from './runner-frames.js';
@@ -1620,6 +1621,7 @@ export class Page extends DirectPage {
   #documentScripts = new Set();
   #locatorHandlers = new Set();
   #locatorHandlerRun;
+  #screencast;
 
   constructor(client, targetId, options, getScope, contextRoutes) {
     super(client, targetId);
@@ -1915,6 +1917,12 @@ export class Page extends DirectPage {
   }
 
   get clock() { return this.#clock; }
+  get screencast() {
+    this.#tainted = true;
+    return this.#screencast ??= new Screencast(this, (method, params) => super.send(method, params));
+  }
+  video() { return this.#screencast?.video ?? null; }
+  closeRecordings() { return this.#screencast?.close(); }
   get signal() { return this.getScope()?.signal; }
 
   async trackStep(label, action) {
@@ -1986,6 +1994,26 @@ export class Page extends DirectPage {
     return page;
   }
 
+  /** Resets a page for reuseContext and returns its new session. The browser undoes what the old session set when it detaches. */
+  static async resetForReuse(client, browserContextId, targetId, oldSessions, origins) {
+    await Promise.allSettled(oldSessions.map(sessionId => client.send('Target.detachFromTarget', { sessionId })));
+    const targets = watchTargets(client);
+    const attached = targets.session(targetId);
+    await client.send('Target.attachToTarget', { targetId, flatten: true });
+    const sessionId = await attached;
+    const otherPages = async () => (await client.send('Target.getTargets')).targetInfos
+      .filter(target => target.type === 'page' && target.browserContextId === browserContextId && target.targetId !== targetId);
+    await Promise.allSettled((await otherPages()).map(({ targetId }) => client.send('Target.closeTarget', { targetId })));
+    for (let tries = 0; (await otherPages()).length; tries++) {
+      if (tries === 100) throw new Error('A page of the previous test did not close');
+      await delay(10);
+    }
+    await client.send('Page.enable', {}, sessionId);
+    await client.send('Page.setLifecycleEventsEnabled', { enabled: true }, sessionId);
+    await Page.resetForRecycle(client, browserContextId, targetId, sessionId, targetId, origins, { keepName: true });
+    return sessionId;
+  }
+
   static async resetForRecycle(client, browserContextId, targetId, sessionId, frameId, origins = [], { keepName = false } = {}) {
     let currentFrameId = frameId;
     const { promise: loaded, resolve: onLoaded, reject: onLoadErr } = Promise.withResolvers();
@@ -2051,7 +2079,7 @@ export class Page extends DirectPage {
         ];
         const results = await runBatch(clearBatch);
         const targets = results.at(-1)?.targetInfos ?? [];
-        const ctxTargets = targets.filter(t => t.browserContextId === browserContextId && t.type !== 'browser_ui');
+        const ctxTargets = targets.filter(t => t.browserContextId === browserContextId && (keepName ? t.type === 'page' : t.type !== 'browser_ui'));
         if (ctxTargets.length !== 1 || ctxTargets[0].targetId !== targetId || ctxTargets[0].type !== 'page') {
           throw new Error('BrowserContext had unexpected targets during recycle');
         }
@@ -2114,7 +2142,9 @@ export class Page extends DirectPage {
   async close({ reason } = {}) {
     this.closeReason ??= reason;
     this.#tainted = true;
-    return this.#closeContext ? this.#closeContext() : super.close();
+    if (this.#closeContext) return this.#closeContext();
+    try { await this.closeRecordings(); }
+    finally { if (!this.isClosed()) await super.close(); }
   }
 
   async [Symbol.asyncDispose]() { await this.close(); }
@@ -2201,7 +2231,24 @@ export class Page extends DirectPage {
 
   send(method, params) {
     this.signal?.throwIfAborted();
+    if (this.#screencast?.decorating) {
+      const annotation = this.#annotateInput(method, params);
+      if (annotation) return annotation.then(() => super.send(method, params));
+    }
     return super.send(method, params);
+  }
+
+  #annotateInput(method, params) {
+    if (method === 'Input.dispatchMouseEvent' && params.type === 'mousePressed') {
+      return this.#screencast.annotate('Click', { x: params.x, y: params.y });
+    }
+    if (method === 'Input.dispatchTouchEvent' && params.type === 'touchStart') {
+      return this.#screencast.annotate('Tap', params.touchPoints[0]);
+    }
+    if (method === 'Input.dispatchKeyEvent' && ['rawKeyDown', 'keyDown'].includes(params.type)) {
+      return this.#screencast.annotate('Press ' + params.key);
+    }
+    if (method === 'Input.insertText') return this.#screencast.annotate('Insert text');
   }
 
   route(...args) {
@@ -2230,11 +2277,18 @@ export class Page extends DirectPage {
 
   sendBatch(commands) {
     this.signal?.throwIfAborted();
+    if (this.#screencast?.decorating) {
+      for (const [method, params] of commands) {
+        const annotation = this.#annotateInput(method, params);
+        if (annotation) return annotation.then(() => super.sendBatch(commands));
+      }
+    }
     return super.sendBatch(commands);
   }
 
   dispose() {
     if (this.isClosed()) return;
+    void this.closeRecordings()?.catch(() => {});
     this.#traffic.dispose();
     this.routing.dispose();
     super.dispose();

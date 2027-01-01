@@ -6,6 +6,7 @@ import {
   stringMatching, stringNotContaining, stringNotMatching, getUtils, validateMatcherResult,
 } from './runner-expect-library.js';
 import { assertions } from './runner-config.js';
+import { toMatchSnapshot } from './runner-snapshots.js';
 import { webMatchers } from './runner-web-expect.js';
 
 const packageDirectory = fileURLToPath(new URL('.', import.meta.url));
@@ -106,6 +107,7 @@ async function toPass(callback, options = {}) {
 const asyncMatchers = { ...webMatchers, toPass };
 const builtinMatchers = {
   ...valueMatchers,
+  toMatchSnapshot,
   toThrow: createThrowMatcher('toThrow'),
   toThrowError: createThrowMatcher('toThrowError'),
   ...asyncMatchers,
@@ -120,6 +122,7 @@ function invoke(name, info, matcher, actual, args, promise) {
   const context = {
     customTesters: [], isNot, promise: promise ?? '', get utils() { return getUtils(); }, equals: unsupportedEquals,
     timeout: info.timeout ?? assertions.getStore()?.timeout ?? 5_000,
+    get testInfo() { return getScope()?.info; },
     title: info.message, isSoft: info.isSoft,
   };
   if (!promise) return matcher.call(context, actual, ...args);
@@ -163,6 +166,13 @@ function call(name, info, actual, matcher, args, promise, caller = call) {
   }
   function finish(result) {
     validateMatcherResult(result);
+    if (result.softError) {
+      const testInfo = getScope()?.info;
+      if (testInfo) {
+        if (result.shouldNotRetry) testInfo.canRetry = false;
+        testInfo.record(result.softError);
+      }
+    }
     if (result.pass !== Boolean(info.isNot)) return;
     fail(new ExpectError({ ...result, name, message: getMessage(result.message) }, info.message, trace));
   }

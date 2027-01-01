@@ -171,7 +171,7 @@ C(
   ['a', 'b']
     .map(
       (name) =>
-        `test('${name}', async ({ page, context }) => { const session = await context.newCDPSession(page); log((await session.send('Target.getTargetInfo')).targetInfo.targetId); });`,
+        `test('${name}', async ({ page, context }) => { const session = await context.newCDPSession(page); log((await session.send('Target.getTargetInfo')).targetInfo.targetId); await context.addInitScript(() => {}); await page.setViewportSize({ width: 300, height: 300 }); await context.newPage(); });`,
     )
     .join('\n'),
   (r) => {
@@ -179,6 +179,14 @@ C(
     const [first, second] = r.log.split('\n');
     assert(first && first === second, 'each test got its own page');
   },
+  { use: { reuseContext: true } },
+);
+// Bloodwright clears these between tests on purpose, so this keeps the option at partial. See "Intended differences".
+C(
+  'UseOption.reuseContext#carries-permissions-offline-and-headers',
+  `test('a', async ({ page, context }) => { await context.grantPermissions(['geolocation']); await context.setExtraHTTPHeaders({ 'x-left': '1' }); await context.setOffline(true); });
+test('b', async ({ page, context }) => { log('offline ' + await page.evaluate(() => !navigator.onLine)); await context.setOffline(false); const response = await page.goto(process.env.S + '/a'); log('header ' + (await response.request().allHeaders())['x-left']); log('geolocation ' + await page.evaluate(async () => (await navigator.permissions.query({ name: 'geolocation' })).state)); });`,
+  ok('offline true', 'header 1', 'geolocation granted'),
   { use: { reuseContext: true } },
 );
 E(

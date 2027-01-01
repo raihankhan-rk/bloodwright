@@ -932,6 +932,8 @@ export interface RunnerUseOptions {
   ignoreHTTPSErrors?: boolean;
   httpCredentials?: HTTPCredentials | HTTPCredentials[];
   navigationTimeout?: number;
+  /** Uses a shared browser, as `chromium.connect()` does, instead of launching one. Top-level in the file only. */
+  connectOptions?: ConnectOptions & { wsEndpoint: string };
   /** Browser launch options; replaces the config's launchOptions for the file. Top-level in the file only. */
   launchOptions?: Pick<LaunchOptions, 'args' | 'channel' | 'chromiumSandbox' | 'env' | 'executablePath'
     | 'ignoreDefaultArgs' | 'timeout' | 'headless'> & {
@@ -1016,8 +1018,8 @@ export interface Browser extends AsyncDisposable, EventSource<{ context: Browser
   bind(title: string, options?: { host?: string; port?: number; wsPath?: string }): Promise<{ endpoint: string }>;
   unbind(): Promise<void>;
   close(options?: { reason?: string }): Promise<void>;
-  newContext(options?: Omit<RunnerUseOptions, 'headless' | 'launchOptions' | 'channel'>): Promise<BrowserContext>;
-  newPage(options?: Omit<RunnerUseOptions, 'headless' | 'launchOptions' | 'channel'>): Promise<Page>;
+  newContext(options?: Omit<RunnerUseOptions, 'headless' | 'launchOptions' | 'channel' | 'connectOptions'>): Promise<BrowserContext>;
+  newPage(options?: Omit<RunnerUseOptions, 'headless' | 'launchOptions' | 'channel' | 'connectOptions'>): Promise<Page>;
 }
 export type BrowserLaunchOptions = NonNullable<RunnerUseOptions['launchOptions']> & Pick<RunnerUseOptions, 'channel'>;
 export interface ConnectOptions { headers?: Record<string, string>; slowMo?: number; timeout?: number }
@@ -1043,7 +1045,7 @@ export const chromium: BrowserType & {
   name(): 'chromium';
   launch(options?: RunnerLaunchOptions & BrowserLaunchOptions): Promise<AttachedBrowser>;
   executablePath(): string;
-  launchPersistentContext(userDataDir: string, options?: RunnerLaunchOptions & BrowserLaunchOptions & Omit<RunnerUseOptions, 'launchOptions' | 'channel'>): Promise<BrowserContext>;
+  launchPersistentContext(userDataDir: string, options?: RunnerLaunchOptions & BrowserLaunchOptions & Omit<RunnerUseOptions, 'launchOptions' | 'channel' | 'connectOptions'>): Promise<BrowserContext>;
   launchServer(options?: RunnerLaunchOptions & BrowserLaunchOptions & { host?: string; port?: number; wsPath?: string }): Promise<BrowserServer>;
   /** Connects to a browser that `launchServer()` or `browser.bind()` shares. It cannot connect to a Playwright server. */
   connect(endpoint: string, options?: ConnectOptions): Promise<Browser>;

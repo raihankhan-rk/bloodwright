@@ -12,7 +12,7 @@ import { matchesAriaSnapshot, parseAriaSnapshot } from './runner-aria.js';
 import { debuggable, subtitle } from './runner-debugger.js';
 import { closedMessage, manageListeners, TimeoutError, waitForEvent } from './runner-events.js';
 import { mimeType } from './runner-mime.js';
-import { globUrlMatcher, PageRoutes } from './runner-route.js';
+import { PageRoutes } from './runner-route.js';
 import { userAgentMetadata } from './runner-emulation.js';
 import { answerBinding, bindingChannel, disposable, installBinding } from './runner-bindings.js';
 import { Clock } from './runner-clock.js';
@@ -26,8 +26,9 @@ import { WebMCP } from './runner-webmcp.js';
 import { WebStorage } from './runner-web-storage.js';
 import { watchTargets } from './runner-targets.js';
 import { hasFrameSelector, inspectAcrossFrames } from './runner-frames.js';
-import { insertScriptTag } from './runner-navigation.js';
-import { createHandle, elementHandles, Frame, thrown } from './runner-handles.js';
+import { elementScreenshot } from './runner-screenshot.js';
+import { insertScriptTag, urlMatcher } from './runner-navigation.js';
+import { createHandle, ElementHandle, elementHandles, Frame, thrown } from './runner-handles.js';
 import { argumentSource, decodeResult, encodeArgument, functionSource, remoteValue, resultSource } from './runner-serialize.js';
 
 function buildMotionTrackerSource(ev) {
@@ -344,7 +345,7 @@ export async function poll(probe, timeout, message, signal, strict = false) {
   throw new TimeoutError(typeof message === 'function' ? message() : message);
 }
 
-async function inspect({ selectors, operation, value, remaining, previous, motionEv, readKey, position, frame, engineCount, force, scroll }) {
+async function inspect({ selectors, operation, value, remaining, previous, motionEv, readKey, position, frame, engineCount, force, scroll }, element) {
   const normalize = text => String(text ?? '').replace(/\s+/g, ' ').trim();
   const match = (text, query) => {
     text = normalize(text);
@@ -474,6 +475,48 @@ async function inspect({ selectors, operation, value, remaining, previous, motio
   const enabled = el => !el.matches(':disabled') && !el.closest('[aria-disabled="true"]');
   const checked = el => el.matches(':checked') || el.getAttribute('aria-checked') === 'true';
   const shadowParent = el => el.parentElement ?? el.getRootNode().host;
+  /** The control that a label or the content of a button stands for. */
+  function controlOf(el) {
+    const own = node => node.matches('input,textarea,select') || node.isContentEditable;
+    if (own(el)) return el;
+    const target = el.closest('button,[role=button],[role=checkbox],[role=radio]') ?? el;
+    return own(target) || target.matches('a,button,[role=link],[role=button],[role=checkbox],[role=radio]')
+      ? target : target.closest('label')?.control ?? target;
+  }
+  async function elementState(el, state) {
+    if (!el.isConnected) {
+      if (state === 'hidden' || state === 'stable') return true;
+      throw detached();
+    }
+    if (state === 'visible') return visible(el);
+    if (state === 'hidden') return !visible(el);
+    if (state === 'stable') {
+      const { setTimeout, requestAnimationFrame } = globalThis[Symbol.for('bloodwright.clock')]?.native ?? globalThis;
+      const target = el.nodeType === Node.ELEMENT_NODE ? el : el.parentElement;
+      const rect = () => JSON.stringify(target.getBoundingClientRect());
+      // A page that renders no frames would never answer.
+      const frame = () => new Promise(resolve => { requestAnimationFrame(() => resolve(true)); setTimeout(resolve, 500); });
+      if (!await frame()) return false;
+      const before = rect();
+      return Boolean(await frame()) && rect() === before;
+    }
+    el = controlOf(el);
+    if (state === 'enabled') return enabled(el);
+    if (state === 'disabled') return !enabled(el);
+    const elementRole = role(el);
+    if (state === 'checked') {
+      if (el.matches('input:is([type=checkbox],[type=radio])')) return el.checked;
+      if (!['checkbox', 'menuitemcheckbox', 'option', 'radio', 'switch', 'menuitemradio', 'treeitem'].includes(elementRole)) {
+        throw new Error('Not a checkbox or radio button');
+      }
+      return el.getAttribute('aria-checked') === 'true';
+    }
+    if (el.matches('input,textarea,select')) return enabled(el) && !el.hasAttribute('readonly');
+    if (['checkbox', 'combobox', 'grid', 'gridcell', 'listbox', 'radiogroup', 'slider', 'spinbutton', 'textbox', 'columnheader', 'rowheader',
+      'searchbox', 'switch', 'treegrid'].includes(elementRole)) return enabled(el) && el.getAttribute('aria-readonly') !== 'true';
+    if (el.isContentEditable) return enabled(el);
+    throw new Error('Element is not an <input>, <textarea>, <select> or [contenteditable] and does not have a role allowing [aria-readonly]');
+  }
   function queryOpenRoots(root, query) {
     const matches = [...root.querySelectorAll(query)];
     function appendShadow(host) {
@@ -484,6 +527,7 @@ async function inspect({ selectors, operation, value, remaining, previous, motio
     return matches;
   }
   const needsEngines = Symbol('needs engines');
+  const detached = () => new Error('Element is not attached to the DOM');
   function queryEngine(part, nodes, root) {
     if (inspect.engines?.count !== engineCount) throw needsEngines;
     return inspect.engines.queryPart(part, nodes, root);
@@ -510,7 +554,12 @@ async function inspect({ selectors, operation, value, remaining, previous, motio
     let nodes = [root];
     for (const selector of selectors) {
       const { kind, query, index, name, includeHidden, level } = selector;
-      if (kind === 'or') {
+      if (kind === 'element') {
+        if (operation === 'state' && selectors.length > 1 && !element.isConnected) throw detached();
+        if (selectors.length > 1 && !element.querySelectorAll) throw new Error('Node is not queryable.');
+        nodes = [root = element];
+      }
+      else if (kind === 'or') {
         nodes = [...new Set([...nodes, ...select(query)])].sort((a, b) => {
           if (a === b) return 0;
           if (a.ownerDocument !== b.ownerDocument) {
@@ -575,6 +624,16 @@ async function inspect({ selectors, operation, value, remaining, previous, motio
   }
   const removed = operation !== 'count' && nodes.length && selectors.find(({ part }) => part?.name.endsWith(':light'));
   if (removed) throw new Error('"' + removed.part.name + '" selector is not supported');
+  // As in Playwright, a handle still gives access to an element that was removed, and acts on the parent of a text node.
+  if (selectors.at(-1)?.kind === 'element' && !['elements', 'element', 'count'].includes(operation)) {
+    const reads = ['read', 'state', 'file-input'].includes(operation);
+    if (element.nodeType !== Node.ELEMENT_NODE && readKey !== 'box' && value !== 'stable') {
+      if (reads) throw new Error('Node is not queryable.');
+      if (operation === 'focus') throw new Error('Node is not an element');
+      nodes = [element.parentElement];
+    }
+    if (!reads && !nodes[0]?.isConnected) throw detached();
+  }
   if (operation === 'elements') return nodes;
   if (operation === 'count') return nodes.length;
   if (operation === 'texts') return nodes.map(textOf);
@@ -621,6 +680,7 @@ async function inspect({ selectors, operation, value, remaining, previous, motio
     return { count: 1, css: style.getPropertyValue(value) || String(style[value] ?? '') };
   }
   if (operation === 'read') {
+    if (readKey === 'elementState') return { count: 1, elementState: await elementState(el, value) };
     if (readKey === 'editable') {
       const control = el.matches('input,textarea,select');
       const content = el.isContentEditable;
@@ -638,9 +698,15 @@ async function inspect({ selectors, operation, value, remaining, previous, motio
     if (readKey === 'innerText') return { count: 1, innerText: el.innerText ?? textOf(el) };
     if (readKey === 'innerHTML') return { count: 1, innerHTML: el.innerHTML };
     const bounds = () => {
-      if (!el.getClientRects().length || styleOf(el).visibility !== 'visible' || (frame && !frame.inBox)) return null;
+      if (el.nodeType === Node.TEXT_NODE) {
+        const range = doc.createRange();
+        range.selectNodeContents(el);
+        el = { getClientRects: () => range.getClientRects(), getBoundingClientRect: () => range.getBoundingClientRect(), parent: el.parentElement };
+      }
+      const source = el.parent ?? el;
+      if (!el.getClientRects().length || styleOf(source).visibility !== 'visible' || (frame && !frame.inBox)) return null;
       const { x, y, width, height } = el.getBoundingClientRect();
-      const [offsetX, offsetY] = frameOffset(el);
+      const [offsetX, offsetY] = frameOffset(source);
       return { x: x + offsetX, y: y + offsetY, width, height };
     };
     if (readKey === 'box') return { count: 1, box: bounds() };
@@ -654,13 +720,28 @@ async function inspect({ selectors, operation, value, remaining, previous, motio
   }
   const blocked = reason => ({ count: 1, reason });
   if (operation === 'selectOption') el = el.closest('label')?.control ?? el;
-  if (operation !== 'hover' && !force && !enabled(el)) return blocked('element disabled');
   if (operation === 'focus') {
     el.focus?.();
-    return el.contains(doc.activeElement) ? { count: 1 } : blocked('element not focusable');
+    return { count: 1 };
   }
+  if (!['hover', 'visible', 'selectText'].includes(operation) && !force && !enabled(el)) return blocked('element disabled');
   if (!force && !visible(el)) return blocked('element not visible');
+  if (operation === 'visible') return { count: 1 };
+  if (operation === 'selectText') {
+    el = controlOf(el);
+    if (el.matches('input,textarea')) el.select();
+    else {
+      const range = doc.createRange();
+      range.selectNodeContents(el);
+      const selection = view.getSelection();
+      selection.removeAllRanges();
+      selection.addRange(range);
+    }
+    el.focus?.();
+    return { count: 1 };
+  }
   if (operation === 'selectOption') {
+    el = controlOf(el);
     if (el.localName !== 'select') throw new Error('Locator does not point to a select element');
     const remaining = new Set(value);
     const selected = [];
@@ -1355,15 +1436,6 @@ function mediaParams({ media, colorScheme, reducedMotion, forcedColors, contrast
   };
 }
 
-/** A function that checks a URL against a glob, RegExp or predicate, or accepts all when there is none. */
-function urlMatcher(url, baseURL) {
-  if (url === undefined || url === '') return () => true;
-  if (typeof url === 'string') return globUrlMatcher(url, baseURL);
-  if (url instanceof RegExp) return href => new RegExp(url).test(href);
-  if (typeof url === 'function') return href => url(new URL(href));
-  throw new TypeError('url: expected a string, RegExp or predicate function');
-}
-
 const contextMedia = ({ colorScheme, reducedMotion, forcedColors, contrast }) =>
   Object.fromEntries(Object.entries({ colorScheme, reducedMotion, forcedColors, contrast }).filter(([, value]) => value !== undefined));
 
@@ -1751,6 +1823,12 @@ export class Page extends DirectPage {
 
   createMainFrame() { return new Frame(this); }
   frames() { return [this.mainFrame(), ...this.#childFrames.values()]; }
+  frame(selector) {
+    const { name, url } = typeof selector === 'string' ? { name: selector } : selector;
+    if (!name && !url) throw new Error('Either name or url matcher should be specified');
+    const matches = name ? undefined : urlMatcher(url, this.options.baseURL);
+    return this.frames().find(frame => name ? frame.name() === name : matches(frame.url())) ?? null;
+  }
   evaluateHandle(expression, arg) { return this.mainFrame().evaluateHandle(expression, arg); }
 
   /** Presses a key or a chord and holds the last key for `delay` milliseconds. */
@@ -2693,6 +2771,19 @@ export class Page extends DirectPage {
   inputValue(selector, options) { return this.#target(selector, options).inputValue(options); }
   getAttribute(selector, name, options) { return this.#target(selector, options).getAttribute(name, options); }
   isVisible(selector, options) { return this.#target(selector, options).isVisible(options); }
+  isHidden(selector, options) { return this.#target(selector, options).isHidden(options); }
+  isChecked(selector, options) { return this.#target(selector, options).isChecked(options); }
+  isDisabled(selector, options) { return this.#target(selector, options).isDisabled(options); }
+  isEditable(selector, options) { return this.#target(selector, options).isEditable(options); }
+  isEnabled(selector, options) { return this.#target(selector, options).isEnabled(options); }
+  innerHTML(selector, options) { return this.#target(selector, options).innerHTML(options); }
+  setChecked(selector, checked, options) { return this.#target(selector, options).setChecked(checked, options); }
+  tap(selector, options) { return this.#target(selector, options).tap(options); }
+
+  async touch({ x, y }, modifiers = this.modifiers) {
+    await this.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: Math.round(x), y: Math.round(y) }], modifiers });
+    await this.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [], modifiers });
+  }
 }
 
 export class Locator {
@@ -2742,7 +2833,8 @@ export class Locator {
     if (signal?.aborted) throw abortError(signal, 'The operation was aborted');
     const [selector] = this.selectors;
     const target = this.selectors.length === 1 && selector.kind === 'css' ? selector.query : this.selectors;
-    return this.page.trackStep('locator(' + JSON.stringify(target) + ').' + method + '()', async step => {
+    const label = this.selectors.at(-1)?.kind === 'element' ? 'elementHandle' : 'locator(' + JSON.stringify(target) + ')';
+    return this.page.trackStep(label + '.' + method + '()', async step => {
       const scope = this.page.signal;
       step.signal = signal && scope ? AbortSignal.any([scope, signal]) : signal ?? scope;
       try { return await action(step); }
@@ -2790,13 +2882,13 @@ export class Locator {
   }
 
   async #click(operation, value, { timeout = this.page.options.timeout, delay: hold = 0, clickCount = 1, button = 'left',
-    modifiers, position, trial = false, force = false, scroll } = {}, step) {
+    modifiers, position, trial = false, force = false, scroll, touch = false } = {}, step) {
     if (![undefined, 'auto', 'none'].includes(scroll)) throw new Error('scroll: expected one of (auto|none)');
     const mask = modifiers === undefined ? this.page.modifiers : modifierMask(modifiers);
     const deadline = hold && timeout ? performance.now() + timeout : Infinity;
     const hit = await this.#retry(async remaining => {
       const state = await this.inspect(operation, value, { position, force, scroll, remaining: Number.isFinite(remaining) ? remaining : undefined });
-      if (!state.point) return state;
+      if (!state.point || touch) return state;
       if (force) {
         await this.page.mouse.move(state.point.x, state.point.y, { modifiers: mask });
         return state;
@@ -2814,6 +2906,10 @@ export class Locator {
     }, timeout, step, !force);
     const { point, fastPipeline } = hit;
     if (!point || trial && !force || operation === 'hover') return;
+    if (touch) {
+      await this.page.touch(point, mask);
+      return;
+    }
     const { mouse } = this.page;
     if (fastPipeline && hold === 0 && (clickCount === 1 || clickCount === 2)) {
       await mouse.click(point.x, point.y, { button, clickCount, fastPipeline: true, modifiers: mask });
@@ -2843,6 +2939,7 @@ export class Locator {
   dblclick(options) { return this.#step('dblclick', step => this.#click('click', undefined, { ...options, clickCount: 2 }, step), options); }
   async dispatchEvent(type, eventInit, options) {
     await this.evaluate((el, { type, eventInit }) => {
+      if (el.nodeType !== Node.ELEMENT_NODE) throw new Error('Node is not queryable.');
       const win = el.ownerDocument.defaultView;
       const constructors = {
         mouse: /^(click|dblclick|auxclick|contextmenu|mouse\w+)$/,
@@ -2905,6 +3002,9 @@ export class Locator {
 
   scrollIntoViewIfNeeded({ timeout = this.page.options.timeout, signal } = {}) {
     return this.#step('scrollIntoViewIfNeeded', async step => {
+      await this.#find('visible', undefined, { timeout }, step);
+      await this.#retry(async () => (await this.inspect('read', 'stable', { readKey: 'elementState' })).elementState
+        ? { count: 1 } : { reason: 'element not stable' }, timeout, step);
       const { objectId, sessionId } = await this.#element('element', undefined, timeout, step);
       try { await this.page.sendTo(sessionId, 'DOM.scrollIntoViewIfNeeded', { objectId }); }
       finally { await this.page.release(objectId, sessionId); }
@@ -3003,11 +3103,26 @@ export class Locator {
       }
     }, options);
   }
+  tap(options) {
+    return this.#step('tap', async step => {
+      // As in Playwright, only a handle can tap in a context without touch.
+      if (!this.page.options.hasTouch && this.selectors.at(-1)?.kind !== 'element') {
+        throw new Error('The page does not support tap. Use hasTouch context option to enable touch support.');
+      }
+      await this.#click('click', undefined, { ...options, touch: true }, step);
+    }, options);
+  }
+  setChecked(checked, options) { return checked ? this.check(options) : this.uncheck(options); }
+  selectText(options) {
+    return this.#step('selectText', async step => { await this.#find('selectText', undefined, options, step); }, options);
+  }
   check(options) { return this.#check(true, options); }
   uncheck(options) { return this.#check(false, options); }
   selectOption(values, options) {
     return this.#step('selectOption', async step => {
-      const criteria = (Array.isArray(values) ? values : [values]).map(value => {
+      const list = values === null ? [] : Array.isArray(values) ? values : [values];
+      if (list.length && list.every(value => value instanceof ElementHandle)) return this.#selectHandles(list, options, step);
+      const criteria = list.map(value => {
         if (typeof value === 'string') return { valueOrLabel: value };
         if (!value || typeof value !== 'object' || Array.isArray(value)) throw new TypeError('Invalid option selector');
         const { value: optionValue, label, index } = value;
@@ -3021,6 +3136,18 @@ export class Locator {
       });
       return (await this.#find('selectOption', criteria, options, step)).values;
     }, options);
+  }
+  async #selectHandles(handles, { timeout = this.page.options.timeout, force } = {}, step) {
+    return (await this.#retry(async () => {
+      const elements = await this.#elements();
+      let criteria;
+      try {
+        // An option of another select gets index -1, which no option has.
+        criteria = await callElement(this.page, elements, ([el], options) => options.map(option => (
+          { index: [...(el?.control ?? el)?.options ?? []].indexOf(option) })), handles);
+      } finally { await this.page.release(elements.objectId, elements.sessionId); }
+      return this.inspect('selectOption', criteria, { force });
+    }, timeout, step)).values;
   }
   #read(method, key, attribute, options) {
     return this.#step(method, async step => (await this.#find('read', attribute, { ...options, readKey: key }, step))[key], options);
@@ -3038,6 +3165,28 @@ export class Locator {
   async all() { return Array.from({ length: await this.count() }, (_, index) => this.nth(index)); }
   allTextContents() { return this.inspect('texts'); }
   async isVisible() { return this.#unique(await this.inspect('state')).visible; }
+  async isHidden() { return !await this.isVisible(); }
+  #state(method, state, options) { return this.#read(method, 'elementState', state, options); }
+  isChecked(options) { return this.#state('isChecked', 'checked', options); }
+  isDisabled(options) { return this.#state('isDisabled', 'disabled', options); }
+  isEditable(options) { return this.#state('isEditable', 'editable', options); }
+  isEnabled(options) { return this.#state('isEnabled', 'enabled', options); }
+
+  /** Waits for an element state, as `ElementHandle.waitForElementState` does. */
+  async waitForState(state, { timeout = this.page.options.timeout, signal } = {}) {
+    await this.#step('waitForElementState', step => poll(
+      async () => (await this.inspect('read', state, { readKey: 'elementState' })).elementState || undefined,
+      timeout, 'Timed out waiting for the element to be ' + state, step.signal,
+    ), { signal });
+  }
+
+  screenshot(options) {
+    return this.#step('screenshot', step => elementScreenshot(this.page, async () => {
+      const { timeout } = options ?? {};
+      await this.scrollIntoViewIfNeeded({ timeout });
+      return (await this.#find('read', undefined, { timeout, readKey: 'box' }, step)).box;
+    }, options), options);
+  }
   async waitFor({ state = 'visible', timeout = this.page.options.timeout, signal } = {}) {
     const predicates = {
       attached: result => result.count === 1, detached: result => result.count === 0,

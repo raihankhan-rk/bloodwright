@@ -464,11 +464,14 @@ test('persists a CLI profile and names click blockers unless forced', live, asyn
     await cli('open', url, '--engine', 'chromium', '--profile', 'sign-in');
     await assert.rejects(cli('open', url, '--profile', 'other'),
       /Cannot change profile on an open session; close it first/);
+    await rm('/tmp/bw-diag.log', { force: true });
     await cli('eval', `localStorage.setItem('bw', 'stored'); document.cookie = 'bw=signed-in; Max-Age=3600; Path=/'`);
     await assert.rejects(cli('click', 'button'), /Cannot click target: obscured by div#cookie-banner\.modal-overlay/);
     assert.equal(await cli('click', 'button', '--force'), 'ok');
     assert.equal(await cli('eval', 'document.querySelector("#cookie-banner").dataset.clicked'), 'yes');
+    console.log('DIAG before', Date.now(), await cli('eval', 'localStorage.getItem("bw")'));
     await pauseStorage(profile);
+    console.log('DIAG paused', Date.now());
     await cli('close');
     assert.equal((await stat(profile)).isDirectory(), true);
 
@@ -476,7 +479,9 @@ test('persists a CLI profile and names click blockers unless forced', live, asyn
       { action: 'open', url, engine: 'chromium', profile: 'sign-in' },
     ])));
     assert.equal(reopened.stepsCompleted, 1);
-    assert.equal(await cli('eval', 'localStorage.getItem("bw")'), 'stored');
+    const seen = await cli('eval', 'localStorage.getItem("bw")');
+    console.log('DIAG', seen === 'stored' ? 'GOOD' : 'LOST', '\n' + await readFile('/tmp/bw-diag.log', 'utf8'));
+    assert.equal(seen, 'stored');
     assert.match(await cli('eval', 'document.cookie'), /\bbw=signed-in\b/);
     await cli('close');
     assert.equal((await stat(profile)).isDirectory(), true);

@@ -478,7 +478,7 @@ async function launchLocal(options, pipeTransport, signal) {
       await once(child, 'spawn');
       signal?.throwIfAborted();
       const [pipeIn, pipeOut] = pipes;
-      return { pid: child.pid, pipeIn, pipeOut, close, startupPage, persistentProfile, engine: browser.engine };
+      return { pid: child.pid, pipeIn, pipeOut, close, startupPage, persistentProfile, profileForDiag: profile, engine: browser.engine };
     }
     while (performance.now() < deadline) {
       signal?.throwIfAborted();
@@ -489,7 +489,7 @@ async function launchLocal(options, pipeTransport, signal) {
       const activePort = await readPort();
       const [port, path = ''] = activePort.trim().split(/\r?\n/);
       const endpoint = (activePort !== previousPort ? localEndpoint(port, path) : undefined) ?? advertised;
-      if (endpoint) return { endpoint, pid: child.pid, close, startupPage, persistentProfile, engine: browser.engine };
+      if (endpoint) return { endpoint, pid: child.pid, close, startupPage, persistentProfile, profileForDiag: profile, engine: browser.engine };
       const poll = new AbortController();
       await Promise.race([
         announced,

@@ -1,3 +1,6 @@
+import { appendFileSync as dl, readdirSync as dr, readFileSync as df } from 'node:fs';
+const D = (...a) => dl('/tmp/bw-diag.log', [Date.now(), ...a].join(' ') + '\n');
+const disk = p => { try { const d = p + '/Default/Local Storage/leveldb/'; return dr(d).map(f => f + ':' + df(d + f).length + (df(d + f, 'latin1').includes('stored') ? '*' : '')).join(','); } catch (e) { return e.code; } };
 import { EventEmitter } from 'node:events';
 import { setTimeout as delay } from 'node:timers/promises';
 import { openRawWebSocketTransport, pipeTransport, webSocketTransport } from './cdp-transport.js';
@@ -246,23 +249,29 @@ export class CDPClient extends EventEmitter {
   // Chrome holds localStorage writes for up to 5 seconds and can quit without saving them. Closing a page queues its
   // writes, and the storage process answers a later command only after saving them.
   async #savePages() {
+    const P = this.#local.profileForDiag;
+    D('start', disk(P));
     await this.send('Target.setDiscoverTargets', { discover: true });
     const pages = new Set((await this.send('Target.getTargets')).targetInfos
       .filter(({ type }) => type === 'page').map(({ targetId }) => targetId));
+    D('pages', JSON.stringify((await this.send('Target.getTargets')).targetInfos.map(t => [t.type, t.url, t.targetId.slice(0, 6)])));
     if (!pages.size) return;
     let forget;
     const closed = new Promise(resolve => {
       forget = targetId => { if (pages.delete(targetId) && !pages.size) resolve(); };
     });
-    this.on('event', ({ method, params }) => { if (method === 'Target.targetDestroyed') forget(params.targetId); });
+    this.on('event', ({ method, params }) => { if (method.startsWith('Target.') || method.startsWith('Inspector.')) D('event', method, JSON.stringify(params).slice(0, 160)); if (method === 'Target.targetDestroyed') forget(params.targetId); });
     // A headed browser quits with its last page, and storage commands need one.
     const { targetId } = await this.send('Target.createTarget', { url: 'about:blank', background: true });
     const { sessionId } = await this.send('Target.attachToTarget', { targetId, flatten: true });
     await Promise.all([...pages].map(id => this.send('Target.closeTarget', { targetId: id }).catch(() => forget(id))));
+    D('closeAcked', disk(P));
     await closed;
+    D('closed', disk(P));
     await this.send('Storage.clearDataForOrigin', {
       origin: 'https://bloodwright.invalid', storageTypes: 'local_storage',
     }, sessionId);
+    D('barrier', disk(P));
   }
 
   async close() {
@@ -273,14 +282,16 @@ export class CDPClient extends EventEmitter {
         const ended = () => limit.abort();
         this.once('disconnect', ended);
         await Promise.race([
-          this.#savePages().catch(() => {}),
+          this.#savePages().catch(e => D('ERROR', e.stack)),
           delay(4000, undefined, { signal: limit.signal }).catch(() => {}),
         ]);
         this.off('disconnect', ended);
         limit.abort();
+        D('browserClose', disk(this.#local.profileForDiag));
         const requested = this.send('Browser.close').catch(() => {});
         try {
           await this.#local.close(true);
+          D('exited', disk(this.#local.profileForDiag));
         } finally {
           this.#finish('CDP client is closed');
           this.#transport.close();

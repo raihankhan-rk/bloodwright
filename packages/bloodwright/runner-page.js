@@ -892,43 +892,22 @@ async function inspect({ selectors, operation, value, remaining, previous, motio
   const canFastClick = view === window && (operation === 'click' || operation === 'check')
     && !scrolled && !animBefore && treeMotion === 1;
   const hoverSafe = canFastClick ? noHoverEffect(el, initial.localPoint) : false;
-  if (canFastClick && hoverSafe) {
-    return finishStability(box(), true, false);
-  }
   const hoverGuardRejected = canFastClick && !hoverSafe;
   const stable = await new Promise(resolve => {
-    const initialBox = (!scrolled && !animBefore && treeMotion === 0 && !hoverGuardRejected && operation === 'click') ? box() : undefined;
     const timer = remaining === undefined ? undefined : internalSt(() => {
       timing.cancelAnimationFrame(frame);
       resolve();
     }, Math.max(0, remaining));
-    const compare = first => {
-      const second = box();
-      if (!sameBox(first, second)) {
-        timing.clearTimeout(timer);
-        resolve(undefined);
-        return;
-      }
-      if (initialBox && hasAnim(el)) {
-        frame = internalRaf(() => {
-          timing.clearTimeout(timer);
-          const third = box();
-          resolve(sameBox(second, third) ? third : undefined);
-        });
-        return;
-      }
-      timing.clearTimeout(timer);
-      resolve(second);
-    };
     let frame = internalRaf(() => {
-      if (initialBox) compare(initialBox);
-      else {
-        const first = box();
-        frame = internalRaf(() => compare(first));
-      }
+      const first = box();
+      frame = internalRaf(() => {
+        timing.clearTimeout(timer);
+        const second = box();
+        resolve(sameBox(first, second) ? second : undefined);
+      });
     });
   });
-  return finishStability(stable, false, hoverGuardRejected);
+  return finishStability(stable, canFastClick && hoverSafe, hoverGuardRejected);
 }
 
 function textQuery(value, exact = false) {

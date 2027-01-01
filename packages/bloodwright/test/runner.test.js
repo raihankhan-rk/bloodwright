@@ -352,6 +352,31 @@ test('runner click waits for the button to settle and rechecks the hit after mov
   assert.match(stdout, /1 passed, 0 failed, 0 skipped/);
 });
 
+test('runner click invokes a handler attached on the first frame after load', live, async (t) => {
+  const { path, root } = await spec(t, `
+    import { expect, test } from '@playwright/test';
+    test('toggles after load', async ({ page }) => {
+      await page.addInitScript(() => {
+        window.firstFrame = window.requestAnimationFrame.bind(window);
+      });
+      await page.goto(new URL('./toggle.html', import.meta.url).href);
+      const button = page.locator('button');
+      await button.click();
+      await expect(button).toContainText('Toggle: true');
+    });
+  `);
+  await writeFile(join(root, 'toggle.html'), `<!doctype html>
+    <button>Toggle: false</button>
+    <script>
+      window.addEventListener('load', () => window.firstFrame(() => queueMicrotask(() => {
+        const button = document.querySelector('button');
+        button.addEventListener('click', () => { button.textContent = 'Toggle: true'; });
+      })));
+    </script>`);
+  const { stdout } = await run(path, '--executable-path', executablePath);
+  assert.match(stdout, /1 passed, 0 failed, 0 skipped/);
+});
+
 test('runner click preserves scroll for a visible target and sends a mouse move before pressing', live, async (t) => {
   const { path } = await spec(t, `
     import assert from 'node:assert/strict';
@@ -523,7 +548,7 @@ test('runner caches the inspector without exposing it to page code', live, async
   assert.match(stdout, /1 passed, 0 failed, 0 skipped/);
 });
 
-test('runner click checks one frame, pipelines a simple press, and rechecks after mouse movement', live, async (t) => {
+test('runner click checks two frames, pipelines a simple press, and rechecks after mouse movement', live, async (t) => {
   const { path } = await spec(t, `
     import assert from 'node:assert/strict';
     import { test } from '@playwright/test';
@@ -549,7 +574,7 @@ test('runner click checks one frame, pipelines a simple press, and rechecks afte
       };
       const button = page.locator('button');
       await button.click();
-      assert.equal(await page.evaluate('window.framesObserved'), 1);
+      assert.equal(await page.evaluate('window.framesObserved'), 2);
       assert.equal(await page.evaluate('window.clicked'), true);
       assert.equal(pipelined, true);
       await button.click({ delay: 1 });

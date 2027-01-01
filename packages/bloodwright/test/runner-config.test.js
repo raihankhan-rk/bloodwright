@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
+import { projectOptions } from '../runner-config.js';
 
 const exec = promisify(execFile);
 const cli = fileURLToPath(new URL('../cli.js', import.meta.url));
@@ -25,6 +26,23 @@ async function fixture(t, files) {
 }
 
 const run = (cwd, ...args) => exec(process.execPath, [cli, 'test', ...args], { cwd, timeout: 30_000 });
+
+test('a single webServer port supplies the default baseURL', () => {
+  const port = { command: 'node server.js', port: 5173 };
+  const url = { command: 'node server.js', url: 'http://localhost:5173/health' };
+  const baseURLs = config => projectOptions(config, process.cwd(), undefined, /\.spec\.js$/)
+    .map(project => project.use.baseURL);
+
+  assert.deepEqual(baseURLs({ webServer: port }), ['http://localhost:5173']);
+  assert.deepEqual(baseURLs({
+    webServer: port,
+    use: { baseURL: 'http://config.example' },
+    projects: [{}, { use: { baseURL: 'http://project.example' } }, { use: { baseURL: undefined } }],
+  }), ['http://config.example', 'http://project.example', undefined]);
+  for (const webServer of [undefined, url, [port], [port, url]]) {
+    assert.deepEqual(baseURLs({ webServer }), [undefined]);
+  }
+});
 
 test('baseURL fixture reflects config, project and suite use', async t => {
   const dir = await fixture(t, {

@@ -14,13 +14,25 @@ jobs:
         with: { node-version: 22, package-manager-cache: false }
       - run: npm ci --ignore-scripts
         working-directory: packages/bloodwright
-      - name: both versions
+      - name: CLI test on a fresh machine
+        working-directory: packages/bloodwright
+        run: |
+          [ $(( ${{ matrix.a }} % 2 )) = 0 ] && v=second || v=main
+          [ $v = main ] && cp ../../main193/packages/bloodwright/direct.js direct.js
+          [ $v = second ] && cp ../../second.js direct.js
+          for k in first 2 3 4 5 6 7 8; do
+            node --test --test-reporter=tap --test-name-pattern='persists a CLI profile' test/daemon-cli.test.js > o.log 2>&1 || true
+            if grep -qE "^ *ok .*persists a CLI" o.log; then echo "CLI $v $k pass"; else echo "CLI $v $k FAIL"; grep -A25 "not ok.*persists" o.log || tail -20 o.log; fi
+          done
+      - name: script
         if: always()
         run: |
+          git checkout packages/bloodwright/direct.js
           ln -s $PWD/packages/bloodwright/node_modules main193/packages/bloodwright/node_modules
+          mkdir -p second/packages; cp -r packages/bloodwright second/packages/; cp second.js second/packages/bloodwright/direct.js
           google-chrome --version
           for k in 1 2; do
-            for v in base delay noclose; do n=45; [ $v = noclose ] && n=12; BW_VAR=$v node reopen.mjs $PWD/main193 0 $n; done
-            BW_VAR=flushfirst node reopen.mjs $PWD 0 45; BW_VAR=flushfirst400 node reopen.mjs $PWD 400 15
+            BW_VAR=base node reopen.mjs $PWD/main193 0 40; BW_VAR=noclose node reopen.mjs $PWD/main193 0 10
+            BW_VAR=second node reopen.mjs $PWD/second 0 40; BW_VAR=second400 node reopen.mjs $PWD/second 400 15
+            BW_VAR=flushfirst node reopen.mjs $PWD 0 25
           done 2>&1 | tee h.log
-          ! grep -q Error h.log

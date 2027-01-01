@@ -16,6 +16,7 @@ import { closedMessage, waitForEvent } from './runner-events.js';
 import { setExpectScope } from './runner-expect.js';
 import { checkHeaders, DownloadStore, initScriptSource, Page } from './runner-page.js';
 import { Routes } from './runner-route.js';
+import { contextProxyParams } from './runner-proxy.js';
 import { APIRequestContext, createRequestContext, request } from './runner-request.js';
 import { applyStorageState, saveStorageState } from './runner-storage.js';
 import { canIgnoreUse, checkChoices, checkContextOptions, contextTimeouts, launchSettings, mergeUse } from './runner-options.js';
@@ -152,7 +153,7 @@ function createTest(fixtures = new Map()) {
         'headless', 'timezoneId', 'isMobile', 'javaScriptEnabled', 'defaultBrowserType', 'ignoreHTTPSErrors',
         'geolocation', 'permissions', 'userAgent', 'locale', 'offline', 'deviceScaleFactor', 'hasTouch', 'screen',
         'httpCredentials', 'navigationTimeout', 'actionTimeout', 'acceptDownloads', 'bypassCSP', 'contrast', 'forcedColors',
-        'locateOnlyVisible', 'serviceWorkers', 'reuseContext', 'contextOptions'].includes(key);
+        'locateOnlyVisible', 'serviceWorkers', 'reuseContext', 'contextOptions', 'proxy'].includes(key);
       const ignorable = optionKey ? undefined : canIgnoreUse(key, value);
       if (ignorable && !isBuiltIn) continue;
       if (ignorable === false || !isBuiltIn && !optionKey) {
@@ -543,7 +544,7 @@ function checkGeolocation(value) {
 }
 
 // A recycled page keeps its emulation, so a context with one of these gets a page of its own.
-const ownPageOptions = ['storageState', 'extraHTTPHeaders', 'geolocation', 'permissions', 'locale', 'httpCredentials'];
+const ownPageOptions = ['storageState', 'extraHTTPHeaders', 'geolocation', 'permissions', 'locale', 'httpCredentials', 'proxy'];
 const canRecycleOptions = options => ownPageOptions.every(key => options[key] === undefined) && options.javaScriptEnabled !== false
   && !options.ignoreHTTPSErrors && !options.offline && !options.bypassCSP && options.serviceWorkers !== 'block';
 
@@ -562,7 +563,7 @@ async function createRunnerContext(client, browserValue, settings, activeDownloa
 } = {}) {
   let geolocation = checkGeolocation(settings.geolocation);
   const { frameId } = slot ? await slot.ready : {};
-  const { browserContextId } = slot ?? await client.send('Target.createBrowserContext', { disposeOnDetach: true });
+  const { browserContextId } = slot ?? await client.send('Target.createBrowserContext', { disposeOnDetach: true, ...contextProxyParams(settings.proxy) });
   const getScope = () => runtime.getStore();
   const pages = new Set();
   const livePages = () => [...pages].filter(page => !page.isClosed());
@@ -901,7 +902,7 @@ async function executeWorker(units, options, workerIndex, shutdown, report, shar
   async function newContext(browser, headless, pageOptions, contextOptions) {
     const client = await getBrowser(headless);
     const settings = { engine: options.engine, executablePath: options.executablePath, ...pageOptions,
-      ...contextTimeouts({ timeout, ...pageOptions }) };
+      proxy: pageOptions.proxy ?? options.use?.launchOptions?.proxy, ...contextTimeouts({ timeout, ...pageOptions }) };
     return { ...await createRunnerContext(client, browser, settings, activeDownloads, contextOptions), headless };
   }
   let closeError;
@@ -990,8 +991,8 @@ async function executeWorker(units, options, workerIndex, shutdown, report, shar
           if (worker) throw new Error('Worker fixture cannot depend on test fixture: ' + name);
           let instance = cache.get('request');
           if (!instance) {
-            const { baseURL, extraHTTPHeaders, storageState, userAgent, ignoreHTTPSErrors, httpCredentials } = pageOptions;
-            const value = createRequestContext({ baseURL, extraHTTPHeaders, storageState, userAgent, ignoreHTTPSErrors, httpCredentials }, () => runtime.getStore()?.signal);
+            const { baseURL, extraHTTPHeaders, storageState, userAgent, ignoreHTTPSErrors, httpCredentials, proxy = options.use?.launchOptions?.proxy } = pageOptions;
+            const value = createRequestContext({ baseURL, extraHTTPHeaders, storageState, userAgent, ignoreHTTPSErrors, httpCredentials, proxy }, () => runtime.getStore()?.signal);
             instance = { value, close: async () => (await value.catch(() => {}))?.dispose() };
             cache.set('request', instance);
             instances.push(instance);

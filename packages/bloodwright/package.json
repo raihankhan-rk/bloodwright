@@ -94,6 +94,7 @@
     "runner.js",
     "runner.d.ts",
     "runner-loader.js",
+    "runner-proxy.js",
     "runner-aria.js",
     "runner-clock.js",
     "runner-expect.js",

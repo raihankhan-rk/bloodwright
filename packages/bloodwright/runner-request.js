@@ -5,6 +5,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { createBrotliDecompress, createGunzip, createUnzip } from 'node:zlib';
 import { getDomain } from 'tldts';
 import { operationTimeout } from './launcher.js';
+import { proxyAgent } from './runner-proxy.js';
 import { findCredentials } from './runner-route.js';
 import { writeStorageState } from './runner-storage.js';
 
@@ -101,10 +102,10 @@ async function requestBody({ data, form, multipart }, headers) {
   return body;
 }
 
-function send(url, { method, headers, body, signal, ignoreHTTPSErrors }) {
+function send(url, { method, headers, body, signal, ignoreHTTPSErrors, proxy }) {
   return new Promise((resolve, reject) => {
     const transport = url.protocol === 'https:' ? httpsRequest : httpRequest;
-    const req = transport(url, { method, headers: Object.fromEntries(headers), signal,
+    const req = transport(url, { method, headers: Object.fromEntries(headers), signal, agent: proxyAgent(proxy, url),
       rejectUnauthorized: !ignoreHTTPSErrors }, res => {
       const decoder = method === 'HEAD' || [204, 205, 304].includes(res.statusCode) || res.headers['content-length'] === '0'
         ? undefined : Object.hasOwn(decoders, res.headers['content-encoding']) && decoders[res.headers['content-encoding']]();
@@ -218,7 +219,7 @@ export class APIRequestContext {
         const matching = cookies.filter(cookie => matchesCookie(url, cookie)).sort((a, b) => b.path.length - a.path.length);
         if (matching.length) outgoing.set('cookie', matching.map(({ name, value }) => name + '=' + value).join('; '));
       }
-      const { res, body: bytes } = await send(url, { method, headers: outgoing, body, signal,
+      const { res, body: bytes } = await send(url, { method, headers: outgoing, body, signal, proxy: this.#options.proxy,
         ignoreHTTPSErrors: options.ignoreHTTPSErrors ?? this.#options.ignoreHTTPSErrors }).catch(async error => {
         if (error.code !== 'ECONNRESET' || retries >= maxRetries) throw error;
         await delay(Math.min(250 * 2 ** retries++, 2_147_483_647), undefined, { signal });

@@ -6,11 +6,11 @@ const isDefault = (value, fallback) => value === undefined || value === fallback
 
 const shared = { repeatEach: 1, respectGitIgnore: false };
 // Browser context options that have no effect yet, under `use`, `use.contextOptions` and browser.newContext().
-const context = { clientCertificates: [], proxy: undefined };
+const context = { clientCertificates: [] };
 const contextOutput = { logger: undefined, recordHar: undefined, recordVideo: undefined };
 const errors = {
   use: { ...context, browserName: 'chromium', connectOptions: undefined, defaultBrowserType: 'chromium', testIdAttribute: 'data-testid' },
-  launch: { proxy: undefined, slowMo: 0 },
+  launch: { slowMo: 0 },
   config: { ...shared, build: undefined, failOnFlakyTests: false, globalSetup: undefined, globalTeardown: undefined, globalTimeout: 0,
     maxFailures: 0, retryStrategy: undefined, shard: null, tag: [], tsconfig: undefined },
   project: { ...shared, dependencies: [], teardown: undefined, webServer: undefined, workers: undefined },

@@ -573,6 +573,7 @@ Page.once
 Page.opener
 Page.pageErrors
 Page.pause
+Page.pdf
 Page.pickLocator
 Page.press
 Page.reload
@@ -585,6 +586,7 @@ Page.requests
 Page.route
 Page.routeFromHAR
 Page.routeWebSocket
+Page.screenshot
 Page.selectOption
 Page.setChecked
 Page.setContent
@@ -789,6 +791,7 @@ UseOption.bypassCSP
 UseOption.channel
 UseOption.clientCertificates
 UseOption.colorScheme
+UseOption.connectOptions
 UseOption.contextOptions
 UseOption.contrast
 UseOption.defaultBrowserType

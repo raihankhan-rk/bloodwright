@@ -108,6 +108,7 @@ interface PageEvents {
   domcontentloaded: Page;
   load: Page;
   framenavigated: { url(): string };
+  response: Response;
   console: { type(): string; text(): string; page(): Page };
   pageerror: Error;
   dialog: {
@@ -165,6 +166,10 @@ export class Page implements Finders {
   setViewportSize(size: { width: number; height: number }): Promise<void>;
   addInitScript<Arg>(script: InitScript<Arg>, arg?: Arg): Promise<void>;
   waitForTimeout(timeout: number): Promise<void>;
+  waitForResponse(
+    urlOrPredicate: string | RegExp | ((response: Response) => boolean | Promise<boolean>),
+    options?: Timed
+  ): Promise<Response>;
   waitForEvent<Event extends keyof PageEvents>(
     event: Event, options?: EventPredicate<PageEvents[Event]> | (Timed & { predicate?: EventPredicate<PageEvents[Event]> })
   ): Promise<PageEvents[Event]>;
@@ -292,6 +297,7 @@ interface Assertions {
   toBeFalsy(): void;
   toMatch(value: Text): void;
   toHaveLength(length: number): void;
+  toHaveProperty(keyPath: string | readonly string[], value?: unknown): void;
   toBeNull(): void;
   toBeDefined(): void;
   toBeUndefined(): void;

@@ -79,6 +79,19 @@ test('runner arrayContaining matches an unordered subset with nested matchers', 
   assert.throws(() => expect(['Customer account']).toEqual(expect.arrayContaining('Customer')), TypeError);
 });
 
+test('toHaveProperty checks nested paths and optional values', () => {
+  const value = { ok: true, data: { items: [{ id: 1, tags: ['a'] }] } };
+  expect(value).toHaveProperty('ok');
+  expect(value).toHaveProperty('data.items[0].id', 1);
+  expect(value).toHaveProperty(['data', 'items', '0', 'tags', '0'], 'a');
+  expect(value).toHaveProperty('data.items[0]', { id: 1, tags: ['a'] });
+  expect(value).not.toHaveProperty('missing');
+  expect(value).not.toHaveProperty('data.items[1]');
+  expect(value).not.toHaveProperty('ok', false);
+  expect(null).not.toHaveProperty('ok');
+  assert.throws(() => expect(value).toHaveProperty('ok', false), /toHaveProperty/);
+  assert.throws(() => expect(value).not.toHaveProperty('ok', true), /not toHaveProperty/);
+});
 test('runner resolves extensionless spec imports and runs nested steps', async (t) => {
   const { path, root } = await spec(t, `
     import assert from 'node:assert/strict';

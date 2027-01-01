@@ -1264,6 +1264,7 @@ export class Page extends DirectPage {
   #childRuntimeEnabled = new Set();
   #network;
   #requests = new Map();
+  #pendingResponses = new Map();
   #networkLoader;
   #domContentLoaded = false;
   #lastNetworkActivity = performance.now();
@@ -1332,8 +1333,17 @@ export class Page extends DirectPage {
           if (request.frameId === params.frameId) removed = this.#requests.delete(id) || removed;
         }
         if (removed && !this.#requests.size) this.#lastNetworkActivity = performance.now();
-      } else if (method === 'Network.loadingFinished' || method === 'Network.loadingFailed') {
+      } else if (method === 'Network.responseReceived') {
+        let resolve;
+        const finished = new Promise(done => { resolve = done; });
+        this.#pendingResponses.get(params.requestId)?.(false);
+        this.#pendingResponses.set(params.requestId, resolve);
+        this.emit('response', this.#response(params.requestId, params.response, finished));
+      }
+      if (method === 'Network.loadingFinished' || method === 'Network.loadingFailed') {
         if (this.#requests.delete(params.requestId) && !this.#requests.size) this.#lastNetworkActivity = performance.now();
+        this.#pendingResponses.get(params.requestId)?.(method === 'Network.loadingFinished');
+        this.#pendingResponses.delete(params.requestId);
       }
       if (method === 'Page.loadEventFired') this.emit('load', this);
       else if (method === 'Page.domContentEventFired') {
@@ -1759,6 +1769,36 @@ export class Page extends DirectPage {
 
   waitForTimeout(timeout) {
     return delay(operationTimeout(timeout), undefined, { signal: this.signal });
+  }
+
+  #response(requestId, { url, status, statusText, headers }, finished) {
+    const names = Object.fromEntries(Object.entries(headers ?? {}).map(([name, value]) => [name.toLowerCase(), value]));
+    let bytes;
+    const body = () => bytes ??= (async () => {
+      if (!await finished) throw new Error('Response body is unavailable: the request failed');
+      const result = await this.send('Network.getResponseBody', { requestId });
+      return Buffer.from(result.body, result.base64Encoded ? 'base64' : 'utf8');
+    })();
+    void body().catch(() => {});
+    return {
+      url: () => url, status: () => status, statusText: () => statusText || STATUS_CODES[status] || '',
+      ok: () => status >= 200 && status < 300,
+      headers: () => ({ ...names }), allHeaders: async () => ({ ...names }),
+      headerValue: async name => Object.hasOwn(names, name.toLowerCase()) ? names[name.toLowerCase()] : null,
+      body, text: async () => (await body()).toString(), json: async () => JSON.parse((await body()).toString()),
+    };
+  }
+
+  waitForResponse(urlOrPredicate, { timeout = this.options.timeout } = {}) {
+    let predicate;
+    if (typeof urlOrPredicate === 'function') predicate = urlOrPredicate;
+    else if (typeof urlOrPredicate === 'string') predicate = response => response.url().includes(urlOrPredicate);
+    else if (urlOrPredicate instanceof RegExp) predicate = response => new RegExp(urlOrPredicate).test(response.url());
+    else throw new TypeError('waitForResponse expects a URL string, RegExp or predicate function');
+    return this.trackStep('page.waitForResponse()', async () => {
+      await this.#ensureNetwork();
+      return this.waitForEvent('response', { predicate, timeout });
+    });
   }
 
   waitForEvent(event, options = {}) {
@@ -2326,6 +2366,16 @@ const sync = {
   toBeFalsy: actual => !actual,
   toMatch: (actual, expected) => expected instanceof RegExp ? new RegExp(expected).test(actual) : actual.includes(expected),
   toHaveLength: (actual, expected) => actual.length === expected,
+  toHaveProperty: (actual, keyPath, expected) => {
+    const path = Array.isArray(keyPath) ? keyPath.map(String)
+      : String(keyPath).replace(/\[['"]?([^\]'"]*)['"]?\]/g, '.$1').split('.');
+    let value = actual;
+    for (const key of path) {
+      if (value === null || value === undefined || !(key in Object(value))) return false;
+      value = value[key];
+    }
+    return expected === undefined || equals(value, expected);
+  },
   toBeNull: actual => actual === null,
   toBeDefined: actual => actual !== undefined,
   toBeUndefined: actual => actual === undefined,
@@ -2478,7 +2528,9 @@ export function expect(actual, negated = false, signal) {
   return {
     get not() { return expect(actual, !negated, signal); },
     ...Object.fromEntries(Object.entries(sync).map(([name, probe]) => [name, (...args) => {
-      if (Boolean(probe(actual, ...args)) === negated) throw new Error(message(name, args[0]));
+      if (Boolean(probe(actual, ...args)) === negated) {
+        throw new Error(message(name, args.length > 1 ? args : args[0]));
+      }
     }])),
     ...(typeof actual === 'function' ? { toPass: options => toPass(actual, negated, signal, options) } : {}),
     ...(locator ? {
@@ -2539,14 +2591,13 @@ function pollValue(probe, options, negated) {
   return {
     get not() { return pollValue(probe, options, !negated); },
     ...Object.fromEntries(Object.entries(sync).map(([name, matcher]) => [name, async (...args) => {
-      const [expected] = args;
       let actual;
       await poll(async () => {
         actual = await probe();
         try { return Boolean(matcher(actual, ...args)) !== negated || undefined; }
         catch { return undefined; }
       }, timeout, () => (message ? message + ': ' : '') + 'Expected polled ' + format(actual) + ' '
-        + (negated ? 'not ' : '') + name + (expected === undefined ? '' : ' ' + format(expected)), undefined, true);
+        + (negated ? 'not ' : '') + name + (args.length === 0 ? '' : ' ' + format(args.length > 1 ? args : args[0])), undefined, true);
     }])),
   };
 }

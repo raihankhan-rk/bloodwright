@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
@@ -166,6 +167,46 @@ test('locator selector options constrain matches before finding descendants', li
       await expect(page.locator('main').locator('.line', { hasText: 'Costs' }).locator('span', { hasText: /^3$/ })).toHaveText('3');
       assert.equal(await page.locator('.line', { hasText: 'missing' }).count(), 0);
       await assert.rejects(lines.textContent(), /Strict locator matched 2 elements/);
+    });
+  `);
+  assert.match((await run(path, '--executable-path', executablePath)).stdout, /1 passed, 0 failed, 0 skipped/);
+});
+
+test('page.waitForResponse matches by URL, RegExp and predicate and reads the body', live, async t => {
+  const server = createServer((req, res) => {
+    if (req.url === '/data') {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end('{"ok":true}');
+    } else {
+      res.writeHead(404, { 'content-type': 'text/plain' });
+      res.end('missing');
+    }
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => server.close());
+  const origin = `http://127.0.0.1:${server.address().port}`;
+  const path = await spec(t, `
+    import assert from 'node:assert/strict';
+    import { test } from '@playwright/test';
+    test('waitForResponse', async ({ page }) => {
+      await page.goto('${origin}/');
+      const byUrl = page.waitForResponse('${origin}/data');
+      assert.equal(await page.evaluate(() => fetch('/data').then(r => r.status)), 200);
+      const response = await byUrl;
+      assert.equal(response.url(), '${origin}/data');
+      assert.equal(response.status(), 200);
+      assert.equal(response.ok(), true);
+      assert.equal(response.headers()['content-type'], 'application/json');
+      assert.equal(await response.headerValue('Content-Type'), 'application/json');
+      assert.deepEqual(await response.json(), { ok: true });
+      const byPattern = page.waitForResponse(/data/);
+      await page.evaluate(() => fetch('/data').then(r => r.text()));
+      assert.equal((await byPattern).status(), 200);
+      const byPredicate = page.waitForResponse(r => r.url().endsWith('/data') && r.status() === 200);
+      await page.evaluate(() => fetch('/data').then(r => r.text()));
+      assert.equal(await (await byPredicate).text(), '{"ok":true}');
+      await assert.rejects(page.waitForResponse('${origin}/never', { timeout: 200 }), /Timed out waiting for event: response/);
+      assert.throws(() => page.waitForResponse(42), /waitForResponse expects/);
     });
   `);
   assert.match((await run(path, '--executable-path', executablePath)).stdout, /1 passed, 0 failed, 0 skipped/);

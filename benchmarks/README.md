@@ -365,6 +365,45 @@ count, CPU count and RAM with the results.
 
 ## Real open-source suites (parity-verified)
 
+[real-suites.mjs](real-suites.mjs) times six pinned suites under stock Playwright `1.66.1` and two Bloodwright
+checkouts, each standalone and with `--share-browser`. Every run must exit cleanly and pass exactly the tests that
+stock Playwright passed (by project, file, and full title), or the benchmark aborts. To reproduce it on Linux:
+
+```sh
+npm ci --ignore-scripts --prefix packages/bloodwright
+bash benchmarks/real-suites-setup.sh /path/to/suites
+node benchmarks/real-suites.mjs --root /path/to/suites --browser /path/to/chrome --baseline /path/to/other/bloodwright --json results.json
+```
+
+`--baseline` is optional and needs its own `npm ci`. These are median wall times (min–max) from runner spawn to
+close over five rounds in rotating order after one discarded warmup, with two workers and no retries, on
+Node `24.22.0`, 4 CPUs, and headless Chrome for Testing `156.0.8078.47`. "Before" is commit
+`af51cc6`; "after" adds the click and web-server changes described below.
+
+| Suite (tests) | Stock Playwright | Bloodwright before | Bloodwright after | Change | After vs. stock | After, `--share-browser` vs. stock |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Playwright TodoMVC (24) | 4.82 s (4.71–5.01) | 2.24 s (2.20–2.32) | 1.92 s (1.90–1.97) | −14.3% | 2.51× | 2.27× |
+| Mermaid JSON-fold (6) | 4.54 s (4.50–4.62) | 3.53 s (3.46–3.68) | 3.43 s (3.40–3.55) | −2.9% | 1.32× | 1.29× |
+| Mermaid full DOM (63) | 28.05 s (27.61–28.30) | 21.20 s (21.04–21.48) | 21.39 s (21.07–21.52) | +0.9% | 1.31× | 1.29× |
+| Astro Alpine (3) | 4.48 s (4.43–4.54) | 4.11 s (4.05–4.12) | 4.13 s (4.06–4.21) | +0.4% | 1.09× | 1.10× |
+| SvelteKit hash routing (13) | 6.66 s (6.55–6.86) | 4.63 s (4.54–4.71) | 4.49 s (4.47–4.64) | −3.1% | 1.48× | 1.44× |
+| SvelteKit adapter-node (20) | 4.54 s (4.48–4.58) | 3.36 s (3.34–3.47) | 3.34 s (3.30–3.53) | −0.8% | 1.36× | 1.38× |
+
+- **Clicks (TodoMVC).** After moving the mouse, a click waited two more animation frames (about 33 ms) whenever the
+  page had `:hover` styles that could affect layout, or any running animation. It now skips those frames only when the
+  box is unchanged with `:hover` applied, no hover listener is registered, no page timer or frame is pending, and
+  every running animation changes only colours. The visibility, enabled, two-frame stability, and hit-test checks
+  before the mouse moves, and the position and hit-test checks after it, still run. As before, a click whose hover
+  provably cannot affect layout skips the post-move check; a colour transition no longer rules that out.
+- **Web servers.** Test workers boot while `webServer` starts, and readiness is polled every 25 ms instead of 100 ms.
+- **No measurable change.** The Mermaid full DOM and Astro differences are within run-to-run noise. Those suites spend
+  their time loading pages and building the app, which costs the same under any runner. The adapter-node and
+  JSON-fold ranges overlap too, so treat those gains as indicative.
+
+[Raw results](real-suites-speed-results.json) include every run, the test ids, pinned commits, and the browser SHA-256.
+
+### Memory (Bloodwright `0.7.1`)
+
 Stock Playwright `1.66.1` and Bloodwright `0.7.1` (standalone and
 `--share-browser`) ran on Ubuntu 22.04.5 x64 with Node `24.22.0` and the same
 headless Chrome for Testing `156.0.8078.47` binary. Each suite ran five rounds
@@ -403,15 +442,6 @@ change from stock median peak PSS (negative means lower memory).
 identities, commands, pinned commits and the browser SHA-256. These are timings
 for three selected workloads, not a general real-suite speedup. App and server
 startup can leave less room for runner-level savings.
-
-Four other workloads passed under stock Playwright but did not qualify under
-Bloodwright standalone: Mermaid's full DOM suite (51/63, including unsupported
-Page, Locator and assertion APIs), SvelteKit's adapter-node suite (19/20, a
-client-side toggle assertion failed), SvelteKit hash routing (collection rejected
-a function-valued `test.skip`), and Astro's dev-toolbar audits (the run hit the
-240 s deadline without reporting test outcomes). Failed runs may do less work or
-spend time waiting for timeouts, so their timings do not measure the same work
-and are excluded from the speed comparison.
 
 ## Rival comparison
 

@@ -16,7 +16,7 @@ for (const n of [1, 2, 3]) {
   });
 }
 
-let target;
+let target, previous, closeEvents = 0;
 const attach = async (context, page) => {
   const session = await context.newCDPSession(page);
   const { targetInfo } = await session.send('Target.getTargetInfo');
@@ -34,10 +34,15 @@ test('keeps the page after a CDP session', async ({ context, page, url }) => {
   assert.equal(await page.evaluate(() => window.name), 'kept');
   await page.goto(url + '/a');
   assert.notEqual(await userAgent(page), 'detached');
-  await (await attach(context, page)).send('Emulation.setUserAgentOverride', { userAgent: 'left' });
+  previous = await attach(context, page);
+  previous.on('close', () => { closeEvents += 1; });
+  await previous.send('Emulation.setUserAgentOverride', { userAgent: 'left' });
 });
 test('keeps what an open CDP session changed', async ({ context, page, url }) => {
   await page.goto(url + '/a');
   assert.equal(await userAgent(page), 'left');
+  await assert.rejects(previous.send('Target.getTargetInfo'), /cdpSession\.send: Target page, context or browser has been closed/);
+  await assert.rejects(previous.detach(), /cdpSession\.detach: Target page, context or browser has been closed/);
+  assert.equal(closeEvents, 0);
   await attach(context, page);
 });

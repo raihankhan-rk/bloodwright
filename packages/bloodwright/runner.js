@@ -754,6 +754,7 @@ async function createRunnerContext(client, browserValue, settings, activeDownloa
   const downloads = new DownloadStore(client, browserContextId, livePages, settings);
   const scripts = new Set();
   const bindings = new Map();
+  const sessions = new Set();
   const grantedPermissions = new Map();
   let granting = Promise.resolve();
   let offline = settings.offline || undefined, primary, touched = false;
@@ -862,7 +863,10 @@ async function createRunnerContext(client, browserValue, settings, activeDownloa
       assertOpen();
       // What the session changes stays on the page. With reuseContext, the next test gets that page, as in Playwright.
       if (!settings.reuseContext) touched = true;
-      return CDPSession.attach(client, target instanceof Page ? target.targetId : await target.ownTargetId());
+      const session = await CDPSession.attach(client, target instanceof Page ? target.targetId : await target.ownTargetId());
+      sessions.add(session);
+      session.once('close', () => sessions.delete(session));
+      return session;
     },
     backgroundPages: () => [],
     serviceWorkers: () => serviceWorkers.list(),
@@ -1060,6 +1064,7 @@ async function createRunnerContext(client, browserValue, settings, activeDownloa
     }
   }
   return { context, browserContextId, client, getPrimary: () => primary,
+    releaseSessions: () => { for (const session of sessions) session.release(); },
     canRecycle: () => !closing && canRecycleOptions(settings) && !geolocation && opened === 1 && !requestContext && !touched && !scripts.size && !grantedPermissions.size && offline === undefined
       && Boolean(primary?.isRecyclable()) && primary.routing.errors.length === 0 };
 }
@@ -1574,6 +1579,7 @@ async function executeWorker(units, options, workerIndex, shutdown, report, shar
           const primary = managedContext.getPrimary();
           const desc = primary.recycleDescriptor();
           primary.dispose();
+          managedContext.releaseSessions();
           fixtureBrowser.contextReleased(managedContext.context);
           const ready = Page.resetForRecycle(
             managedContext.client, managedContext.browserContextId,

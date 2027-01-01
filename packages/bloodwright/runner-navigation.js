@@ -23,13 +23,20 @@ export function urlMatcher(url, baseURL) {
 export class DocumentState {
   #loaderId;
   #reached = new Set();
+  #retired = new Set();
 
   commit(loaderId) {
-    if (loaderId !== this.#loaderId) this.#reached.clear();
+    if (!loaderId || loaderId === this.#loaderId || this.#retired.has(loaderId)) return false;
+    if (this.#loaderId) {
+      this.#retired.add(this.#loaderId);
+      if (this.#retired.size > 64) this.#retired.delete(this.#retired.values().next().value);
+    }
+    this.#reached.clear();
     this.#loaderId = loaderId;
+    return true;
   }
   event({ loaderId, name }) {
-    this.commit(loaderId);
+    if (loaderId && loaderId !== this.#loaderId && !this.commit(loaderId)) return;
     if (name === 'init') this.#reached.clear();
     this.#reached.add(name);
   }

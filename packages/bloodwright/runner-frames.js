@@ -1,9 +1,17 @@
+/** Whether the selectors start from a frame or from the element of a handle, rather than from the page's document. */
 export function hasFrameSelector(selectors) {
-  return selectors.some(s => s.kind === 'frame' || (s.kind === 'or' && hasFrameSelector(s.query)));
+  return selectors.some(s => s.kind === 'frame' || s.kind === 'element' || (s.kind === 'or' && hasFrameSelector(s.query)));
 }
 
 function isTransientFrameError(error) {
   return /Could not find object with given id|Cannot find context with|Execution context was destroyed|No frame for given id|Frame with the given id|Ref frame is no longer attached|Session with given id not found|Target closed/i.test(error?.message ?? '');
+}
+
+/** What a handle gives once a navigation has replaced the document of its element. */
+function staleElement(operation, { selectors, readKey }) {
+  if (operation === 'state' && selectors.length === 1) return { count: 1, visible: false };
+  if (readKey === 'box') return { count: 1, box: null };
+  throw new Error('Element is not attached to the DOM');
 }
 
 function emptyResult(operation, returnByValue) {
@@ -161,20 +169,23 @@ export async function inspectAcrossFrames(page, args, { returnByValue = true, us
       if (frameMeta) frameMeta = { ...frameMeta, offsetX, offsetY };
     }
     const payload = { ...frameArgs, engineCount: args.engineCount, ...(frameMeta && { frame: frameMeta }) };
-    const contextId = await resolveContextId(frameCtx, mainWorld || !byValue);
-    const params = {
-      expression: inspectSource + '(' + JSON.stringify(payload) + ')',
-      awaitPromise: true,
-      returnByValue: byValue,
-      userGesture: gesture,
+    const [root] = payload.selectors;
+    const element = root?.kind === 'element' ? root : undefined;
+    const contextId = element ? undefined : await resolveContextId(frameCtx, mainWorld || !byValue);
+    const call = prepare => {
+      const options = { awaitPromise: true, returnByValue: byValue, userGesture: gesture };
+      const source = '{ const inspect = ' + inspectSource + ';' + prepare + 'return inspect(' + JSON.stringify(payload) + ', this); }';
+      return element
+        ? page.sendTo(element.sessionId, 'Runtime.callFunctionOn', { ...options, objectId: element.objectId, functionDeclaration: 'function () ' + source })
+        : page.sendTo(frameCtx.sessionId, 'Runtime.evaluate', { ...options, expression: '(() => ' + source + ')()', ...(contextId !== undefined && { contextId }) });
     };
-    if (contextId !== undefined) params.contextId = contextId;
-    let response = await page.sendTo(frameCtx.sessionId, 'Runtime.evaluate', params);
-    if (response.result.value === needsEngines) {
-      params.expression = '(() => { const inspect = ' + inspectSource + '; (' + installEngines() + ').call(inspect);'
-        + 'return inspect(' + JSON.stringify(payload) + '); })()';
-      response = await page.sendTo(frameCtx.sessionId, 'Runtime.evaluate', params);
+    let response;
+    try { response = await call(''); }
+    catch (error) {
+      if (!element || !isTransientFrameError(error)) throw error;
+      return staleElement(frameArgs.operation, frameArgs);
     }
+    if (response.result.value === needsEngines) response = await call('(' + installEngines() + ').call(inspect);');
     if (response.exceptionDetails) throw thrown(response.exceptionDetails);
     if (!byValue) return { ...response.result, sessionId: frameCtx.sessionId, frameId: frameCtx.frameId };
     const value = decode(response.result);
@@ -294,6 +305,7 @@ export async function inspectAcrossFrames(page, args, { returnByValue = true, us
       }
       frames = next;
       if (!frames.length) {
+        if (segments.at(-1)[0]?.kind === 'element') return staleElement(operation, { ...extraArgs, selectors: segments.at(-1) });
         return !returnByValue && operation === 'elements'
           ? emptyElementsObject(page)
           : emptyResult(operation, returnByValue);

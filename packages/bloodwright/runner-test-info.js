@@ -6,6 +6,8 @@ import { userFrames, withLocation } from './runner-location.js';
 import { attach } from './runner-steps.js';
 
 export class SkipTest extends Error {}
+/** Ends the running test when the whole run stops. */
+export class Interruption extends Error {}
 export class TestTimeout extends Error { name = ''; }
 
 /** Thrown after an error is already recorded, to leave the running phase. */
@@ -21,11 +23,6 @@ function shorten(text, length = 100) {
   const middle = '-' + sha1(text).slice(0, 5) + '-';
   const start = Math.floor((length - middle.length) / 2);
   return text.slice(0, start) + middle + text.slice(-(length - middle.length - start));
-}
-
-export function testId(project, projectId, file, [, ...titles], rootDir) {
-  const expression = ['[project=' + projectId + ']' + posix(relative(rootDir, file)), ...titles].join('\x1e');
-  return sha1(posix(relative(project.testDir, file))).slice(0, 20) + '-' + sha1(expression).slice(0, 20);
 }
 
 export function serializeError(error) {
@@ -58,7 +55,10 @@ export class TestInfo {
   status = 'passed';
   expectedStatus = 'passed';
   snapshotSuffix = process.platform;
-  repeatEachIndex = 0;
+  /** Whether a failure can be retried. An aborted test cannot. */
+  canRetry = true;
+  /** Whether an error outside any awaited promise hit the test, after which its worker is not used again. */
+  hasStrayError = false;
   /** The time budget of the test: its fixtures, `beforeEach` hooks and body. */
   #slot;
   #running;
@@ -69,7 +69,7 @@ export class TestInfo {
   #expect;
   #snapshotPathTemplate;
 
-  constructor(entry, { config, projectIndex, workerIndex, retry, timeout }) {
+  constructor(entry, { config, projectIndex, workerIndex, parallelIndex, timeout }, { testId, tags, annotations, retry, repeatEachIndex }) {
     const { project, id, expect, snapshotPathTemplate } = config.projects[projectIndex];
     this.config = config.config;
     this.project = project;
@@ -78,29 +78,31 @@ export class TestInfo {
     this.#snapshotPathTemplate = snapshotPathTemplate;
     this.#requireFile = entry.file;
     this.#slot = { timeout, elapsed: 0 };
-    this.testId = testId(project, id, entry.file, entry.titlePath, this.config.rootDir);
+    this.testId = testId;
     this.title = entry.title;
     this.titlePath = [...entry.titlePath];
     this.file = entry.location.file;
     this.line = entry.location.line;
     this.column = entry.location.column;
-    this.tags = [...entry.tags];
+    this.tags = [...tags];
     this.locks = [...new Set(entry.locks)];
     this.fn = entry.body;
     this.retry = retry;
+    this.repeatEachIndex = repeatEachIndex;
     this.workerIndex = workerIndex;
-    this.parallelIndex = workerIndex;
+    this.parallelIndex = parallelIndex;
     const source = relative(project.testDir, entry.file).replace(/\.(spec|test)\.(js|ts|jsx|tsx|mjs|mts|cjs|cts)$/, '');
     this.outputDir = join(project.outputDir, [
       shorten(source.replaceAll(sep, '-') + '-' + sanitize(this.titlePath.slice(1).join(' ')), pathLength),
       ...(id ? [sanitize(id)] : []),
       ...(retry ? ['retry' + retry] : []),
+      ...(repeatEachIndex ? ['repeat' + repeatEachIndex] : []),
     ].join('-'));
     this.snapshotDir = join(project.snapshotDir, relative(project.testDir, entry.file) + '-snapshots');
     for (const type of ['skip', 'fixme', 'fail', 'slow']) {
       this[type] = withLocation((location, ...args) => this.modify(type, location, args));
     }
-    for (const annotation of entry.annotations) this.annotate(annotation);
+    for (const annotation of annotations) this.annotate(annotation);
   }
 
   get error() { return this.errors[0]; }
@@ -148,12 +150,17 @@ export class TestInfo {
   }
 
   abort(location, message) {
+    this.canRetry = false;
     this.annotations.push({ type: 'abort', description: message, location });
     throw new Error('Test aborted' + (message ? ': ' + message : ''));
   }
 
   record(error) {
     if (error === recorded) return;
+    if (error instanceof Interruption) {
+      if (this.status === 'passed') this.status = 'interrupted';
+      return;
+    }
     if (error instanceof SkipTest) {
       if (this.status === 'passed') this.status = 'skipped';
       return;
@@ -167,14 +174,7 @@ export class TestInfo {
     if (Array.isArray(error?.errors)) for (const child of error.errors) this.record(child);
   }
 
-  /** The result that the runner reports for the test. */
-  outcome() {
-    if (this.status === 'skipped') return { status: 'skipped' };
-    if (this.status === this.expectedStatus) return { status: 'passed' };
-    return { status: 'failed', error: this.errors.length
-      ? this.errors.map(({ message, stack, value }) => stack || message || value).join('\n')
-      : 'Expected to ' + (this.expectedStatus === 'failed' ? 'fail' : 'be skipped') + ', but passed.' };
-  }
+  isFailure() { return this.status !== 'skipped' && this.status !== this.expectedStatus; }
 
   attach(name, options) { return attach(this, name, options); }
 

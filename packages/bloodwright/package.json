@@ -112,6 +112,8 @@
     "runner-messages.js",
     "runner-network.js",
     "runner-targets.js",
+    "runner-service-worker.js",
+    "runner-webmcp.js",
     "runner-worker.js",
     "runner-request.js",
     "runner-storage.js",

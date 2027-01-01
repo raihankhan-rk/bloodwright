@@ -17,6 +17,7 @@ import { PageMessages } from './runner-messages.js';
 import { PageNetwork } from './runner-network.js';
 import { Worker } from './runner-worker.js';
 import { Coverage } from './runner-coverage.js';
+import { WebMCP } from './runner-webmcp.js';
 import { WebStorage } from './runner-web-storage.js';
 import { watchTargets } from './runner-targets.js';
 import { hasFrameSelector, inspectAcrossFrames } from './runner-frames.js';
@@ -1969,6 +1970,7 @@ export class Page extends DirectPage {
   }
   get localStorage() { return new WebStorage(this, 'localStorage'); }
   get sessionStorage() { return new WebStorage(this, 'sessionStorage'); }
+  get webmcp() { return new WebMCP(this); }
   async requestGC() { await this.send('HeapProfiler.collectGarbage'); }
 
   async clearCache() { await this.send('Network.clearBrowserCache'); }

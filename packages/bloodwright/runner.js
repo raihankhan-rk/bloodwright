@@ -19,6 +19,7 @@ import { Frame } from './runner-handles.js';
 import { setExpectScope } from './runner-expect.js';
 import { checkHeaders, DownloadStore, initScriptSource, Page } from './runner-page.js';
 import { Routes } from './runner-route.js';
+import { ServiceWorkers } from './runner-service-worker.js';
 import { APIRequestContext, createRequestContext, request } from './runner-request.js';
 import { applyStorageState, saveStorageState } from './runner-storage.js';
 import { checkContextOptions, launchSettings, canIgnoreUse } from './runner-options.js';
@@ -615,7 +616,10 @@ async function createRunnerContext(client, browserValue, settings, activeDownloa
     opener?.emit('popup', page);
   }
   const targets = watchTargets(client);
-  targets.watch(browserContextId, target => { if (!closing) void openPopup(target).catch(() => {}); });
+  targets.watch(browserContextId, target => { if (!closing) void openPopup(target).catch(() => {}); }, worker => {
+    touched = true;
+    if (!closing) serviceWorkers.attached(worker);
+  });
   const context = Object.defineProperties(manageListeners(new EventEmitter()), Object.getOwnPropertyDescriptors({
     browser: () => browserValue,
     pages: livePages,
@@ -666,6 +670,7 @@ async function createRunnerContext(client, browserValue, settings, activeDownloa
       return CDPSession.attach(client, target instanceof Page ? target.targetId : await target.ownTargetId());
     },
     backgroundPages: () => [],
+    serviceWorkers: () => serviceWorkers.list(),
     async setOffline(value) {
       assertOpen();
       offline = Boolean(value);
@@ -771,6 +776,7 @@ async function createRunnerContext(client, browserValue, settings, activeDownloa
           if (!isDisconnected?.()) await client.send('Target.disposeBrowserContext', { browserContextId });
         } finally {
           targets.unwatch(browserContextId);
+          serviceWorkers.close();
           activeDownloads.delete(downloads);
           try { await downloads.close(); }
           finally {
@@ -783,6 +789,14 @@ async function createRunnerContext(client, browserValue, settings, activeDownloa
     },
     async [Symbol.asyncDispose]() { await context.close(); },
   }));
+  const serviceWorkers = new ServiceWorkers(client, context, {
+    settings, getScope, closeReason: () => closeReason,
+    emulation: () => [
+      ...settings.userAgent || settings.locale ? [['Emulation.setUserAgentOverride', { userAgent: settings.userAgent ?? '', acceptLanguage: settings.locale }]] : [],
+      ...settings.timezoneId ? [['Emulation.setTimezoneOverride', { timezoneId: settings.timezoneId }]] : [],
+      ...offline ? [['Network.emulateNetworkConditions', { offline, latency: 0, downloadThroughput: -1, uploadThroughput: -1 }]] : [],
+    ],
+  });
   context.on('newListener', event => {
     if (event !== 'download') return;
     touched = true;

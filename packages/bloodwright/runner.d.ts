@@ -218,6 +218,7 @@ interface ContextEvents extends SharedEvents {
   pageclose: Page;
   pageload: Page;
   weberror: WebError;
+  serviceworker: Worker;
 }
 
 type EventPredicate<Event> = (value: Event) => boolean | Promise<boolean>;
@@ -260,6 +261,7 @@ export class Page implements Finders, AsyncDisposable {
   readonly localStorage: WebStorage;
   readonly sessionStorage: WebStorage;
   requestGC(): Promise<void>;
+  readonly webmcp: WebMCP;
   keyboard: {
     down(key: string): Promise<void>;
     up(key: string): Promise<void>;
@@ -683,6 +685,16 @@ export interface Coverage {
   startCSSCoverage(options?: { resetOnNavigation?: boolean }): Promise<void>;
   stopCSSCoverage(): Promise<{ url: string; text?: string; ranges: { start: number; end: number }[] }[]>;
 }
+export interface WebMCPTool {
+  name: string;
+  description: string;
+  inputSchema?: object;
+  annotations?: { readOnly?: boolean; untrustedContent?: boolean; consequential?: boolean };
+}
+export interface WebMCP {
+  tools(options?: { timeout?: number }): Promise<WebMCPTool[]>;
+  callTool(name: string, input?: any, options?: { timeout?: number }): Promise<any>;
+}
 export interface WebStorage {
   items(): Promise<{ name: string; value: string }[]>;
   getItem(name: string): Promise<string | null>;
@@ -723,6 +735,7 @@ export interface BrowserContext extends Routing, AsyncDisposable, EventSource<Co
   newCDPSession(target: Page | Frame): Promise<CDPSession>;
   /** @deprecated Chrome no longer has background pages, so this is always empty. */
   backgroundPages(): Page[];
+  serviceWorkers(): Worker[];
   newPage(): Promise<Page>;
   pages(): Page[];
   isClosed(): boolean;

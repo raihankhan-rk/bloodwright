@@ -166,7 +166,7 @@ test('locator selector options constrain matches before finding descendants', li
       await expect(page.locator('.line', { hasText: 'rent =' }).locator('span')).toHaveText('80');
       await expect(page.locator('main').locator('.line', { hasText: 'Costs' }).locator('span', { hasText: /^3$/ })).toHaveText('3');
       assert.equal(await page.locator('.line', { hasText: 'missing' }).count(), 0);
-      await assert.rejects(lines.textContent(), /Strict locator matched 2 elements/);
+      await assert.rejects(lines.textContent(), /strict mode violation: locator resolved to 2 elements/);
     });
   `);
   assert.match((await run(path, '--executable-path', executablePath)).stdout, /1 passed, 0 failed, 0 skipped/);
@@ -936,7 +936,7 @@ test('runner locators support attachment, indexed lists, sequential keys, and fi
       await expect(missing).toBeAttached({ attached: false });
       await expect(items.first()).toBeAttached();
       await expect(items.first()).not.toBeAttached({ attached: false });
-      await assert.rejects(expect(items).toBeAttached(), /Strict locator matched 2 elements/);
+      await assert.rejects(expect(items).toBeAttached(), /strict mode violation: locator resolved to 2 elements/);
       await assert.rejects(expect(missing).toBeAttached({ timeout: 25 }), /toBeAttached/);
       const listed = await items.all();
       expect(await Promise.all(listed.map(item => item.textContent()))).toEqual(['first', 'second']);
@@ -999,7 +999,7 @@ test('runner locators support attachment, indexed lists, sequential keys, and fi
       await assert.rejects(input.setInputFiles('no-such-file.txt'), /ENOENT/);
       await assert.rejects(page.locator('#text').setInputFiles([]), /file input/);
       await assert.rejects(page.locator('#one').setInputFiles([payload, empty]), /single file/);
-      await assert.rejects(page.locator('input[type=file]').setInputFiles([]), /Strict locator matched 2 elements/);
+      await assert.rejects(page.locator('input[type=file]').setInputFiles([]), /strict mode violation: locator resolved to 2 elements/);
       await assert.rejects(page.locator('#missing').setInputFiles([], { timeout: 25 }), /element not found/);
     });
   `);
@@ -1222,6 +1222,95 @@ test('runner viewportSize reports the configured viewport and follows resizes', 
   `);
   const { stdout } = await run(path, '--executable-path', executablePath);
   assert.match(stdout, /3 passed, 0 failed, 0 skipped/);
+});
+
+test('geolocation, permissions, userAgent and javaScriptEnabled apply to each context', live, async t => {
+  const server = createServer((request, response) => {
+    response.setHeader('content-type', 'text/html');
+    response.end('<title>' + request.headers['user-agent'] + '</title><p>Before</p><noscript>No scripts</noscript>'
+      + (request.url === '/framed' ? '<iframe src="http://localhost:' + server.address().port + '/"></iframe>' : '')
+      + '<form action="/sent"><label>Name <input name="name"></label><button>Send</button></form>'
+      + '<script>document.querySelector("p").textContent = "After"</script>');
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => server.close());
+  const path = await spec(t, `
+    import assert from 'node:assert/strict';
+    import { expect, test } from '@playwright/test';
+    const url = 'http://127.0.0.1:${server.address().port}/';
+    const locate = () => new Promise(resolve => navigator.geolocation.getCurrentPosition(
+      ({ coords }) => resolve([coords.latitude, coords.longitude]), error => resolve(error.code)));
+
+    test.describe('located', () => {
+      test.use({ geolocation: { latitude: 21.5, longitude: 105.25 }, permissions: ['geolocation'] });
+      test('reads and changes the position', async ({ page, context }) => {
+        await page.goto(url);
+        assert.deepEqual(await page.evaluate(locate), [21.5, 105.25]);
+        await context.setGeolocation({ latitude: -10, longitude: 20 });
+        assert.deepEqual(await page.evaluate(locate), [-10, 20]);
+        const other = await context.newPage();
+        await other.goto(url);
+        assert.deepEqual(await other.evaluate(locate), [-10, 20]);
+      });
+    });
+
+    test.describe('another browser', () => {
+      test.use({ userAgent: 'Test agent' });
+      test('sends and reports its user agent', async ({ page }) => {
+        await page.goto(url);
+        await expect(page).toHaveTitle('Test agent');
+        assert.equal(await page.evaluate(() => navigator.userAgent), 'Test agent');
+        await page.goto(url + 'framed');
+        await expect(page.frameLocator('iframe').locator('p')).toHaveText('After');
+        assert.equal(await page.frameLocator('iframe').locator('p').evaluate(() => navigator.userAgent), 'Test agent');
+      });
+      test('derives client hints from the user agent', async ({ browser }) => {
+        const page = await browser.newPage({ isMobile: true, userAgent: 'Mozilla/5.0 (Linux; Android 14; Pixel 7)' });
+        await page.goto(url.replace('127.0.0.1', 'localhost'));
+        assert.deepEqual(await page.evaluate(() => [navigator.userAgentData.platform, navigator.userAgentData.mobile]), ['Android', true]);
+        await page.close();
+      });
+      test('sends its user agent with API requests', async ({ request, context }) => {
+        assert.match(await (await request.get(url)).text(), /<title>Test agent</);
+        assert.match(await (await context.request.get(url)).text(), /<title>Test agent</);
+      });
+    });
+
+    test.describe('without scripts', () => {
+      test.use({ javaScriptEnabled: false });
+      test('runs no page script, and still fills and clicks', async ({ page, javaScriptEnabled }) => {
+        assert.equal(javaScriptEnabled, false);
+        await page.goto(url);
+        await expect(page.locator('p')).toHaveText('Before');
+        await expect(page.locator('noscript')).toBeVisible();
+        await page.getByLabel('Name').fill('Ada');
+        await page.getByRole('button', { name: 'Send' }).click();
+        await expect(page).toHaveURL(/sent\\?name=Ada$/);
+        await page.goto(url + 'framed');
+        await expect(page.frameLocator('iframe').locator('noscript')).toBeVisible();
+        await expect(page.frameLocator('iframe').locator('p')).toHaveText('Before');
+      });
+    });
+
+    test('the next test starts clean', async ({ page }) => {
+      await page.goto(url);
+      await expect(page.locator('p')).toHaveText('After');
+      await expect(page).not.toHaveTitle('Test agent');
+    });
+
+    test('a new context takes the same options', async ({ browser }) => {
+      const context = await browser.newContext({
+        geolocation: { latitude: 1, longitude: 2 }, permissions: ['geolocation'], userAgent: 'Other agent',
+      });
+      const page = await context.newPage();
+      await page.goto(url);
+      await expect(page).toHaveTitle('Other agent');
+      assert.deepEqual(await page.evaluate(locate), [1, 2]);
+      await context.close();
+      await assert.rejects(browser.newContext({ geolocation: { latitude: 91, longitude: 0 } }), /latitude/);
+    });
+  `);
+  assert.match((await run(path, '--executable-path', executablePath)).stdout, /7 passed, 0 failed, 0 skipped/);
 });
 
 test('browser.newPage uses context options and owns an independent context', live, async t => {

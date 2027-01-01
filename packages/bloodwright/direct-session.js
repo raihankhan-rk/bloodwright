@@ -172,10 +172,13 @@ export class DirectPage extends EventEmitter {
     };
   }
 
+  /** Emulation that a frame in another process needs before it runs. */
+  frameCommands() { return []; }
+
   async #autoAttach(sessionId) {
     try {
       await this.client.send('Target.setAutoAttach', {
-        autoAttach: true, waitForDebuggerOnStart: false, flatten: true, filter: [{ type: 'iframe' }],
+        autoAttach: true, waitForDebuggerOnStart: this.frameCommands().length > 0, flatten: true, filter: [{ type: 'iframe' }],
       }, sessionId);
     } catch (error) {
       if (error.code !== -32601) throw error;
@@ -200,10 +203,14 @@ export class DirectPage extends EventEmitter {
       if (method === 'Target.attachedToTarget' && params.targetInfo.type === 'iframe') {
         const { sessionId: childId, targetInfo: { targetId, url } } = params;
         this.#sawSubframe = true;
+        const commands = this.frameCommands();
         const ready = Promise.allSettled([
           this.#autoAttach(childId),
           this.frameAttached(childId, targetId),
           ...(this.#colorScheme === undefined ? [] : [this.#setColorScheme(childId, this.#colorScheme)]),
+          ...commands.map(([method, params]) => this.client.send(method, params, childId)),
+          // The frame waits, so that its first script already sees the emulation.
+          ...(params.waitingForDebugger ? [this.client.send('Runtime.runIfWaitingForDebugger', {}, childId)] : []),
         ]);
         this.#childSessions.set(childId, {
           sessionId: childId, targetId, frameId: targetId, url, parentSessionId, ready,
@@ -258,7 +265,7 @@ export class DirectPage extends EventEmitter {
       ['Page.setLifecycleEventsEnabled', { enabled: true }, sessionId],
       ['Page.getFrameTree', {}, sessionId],
       ['Target.setAutoAttach', {
-        autoAttach: true, waitForDebuggerOnStart: false, flatten: true, filter: [{ type: 'iframe' }],
+        autoAttach: true, waitForDebuggerOnStart: this.frameCommands().length > 0, flatten: true, filter: [{ type: 'iframe' }],
       }, sessionId],
       ...commands.map(([method, params]) => [method, params, sessionId]),
     ];

@@ -219,7 +219,8 @@ function createTest(fixtures = new Map()) {
     for (const [key, value] of Object.entries(options)) {
       const optionKey = fixtures.get(key)?.optionKey;
       const isBuiltIn = ['viewport', 'baseURL', 'colorScheme', 'reducedMotion', 'storageState', 'extraHTTPHeaders',
-        'headless', 'timezoneId', 'isMobile', 'javaScriptEnabled', 'defaultBrowserType', 'ignoreHTTPSErrors'].includes(key);
+        'headless', 'timezoneId', 'isMobile', 'javaScriptEnabled', 'defaultBrowserType', 'ignoreHTTPSErrors',
+        'geolocation', 'permissions', 'userAgent'].includes(key);
       if (!isBuiltIn && !optionKey) {
         throw new Error('Unsupported lightweight runner fixture option: ' + key);
       }
@@ -565,15 +566,35 @@ function browserOptions({ timeout, shareBrowser: _, expectTimeout: _expect, retr
   return { ...options, timeout: timeout && Math.max(timeout, 30_000) };
 }
 
+function checkGeolocation(value) {
+  if (value === undefined || value === null) return null;
+  const { latitude, longitude, accuracy = 0 } = value;
+  const within = (name, number, min, max) => {
+    if (typeof number !== 'number' || !(Number.isFinite(number) && number >= min && number <= max)) {
+      throw new TypeError('geolocation.' + name + ' must be a number ' + (max === Infinity ? 'of at least ' + min : 'from ' + min + ' to ' + max));
+    }
+  };
+  within('latitude', latitude, -90, 90);
+  within('longitude', longitude, -180, 180);
+  within('accuracy', accuracy, 0, Infinity);
+  return { latitude, longitude, accuracy };
+}
+
+// A recycled page keeps its emulation, so a context with one of these gets a page of its own.
+const ownPageOptions = ['storageState', 'extraHTTPHeaders', 'geolocation', 'permissions'];
+const canRecycleOptions = options => ownPageOptions.every(key => options[key] === undefined) && options.javaScriptEnabled !== false;
+
 function sameEmulationOptions(a = {}, b = {}) {
   const va = a.viewport, vb = b.viewport;
   const sameVp = (va === vb) || (Boolean(va && vb) && va.width === vb.width && va.height === vb.height);
-  return sameVp && a.colorScheme === b.colorScheme && a.reducedMotion === b.reducedMotion && a.timezoneId === b.timezoneId;
+  return sameVp && a.colorScheme === b.colorScheme && a.reducedMotion === b.reducedMotion && a.timezoneId === b.timezoneId
+    && a.userAgent === b.userAgent && Boolean(a.isMobile) === Boolean(b.isMobile);
 }
 
 async function createRunnerContext(client, browserValue, settings, activeDownloads, {
   ownsPage, slot, onClosed, isDisconnected,
 } = {}) {
+  let geolocation = checkGeolocation(settings.geolocation);
   const { frameId } = slot ? await slot.ready : {};
   const { browserContextId } = slot ?? await client.send('Target.createBrowserContext', { disposeOnDetach: true });
   const getScope = () => runtime.getStore();
@@ -622,6 +643,7 @@ async function createRunnerContext(client, browserValue, settings, activeDownloa
         await Promise.all([
           ...scripts.map(source => page.addInitScript(source)),
           ...(offline === undefined ? [] : [page.setOffline(offline)]),
+          ...(geolocation ? [page.setGeolocation(geolocation)] : []),
           page.routing.update(),
         ]);
       } catch (error) {
@@ -634,6 +656,11 @@ async function createRunnerContext(client, browserValue, settings, activeDownloa
       if (closing) throw new Error('Browser context is closed');
       offline = Boolean(value);
       await Promise.all(livePages().map(page => page.setOffline(offline)));
+    },
+    async setGeolocation(value) {
+      if (closing) throw new Error('Browser context is closed');
+      geolocation = checkGeolocation(value);
+      await Promise.all(livePages().map(page => page.setGeolocation(geolocation)));
     },
     async grantPermissions(permissions, { origin } = {}) {
       if (closing) throw new Error('Browser context is closed');
@@ -692,10 +719,14 @@ async function createRunnerContext(client, browserValue, settings, activeDownloa
       })();
     },
   };
-  if (settings.storageState !== undefined) {
+  if (settings.storageState !== undefined || settings.permissions?.length) {
     try {
-      await applyStorageState(client, browserContextId,
-        () => Page.create(client, browserContextId, settings, getScope), settings.storageState);
+      if (settings.permissions?.length) await context.grantPermissions(settings.permissions);
+      if (settings.storageState !== undefined) {
+        // Restoring local storage needs scripts.
+        await applyStorageState(client, browserContextId,
+          () => Page.create(client, browserContextId, { ...settings, javaScriptEnabled: true }, getScope), settings.storageState);
+      }
     }
     catch (error) {
       await context.close().catch(() => {});
@@ -703,7 +734,7 @@ async function createRunnerContext(client, browserValue, settings, activeDownloa
     }
   }
   return { context, browserContextId, client, getPrimary: () => primary,
-    canRecycle: () => !closing && opened === 1 && !requestContext && !routesTouched && !scripts.length && !grantedPermissions.size && offline === undefined
+    canRecycle: () => !closing && canRecycleOptions(settings) && !geolocation && opened === 1 && !requestContext && !routesTouched && !scripts.length && !grantedPermissions.size && offline === undefined
       && Boolean(primary?.isRecyclable()) && primary.routing.errors.length === 0 };
 }
 
@@ -883,7 +914,7 @@ async function executeWorker(units, options, workerIndex, shutdown, shared) {
     function getContext(browserFixture) {
       return opening ??= runtime.getStore().withoutDeadline(() => runtime.exit(async () => {
         shutdown.signal.throwIfAborted();
-        const recyclableOpts = pageOptions.storageState === undefined && pageOptions.extraHTTPHeaders === undefined;
+        const recyclableOpts = canRecycleOptions(pageOptions);
         if (browserFixture === defaultBrowser && recyclableOpts) {
           const slot = recycled;
           recycled = null;
@@ -925,8 +956,8 @@ async function executeWorker(units, options, workerIndex, shutdown, shared) {
           if (worker) throw new Error('Worker fixture cannot depend on test fixture: ' + name);
           let instance = cache.get('request');
           if (!instance) {
-            const { baseURL, extraHTTPHeaders, storageState } = pageOptions;
-            const value = createRequestContext({ baseURL, extraHTTPHeaders, storageState }, () => runtime.getStore()?.signal);
+            const { baseURL, extraHTTPHeaders, storageState, userAgent } = pageOptions;
+            const value = createRequestContext({ baseURL, extraHTTPHeaders, storageState, userAgent }, () => runtime.getStore()?.signal);
             instance = { value, close: async () => (await value.catch(() => {}))?.dispose() };
             cache.set('request', instance);
             instances.push(instance);

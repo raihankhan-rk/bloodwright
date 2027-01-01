@@ -192,6 +192,7 @@ export class APIRequestContext {
     let method = (options.method ?? 'GET').toUpperCase();
     const headers = new Headers(this.#options.extraHTTPHeaders);
     new Headers(options.headers).forEach((value, key) => headers.set(key, value));
+    if (this.#options.userAgent !== undefined && !headers.has('user-agent')) headers.set('user-agent', this.#options.userAgent);
     if (!headers.has('accept')) headers.set('accept', '*/*');
     if (!headers.has('accept-encoding')) headers.set('accept-encoding', 'gzip, deflate, br');
     const timeout = operationTimeout(options.timeout ?? this.#options.timeout);

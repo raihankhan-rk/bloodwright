@@ -232,7 +232,7 @@ test('navigation responses, load states, locators, page actions, and matchers', 
       await expect(field.first()).toBeEditable();
       await expect(field.last()).not.toBeEditable();
       await expect(field.last()).toBeEditable({ editable: false });
-      await assert.rejects(expect(field).toBeEditable(), /Strict locator/);
+      await assert.rejects(expect(field).toBeEditable(), /strict mode violation/);
       await assert.rejects(expect(page.locator('aside')).toBeEditable({ timeout: 30 }), /toBeEditable/);
       await page.fill('#active', 'done');
       const button = page.locator('button');
@@ -300,7 +300,7 @@ test('locator.innerHTML waits for one attached element and returns unmodified ma
       });
       expect(await page.locator('.later').innerHTML({ timeout: 1000 })).toBe('<b>raw</b> &amp; text');
       expect(await page.locator('.empty').innerHTML()).toBe('');
-      await assert.rejects(page.locator('div').innerHTML(), /Strict locator/);
+      await assert.rejects(page.locator('div').innerHTML(), /strict mode violation/);
       await assert.rejects(page.locator('aside').innerHTML({ timeout: 30 }), /element not found/);
     });
   `);

@@ -109,6 +109,7 @@
     "runner-messages.js",
     "runner-network.js",
     "runner-targets.js",
+    "runner-websocket.js",
     "runner-worker.js",
     "runner-request.js",
     "runner-storage.js",

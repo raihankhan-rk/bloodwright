@@ -15,6 +15,7 @@ import { answerBinding, bindingChannel, disposable, installBinding } from './run
 import { Clock } from './runner-clock.js';
 import { PageMessages } from './runner-messages.js';
 import { PageNetwork } from './runner-network.js';
+import { PageWebSockets } from './runner-websocket.js';
 import { Worker } from './runner-worker.js';
 import { watchTargets } from './runner-targets.js';
 import { hasFrameSelector, inspectAcrossFrames } from './runner-frames.js';
@@ -1513,6 +1514,7 @@ export class Page extends DirectPage {
     // A page default overrides the context's, which may change later.
     this.options = Object.create(options);
     this.getScope = getScope;
+    this.webSockets = new PageWebSockets(this);
     this.routing = new PageRoutes(this, contextRoutes, (method, params) => super.send(method, params));
     this.mouse = new Mouse(this);
     this.#clock = new Clock(this, (fn, arg) => this.#addInitScript(scriptSource(fn, arg)));
@@ -2014,6 +2016,11 @@ export class Page extends DirectPage {
     this.#tainted = true;
     return this.routing.routes.unroute(...args);
   }
+  async routeWebSocket(url, handler) {
+    this.webSockets.routes.add(url, handler);
+    await this.webSockets.install();
+  }
+
   unrouteAll() {
     this.#tainted = true;
     return this.routing.routes.unrouteAll();

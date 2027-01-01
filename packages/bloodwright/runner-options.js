@@ -10,7 +10,7 @@ const contextOutput = { logger: undefined, recordHar: undefined, recordVideo: un
 const errors = {
   use: { ...context, browserName: 'chromium', connectOptions: undefined, defaultBrowserType: 'chromium' },
   launch: { proxy: undefined, slowMo: 0 },
-  config: { build: undefined, captureGitInfo: undefined, tsconfig: undefined },
+  config: { build: undefined, tsconfig: undefined },
   project: {},
   expect: { toMatchAriaSnapshot: undefined },
   webServer: { ignoreHTTPSErrors: false, wait: undefined },
@@ -20,8 +20,7 @@ const warnings = {
   use: { screenshot: 'off', trace: 'off', video: 'off' },
   launch: { artifactsDir: undefined, downloadsPath: undefined, handleSIGHUP: undefined, handleSIGINT: undefined, handleSIGTERM: undefined,
     logger: undefined, tracesDir: undefined },
-  config: { ...artifacts, quiet: false,
-    reporter: undefined, reportSlowTests: null, updateSnapshots: undefined, updateSourceMethod: undefined },
+  config: { ...artifacts, captureGitInfo: undefined, quiet: false, reporter: undefined, reportSlowTests: null, updateSnapshots: undefined, updateSourceMethod: undefined },
   project: artifacts,
   expect: { toHaveScreenshot: undefined, toMatchSnapshot: undefined },
   webServer: { gracefulShutdown: undefined, name: undefined, stderr: 'pipe', stdout: 'ignore' },

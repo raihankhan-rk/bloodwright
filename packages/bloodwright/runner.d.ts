@@ -892,21 +892,45 @@ export interface RunnerProject {
   testMatch?: Patterns;
   testIgnore?: Patterns;
   timeout?: number;
-  retries?: number;
+  retries?: number | RunnerRetries | RunnerRetries[];
+  repeatEach?: number;
   grep?: Patterns;
   grepInvert?: Patterns;
   fullyParallel?: boolean;
+  metadata?: Record<string, unknown>;
+  outputDir?: string;
+  snapshotDir?: string;
+  snapshotPathTemplate?: string;
+  respectGitIgnore?: boolean;
+  expect?: Timed & { toPass?: Timed & { intervals?: readonly number[] } };
+  workers?: number | `${number}%`;
+  webServer?: RunnerWebServer | RunnerWebServer[];
+  /** Projects that must pass before this one starts. */
+  dependencies?: string[];
+  /** A project that runs after this one and everything that depends on it. */
+  teardown?: string;
+  /** False leaves the project out unless --project names it. */
+  default?: boolean;
   use?: RunnerUseOptions & Partial<Omit<DeviceDescriptor, 'viewport'>>;
 }
+/** How often to retry a failed test, or only one whose error matches `condition`. */
+export interface RunnerRetries { count: number; condition?: RegExp }
 export type RunnerWebServer = {
   command: string; cwd?: string; env?: Record<string, string>; timeout?: number; reuseExistingServer?: boolean;
 } & ({ url: string; port?: never } | { port: number; url?: never });
-export interface RunnerConfig extends RunnerProject {
-  expect?: Timed & { toPass?: Timed & { intervals?: readonly number[] } };
-  workers?: number | `${number}%`;
+export interface RunnerConfig extends Omit<RunnerProject, 'dependencies' | 'teardown' | 'default'> {
+  failOnFlakyTests?: boolean;
   forbidOnly?: boolean;
-  webServer?: RunnerWebServer | RunnerWebServer[];
+  globalSetup?: string | string[];
+  globalTeardown?: string | string[];
+  globalTimeout?: number;
+  maxFailures?: number;
+  preserveOutput?: 'always' | 'never' | 'failures-only';
   projects?: RunnerProject[];
+  /** When a failed test runs again: right away, after the other tests, or after them and alone. */
+  retryStrategy?: 'immediate' | 'deferred' | 'isolated';
+  shard?: { current: number; total: number } | null;
+  tag?: string | string[];
 }
 export function defineConfig(...configs: RunnerConfig[]): RunnerConfig;
 export interface RunTestsOptions extends LaunchOptions {
@@ -917,9 +941,10 @@ export interface RunTestsOptions extends LaunchOptions {
   durations?: boolean;
   shareBrowser?: boolean;
 }
-/** Runs specs once per process. Start a new process for another run. */
+/** Runs specs once per process. Start a new process for another run. Rejects with the first error outside any test. */
 export function runTests(paths?: string[], options?: RunTestsOptions): Promise<{
   passed: number;
   failed: number;
   skipped: number;
+  status: 'passed' | 'failed' | 'timedout' | 'interrupted';
 }>;

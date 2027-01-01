@@ -8,6 +8,12 @@ function* suitesOf(test) {
   for (let { parent } = test; parent; { parent } = parent) yield parent;
 }
 
+/** Sorts tests of one file as they are declared there, the order in which a worker runs them. */
+function inFileOrder(tests) {
+  const order = new Map([...suitesOf(tests[0])].find(suite => suite.type === 'file').allTests().map((test, index) => [test, index]));
+  return tests.sort((a, b) => order.get(a) - order.get(b));
+}
+
 /** One job in one worker: turns the worker's messages into results, and decides what has to run again. */
 class JobRun {
   #state;
@@ -87,9 +93,7 @@ class JobRun {
       }
       this.#remaining.delete(id);
     }
-    if (!errors.length) return;
-    this.#state.hasWorkerErrors = true;
-    for (const error of errors) this.#state.reporter.onError(error);
+    for (const error of errors) this.#state.addError(error);
   }
 
   /** Ends the running test when the run stops before its worker could. */
@@ -128,8 +132,8 @@ class JobRun {
     const remaining = [...this.#remaining.values(), ...isImmediate ? retries : []];
     return {
       didFail: true,
-      next: remaining.length ? { ...this.job, tests: remaining } : undefined,
-      deferred: !isImmediate && retries.length ? { ...this.job, tests: retries,
+      next: remaining.length ? { ...this.job, tests: inFileOrder(remaining) } : undefined,
+      deferred: !isImmediate && retries.length ? { ...this.job, tests: inFileOrder(retries),
         locks: retryStrategy === 'isolated' ? [...new Set([...this.job.locks, exclusive])] : this.job.locks } : undefined,
     };
   }
@@ -210,8 +214,7 @@ export class Dispatcher {
       const slot = free.find(({ worker }) => worker?.key === job.key) ?? free.find(({ worker }) => !worker) ?? free[0];
       slot.run = new JobRun(job, this.#state, this.#ignoresMaxFailures ? undefined : () => { void this.stop(); });
       void this.#runJob(slot).catch(error => {
-        this.#state.hasWorkerErrors = true;
-        this.#state.reporter.onError({ message: error.message, stack: error.stack });
+        this.#state.addError({ message: error.message, stack: error.stack });
       }).then(() => {
         slot.run = undefined;
         this.#schedule();
@@ -253,8 +256,6 @@ export class Dispatcher {
     if (slot.worker === worker) slot.worker = undefined;
     else return;
     this.producedEnv.set(worker.project, { ...this.producedEnv.get(worker.project), ...env });
-    if (!errors.length) return;
-    this.#state.hasWorkerErrors = true;
-    for (const error of errors) this.#state.reporter.onError(error, worker.info);
+    for (const error of errors) this.#state.addError(error, worker.info);
   }
 }

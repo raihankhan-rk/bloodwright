@@ -271,7 +271,7 @@ function supportsNativeBundle() {
 }
 
 async function testCommand(args) {
-  const { legacyTypeScriptArgs, runTests } = await import('./runner.js');
+  const { legacyTypeScriptArgs, runSuite } = await import('./runner.js');
   const { testArguments } = await import('./cli-test.js');
   const { help: wantsHelp, paths, options } = testArguments(args);
   if (wantsHelp) return void process.stdout.write(help + '\n');
@@ -291,7 +291,7 @@ async function testCommand(args) {
     }
     return;
   }
-  const { status } = await runTests(paths, options);
+  const { status } = await runSuite(paths, options);
   process.exitCode ||= status === 'passed' ? 0 : 1;
 }
 

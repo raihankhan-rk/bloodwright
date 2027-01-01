@@ -158,7 +158,7 @@ export function resolveConfig({ config, root, path }, overrides = {}) {
         grep: first(project.grep, config.grep, /.*/), grepInvert: first(project.grepInvert, config.grepInvert, null),
         outputDir: overrides.outputDir ?? folder(project.outputDir, config.outputDir) ?? defaultOutput,
         repeatEach: first(project.repeatEach, config.repeatEach, 1), retries: Math.max(0, ...retries.map(({ count }) => count)),
-        metadata: first(project.metadata, config.metadata, {}), name, testDir,
+        metadata: { ...first(project.metadata, config.metadata) }, name, testDir,
         snapshotDir: folder(project.snapshotDir, config.snapshotDir) ?? testDir, testIgnore: first(project.testIgnore, config.testIgnore, []),
         testMatch: first(project.testMatch, config.testMatch, defaultMatch),
         timeout: operationTimeout(first(overrides.timeout, project.timeout, config.timeout)), use,

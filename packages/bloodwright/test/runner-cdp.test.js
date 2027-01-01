@@ -168,12 +168,12 @@ test('a failed assertion and its retry leave no CDP contexts or pages behind', l
       }
       const { browserContextIds } = await page.client.send('Target.getBrowserContexts');
       assert(!browserContextIds.includes(readFileSync('failed-context.txt', 'utf8')));
-      assert.equal(browserContextIds.length, 2);
+      assert.equal(browserContextIds.length, 1);
     });
   `);
   assert.equal((await run(root, endpoint)).stdout.trim(), '1 passed, 0 failed, 0 skipped');
   assert.deepEqual((await admin.send('Target.getBrowserContexts')).browserContextIds, []);
-  assert.equal((await readFile(join(root, 'fixture-events.txt'), 'utf8')).trim(), 'open:0\nclose:0');
+  assert.equal((await readFile(join(root, 'fixture-events.txt'), 'utf8')).trim(), 'open:0\nclose:0\nopen:1\nclose:1');
 });
 
 test('fixture setup and teardown failures release attachments and report failure', live, async t => {
@@ -196,7 +196,8 @@ test('fixture setup and teardown failures release attachments and report failure
     `);
     await assert.rejects(run(root, endpoint), error => {
       assert.match(error.stderr, new RegExp('synthetic ' + phase + ' failure'));
-      assert.equal(error.stdout.trim(), '0 passed, 1 failed, 0 skipped');
+      // As in Playwright, an error in a worker fixture's teardown belongs to no test but fails the run.
+      assert.equal(error.stdout.trim(), phase === 'setup' ? '0 passed, 1 failed, 0 skipped' : '1 passed, 0 failed, 0 skipped');
       return true;
     });
     assert.deepEqual((await admin.send('Target.getBrowserContexts')).browserContextIds, []);

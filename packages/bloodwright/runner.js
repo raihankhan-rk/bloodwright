@@ -1673,8 +1673,15 @@ async function workerMain() {
   }, true);
 }
 
-export async function runTests(paths = [], options = {}) {
+/** Runs tests and reports them. `error` is the first error outside any test, which the report also has. */
+export function runSuite(paths = [], options = {}) {
   return withSignalCleanup(shutdown => run(paths, options, shutdown));
+}
+
+export async function runTests(paths, options) {
+  const { error, ...result } = await runSuite(paths, options);
+  if (error) throw error;
+  return result;
 }
 
 const titlePattern = value => {
@@ -1782,11 +1789,22 @@ async function removeOutput(projects, configDir) {
   }
 }
 
+/** Splits the projects that run into phases, and their tests into jobs. */
+function planPhases(resolved, suites) {
+  const { config } = resolved;
+  const phases = projectPhases([...suites.keys()]).flatMap(phase => [false, true].map(isTeardown => ({ isTeardown,
+    projects: phase.filter(project => (setupsOf(project, resolved.projects).length > 0) === isTeardown) })))
+    .filter(({ projects }) => projects.length)
+    .map(phase => ({ ...phase, jobs: new Map(phase.projects.map(project => [project, createJobs(project, suites.get(project), config.workers)])) }));
+  const concurrent = phases.map(({ jobs }) => [...jobs].reduce((sum, [{ project }, { length }]) => sum + Math.min(project.workers ?? Infinity, length), 0));
+  config.metadata.actualWorkers = Math.min(config.workers, Math.max(0, ...concurrent));
+  return phases;
+}
+
 /** Runs the phases of a plan: setups before the projects that need them, and teardowns after. */
-async function runPhases({ resolved, overrides, known, suites, options, state, shutdown, booted }) {
+async function runPhases({ resolved, overrides, known, suites, phases, options, state, shutdown, booted }) {
   const { config } = resolved;
   const successful = new Set(), envs = new Map();
-  const phases = projectPhases([...suites.keys()]);
   const packed = encodeConfig(resolved, overrides);
   let workerIndex = 0;
   const sharings = new Map();
@@ -1810,25 +1828,22 @@ async function runPhases({ resolved, overrides, known, suites, options, state, s
   }
   const isReady = project => project.deps.every(dep => successful.has(dep));
   try {
-    for (const phase of phases) {
-      for (const isTeardown of [false, true]) {
-        const projects = phase.filter(project => (setupsOf(project, resolved.projects).length > 0) === isTeardown);
-        for (const project of projects) {
-          envs.set(project, Object.assign({}, ...[...project.deps, ...setupsOf(project, resolved.projects)].map(dep => envs.get(dep))));
-        }
-        let jobs = projects.filter(isReady).flatMap(project => createJobs(project, suites.get(project), config.workers));
-        if (resolved.shuffle) jobs = shuffleJobs(jobs, resolved.shuffle);
-        else if (config.workers > 1) jobs.sort((a, b) => b.tests.length - a.tests.length);
-        if (jobs.length && !state.stopReason) {
-          const dispatcher = new Dispatcher(config.workers, state, createWorker, { ignoresMaxFailures: isTeardown && config.maxFailures > 0 });
-          state.dispatcher = dispatcher;
-          await dispatcher.run(jobs);
-          state.dispatcher = undefined;
-          for (const [project, env] of dispatcher.producedEnv) envs.set(project, { ...envs.get(project), ...env });
-        }
-        if (!state.hasWorkerErrors) for (const project of projects) {
-          if (isReady(project) && suites.get(project).allTests().every(test => test.ok())) successful.add(project);
-        }
+    for (const { isTeardown, projects, jobs: jobsOf } of phases) {
+      for (const project of projects) {
+        envs.set(project, Object.assign({}, ...[...project.deps, ...setupsOf(project, resolved.projects)].map(dep => envs.get(dep))));
+      }
+      let jobs = projects.filter(isReady).flatMap(project => jobsOf.get(project));
+      if (resolved.shuffle) jobs = shuffleJobs(jobs, resolved.shuffle);
+      else if (config.workers > 1) jobs.sort((a, b) => b.tests.length - a.tests.length);
+      if (jobs.length && !state.stopReason) {
+        const dispatcher = new Dispatcher(config.workers, state, createWorker, { ignoresMaxFailures: isTeardown && config.maxFailures > 0 });
+        state.dispatcher = dispatcher;
+        await dispatcher.run(jobs);
+        state.dispatcher = undefined;
+        for (const [project, env] of dispatcher.producedEnv) envs.set(project, { ...envs.get(project), ...env });
+      }
+      if (!state.error) for (const project of projects) {
+        if (isReady(project) && suites.get(project).allTests().every(test => test.ok())) successful.add(project);
       }
     }
   } finally {
@@ -1849,12 +1864,17 @@ async function run(paths, { config: configPath, list = false, lastFailed, lastFa
   const { config } = resolved;
   const projects = filterProjects(resolved.projects, selected === undefined ? undefined : [selected].flat());
   config.filteredProjects = projects.map(({ project }) => project);
-  const ignored = checkSettings(loaded.config, resolved.projects.map(({ project, expect }) => ({ ...project, expect })));
+  const ignored = checkSettings(loaded.config, [...projectClosure(projects).keys()]
+    .map(({ index, project: { use } }) => ({ ...loaded.config.projects?.[index], use })));
   if (ignored.length) console.warn('bloodwright test ignores these config settings: ' + ignored.join(', '));
 
   const reporter = createReporter({ durations });
-  const state = { reporter, maxFailures: config.maxFailures, failedCount: 0, hasWorkerErrors: false, retryStrategy: resolved.retryStrategy,
-    hasMaxFailures: () => config.maxFailures > 0 && state.failedCount >= config.maxFailures };
+  const state = { reporter, maxFailures: config.maxFailures, failedCount: 0, retryStrategy: resolved.retryStrategy,
+    hasMaxFailures: () => config.maxFailures > 0 && state.failedCount >= config.maxFailures,
+    addError({ message, stack, value }, worker) {
+      state.error ??= Object.assign(new Error(message ?? value), stack && { stack });
+      reporter.onError({ message, stack, value }, worker);
+    } };
   const lastRunFile = resolve(lastFailedFile ?? process.env.PLAYWRIGHT_LAST_RUN_OUTPUT_FILE ?? join(projects[0].project.outputDir, '.last-run.json'));
   const options = { ...launch, cliHeadless };
   const stopped = Promise.withResolvers();
@@ -1875,10 +1895,11 @@ async function run(paths, { config: configPath, list = false, lastFailed, lastFa
   const step = task => Promise.race([task(), stopped.promise]);
   const teardowns = [];
   const booted = [];
-  let plan, hasFailed = false;
+  let plan;
   const fail = error => {
-    hasFailed = true;
-    if (!shutdown.signal.aborted) reporter.onError(serializeError(error));
+    if (shutdown.signal.aborted) return;
+    state.error ??= error;
+    reporter.onError(serializeError(error));
   };
   try {
     const testFilters = [];
@@ -1907,8 +1928,9 @@ async function run(paths, { config: configPath, list = false, lastFailed, lastFa
     if (!(config.shard ? plan.count : plan.root.allTests().length) && !passWithNoTests && !onlyChanged && !testList && !testListInvert) {
       throw new Error('No tests found');
     }
+    const phases = list ? [] : planPhases(resolved, plan.suites);
     reporter.onBegin(config, plan.root);
-    if (!list) await runPhases({ resolved, overrides, known: plan.known, suites: plan.suites, options, state, shutdown, booted });
+    if (!list) await runPhases({ resolved, overrides, known: plan.known, suites: plan.suites, phases, options, state, shutdown, booted });
     if (state.stopReason === 'timedout') fail(await stopped.promise.catch(error => error));
   } catch (error) { fail(error); }
   finally {
@@ -1921,10 +1943,10 @@ async function run(paths, { config: configPath, list = false, lastFailed, lastFa
   }
   const tests = plan?.root.allTests() ?? [];
   const isFlaky = config.failOnFlakyTests && tests.some(test => test.outcome() === 'flaky');
-  const status = state.stopReason ?? (hasFailed || state.hasWorkerErrors || state.hasMaxFailures() || isFlaky || tests.some(test => !test.ok())
+  const status = state.stopReason ?? (state.error || state.hasMaxFailures() || isFlaky || tests.some(test => !test.ok())
     ? 'failed' : 'passed');
   if (!list && plan) await writeLastRun(lastRunFile, status, tests);
-  return reporter.onEnd({ status });
+  return { ...reporter.onEnd({ status }), ...(state.error && { error: state.error }) };
 }
 
 if (process.send && process.argv[2] === workerFlag && process.argv[1] === fileURLToPath(import.meta.url)) void workerMain();

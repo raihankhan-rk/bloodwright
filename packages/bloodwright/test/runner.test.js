@@ -766,7 +766,7 @@ test('runner caches the inspector without exposing it to page code', live, async
       let installs = 0;
       const send = page.client.send.bind(page.client);
       page.client.send = (method, params, sessionId) => {
-        if (method === 'Runtime.evaluate' && params.expression.startsWith('(async function inspect(')) installs++;
+        if (method === 'Runtime.evaluate' && params.contextId === undefined && params.expression.includes('async function inspect(')) installs++;
         return send(method, params, sessionId);
       };
       for (const text of ['first document', 'second document']) {
@@ -1093,7 +1093,7 @@ test('runner shards selected tests over two child processes and reports assertio
   await assert.rejects(run(path, '--workers', '2', '--executable-path', executablePath), error => {
     assert.equal(error.code, 1);
     assert.match(error.stderr, /FAIL .*focused › fails/);
-    assert.match(error.stderr, /toHaveText "missing"/);
+    assert.match(error.stderr, /Expected: "missing"/);
     assert.match(error.stdout, /1 passed, 1 failed, 2 skipped/);
     assert.equal(new Set([...error.stdout.matchAll(/worker=(\d+)/g)].map(match => match[1])).size, 2);
     return true;

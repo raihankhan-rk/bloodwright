@@ -9,7 +9,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { inspect } from 'node:util';
 import { constants, createBrotliDecompress, createGunzip, createUnzip } from 'node:zlib';
 import { getDomain } from 'tldts';
-import { operationTimeout } from './launcher.js';
+import { operationTimeout, timeoutSignal } from './launcher.js';
 import { cookieFilter, filterCookies, toProtocolCookie } from './runner-cookies.js';
 import { AbortError, TimeoutError } from './runner-events.js';
 import { headerObject } from './runner-network.js';
@@ -193,19 +193,20 @@ function send(url, { method, headers, body, signal, ignoreHTTPSErrors, proxy, cl
   });
 }
 
-class APIResponse {
+export class APIResponse {
   #url;
   #res;
   #details;
   #body;
   #release;
 
-  constructor(url, { res, body, connection, timing }, release) {
+  constructor(url, { res, body, connection, timing }, release, fetchLog) {
     this.#url = url.href;
     this.#res = res;
     this.#details = { ...connection, timing };
     this.#body = body;
     this.#release = release;
+    this.fetchLog = fetchLog;
   }
 
   ok() { return this.status() >= 200 && this.status() < 300; }
@@ -263,7 +264,7 @@ export class APIRequestContext {
   /** `input` is a URL, or a request of a page to repeat. */
   async fetch(input, options = {}) {
     const timeout = operationTimeout(options.timeout ?? this.#options.timeout);
-    const deadline = timeout ? AbortSignal.timeout(timeout) : undefined;
+    const deadline = timeout ? timeoutSignal(timeout) : undefined;
     if (options.signal?.aborted) throw new AbortError('The operation was aborted', { cause: options.signal.reason });
     try { return await this.#fetch(input, options, deadline); }
     catch (error) {
@@ -306,6 +307,7 @@ export class APIRequestContext {
     if (initial?.send === 'always') authorize(initial);
     let body = await requestBody(options, headers);
     let count = 0, retries = 0;
+    const log = [];
     for (;;) {
       signal.throwIfAborted();
       if (!['http:', 'https:'].includes(url.protocol)) throw new TypeError('Expected an HTTP(S) URL');
@@ -315,6 +317,7 @@ export class APIRequestContext {
         const matching = cookies.filter(cookie => matchesCookie(url, cookie)).sort((a, b) => b.path.length - a.path.length);
         if (matching.length) outgoing.set('cookie', matching.map(({ name, value }) => name + '=' + value).join('; '));
       }
+      log.push(`→ ${method} ${url}`, ...[...outgoing].map(([name, value]) => `  ${name}: ${value}`));
       const answer = await send(url, { method, headers: outgoing, body, signal,
         proxy: this.#options.proxy, clientCertificates: await this.#certificates(),
         ignoreHTTPSErrors: options.ignoreHTTPSErrors ?? this.#options.ignoreHTTPSErrors }).catch(async error => {
@@ -325,6 +328,8 @@ export class APIRequestContext {
       });
       if (!answer) continue;
       const { res, body: bytes } = answer;
+      log.push(`← ${res.statusCode} ${res.statusMessage}`);
+      for (let i = 0; i < res.rawHeaders.length; i += 2) log.push(`  ${res.rawHeaders[i].toLowerCase()}: ${res.rawHeaders[i + 1]}`);
       signal.throwIfAborted();
       const cookies = (res.headers['set-cookie'] ?? []).map(line => parseCookie(line, url)).filter(Boolean);
       if (cookies.length) {
@@ -357,7 +362,7 @@ export class APIRequestContext {
         throw new Error(`apiRequestContext.fetch: ${res.statusCode} ${res.statusMessage}`
           + (text && '\nResponse text:\n' + (text.length > 1000 ? text.slice(0, 997) + '...' : text)));
       }
-      const response = new APIResponse(url, answer, item => this.#responses.delete(item));
+      const response = new APIResponse(url, answer, item => this.#responses.delete(item), log);
       this.#responses.add(response);
       return response;
     }

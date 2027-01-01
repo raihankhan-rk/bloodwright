@@ -1,6 +1,6 @@
 import { chromium, expect, test } from '@playwright/test';
 import { spawn } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, truncateSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -89,4 +89,39 @@ test('connectOverCDP() uses the default context', async () => {
   await browser.close();
   expect(child.exitCode).toBeNull();
   child.kill('SIGKILL');
+});
+
+test('connectOverCDP() sends file contents unless the browser is local', async () => {
+  const child = spawn(executablePath, ['--headless=new', '--no-sandbox', '--remote-debugging-port=0', '--user-data-dir=' + join(directory, 'uploads')]);
+  try {
+    const endpoint = await new Promise(resolve => child.stderr.on('data', data => {
+      const match = /ws:\/\/\S+/.exec(data);
+      if (match) resolve(match[0]);
+    }));
+    const small = join(directory, 'small.txt'), large = join(directory, 'large.bin');
+    writeFileSync(small, 'hello');
+    writeFileSync(large, '');
+    truncateSync(large, 51 * 1024 * 1024);
+    const describe = async input => ({
+      ...await input.evaluate(({ files: [file] }) => ({ name: file.name, type: file.type, size: file.size })),
+      text: await input.evaluate(({ files: [file] }) => file.slice(0, 5).text()),
+    });
+    for (const isLocal of [false, true]) {
+      const browser = await chromium.connectOverCDP(endpoint, { isLocal });
+      const page = await (await browser.newContext()).newPage();
+      await page.setContent('<input type=file>');
+      const input = page.locator('input');
+      await input.setInputFiles(small);
+      expect(await describe(input)).toEqual({ name: 'small.txt', type: 'text/plain', size: 5, text: 'hello' });
+      if (isLocal) {
+        await input.setInputFiles(large);
+        expect((await describe(input)).size).toBe(51 * 1024 * 1024);
+      } else {
+        await expect(input.setInputFiles(large)).rejects.toThrow('Cannot transfer files larger than 50Mb to a browser not co-located with the server');
+      }
+      await browser.close();
+    }
+  } finally {
+    child.kill('SIGKILL');
+  }
 });

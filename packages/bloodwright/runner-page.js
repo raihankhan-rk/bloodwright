@@ -3,7 +3,7 @@ import { createReadStream, mkdirSync, mkdtempSync } from 'node:fs';
 import { copyFile, mkdir, readFile, rm, stat } from 'node:fs/promises';
 import inspector from 'node:inspector';
 import { tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { inspect as formatValue, isDeepStrictEqual } from 'node:util';
 import { DirectPage, modifierMask, navigationWaitUntil } from './direct-session.js';
@@ -11,6 +11,7 @@ import { operationTimeout } from './launcher.js';
 import { matchesAriaSnapshot, parseAriaSnapshot } from './runner-aria.js';
 import { debuggable, subtitle } from './runner-debugger.js';
 import { closedMessage, manageListeners, TimeoutError, waitForEvent } from './runner-events.js';
+import { mimeType } from './runner-mime.js';
 import { globUrlMatcher, PageRoutes } from './runner-route.js';
 import { userAgentMetadata } from './runner-emulation.js';
 import { answerBinding, bindingChannel, disposable, installBinding } from './runner-bindings.js';
@@ -1333,6 +1334,16 @@ async function setFiles(page, files, getElement, release = true) {
     const entries = await Promise.all(paths.map(path => stat(path)));
     directory = entries.some(entry => entry.isDirectory());
     if (directory && paths.length > 1) throw new Error('Expected a single directory path');
+    if (page.remoteFiles && !directory) {
+      if (entries.reduce((total, { size }) => total + size, 0) >= 50 * 1024 * 1024) {
+        throw new Error('Cannot transfer files larger than 50Mb to a browser not co-located with the server');
+      }
+      payloads = await Promise.all(paths.map(async (path, i) => ({
+        name: basename(path), mimeType: mimeType(path),
+        base64: await readFile(path, 'base64'), lastModified: entries[i].mtimeMs,
+      })));
+      paths = undefined;
+    }
   } else {
     payloads = items.map(item => {
       if (typeof item?.name !== 'string' || typeof item.mimeType !== 'string' || !Buffer.isBuffer(item.buffer)) {
@@ -1347,9 +1358,9 @@ async function setFiles(page, files, getElement, release = true) {
     if (paths) await page.sendTo(sessionId, 'DOM.setFileInputFiles', { files: paths, objectId });
     else await callElement(page, target, (input, payloads) => {
       const transfer = new DataTransfer();
-      for (const { name, mimeType, base64 } of payloads) {
+      for (const { name, mimeType, base64, lastModified } of payloads) {
         const bytes = Uint8Array.from(atob(base64), char => char.charCodeAt(0));
-        transfer.items.add(new File([bytes], name, { type: mimeType }));
+        transfer.items.add(new File([bytes], name, { type: mimeType, ...lastModified === undefined ? {} : { lastModified } }));
       }
       input.files = transfer.files;
       input.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
@@ -1836,6 +1847,7 @@ export class Page extends DirectPage {
       page.#viewport = viewport && { width: viewport.width, height: viewport.height };
       const commands = [['Runtime.enable', {}], ['Network.enable', {}], ['Log.enable', {}], ...options.noDefaults ? [] : [['Emulation.setFocusEmulationEnabled', { enabled: true }]]];
       if (viewport) commands.push(['Emulation.setDeviceMetricsOverride', page.metrics(viewport)]);
+      page.remoteFiles = options.remoteFiles;
       page.media = options.noDefaults ? {} : contextMedia(options);
       if (Object.keys(page.media).length) {
         commands.push(['Emulation.setEmulatedMedia', mediaParams(page.media)]);

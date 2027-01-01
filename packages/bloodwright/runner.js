@@ -1137,9 +1137,9 @@ export const chromium = {
     if (options === null || typeof options !== 'object' || Array.isArray(options) || unknown.length) {
       throw new TypeError('Unsupported CDP connection option' + (unknown.length ? ': ' + unknown.map(String).join(', ') : ''));
     }
-    const { headers, slowMo, artifactsDir, noDefaults } = options;
+    const { headers, slowMo, artifactsDir, isLocal, noDefaults } = options;
     const client = await openConnection(endpoint, { headers, timeout: options.timeout }, 'CDP endpoint did not respond as a browser-level connection');
-    return attachedBrowser(client, { launched: defined({ slowMo, downloadsPath: artifactsDir }), ownContext: { viewport: null, noDefaults } });
+    return attachedBrowser(client, { launched: defined({ slowMo, downloadsPath: artifactsDir, remoteFiles: !isLocal }), ownContext: { viewport: null, noDefaults } });
   },
 };
 

@@ -256,7 +256,7 @@ test('route.fetch replays a request and fulfills with decoded or modified respon
         const redirect = await route.fetch({ url: '/redirect', maxRedirects: 0 });
         expect(redirect.status()).toBe(302);
         await assert.rejects(route.fetch({ url: '/reset', maxRetries: 0 }), { code: 'ECONNRESET' });
-        await assert.rejects(route.fetch({ url: '/stall', timeout: 50 }), { name: 'AbortError' });
+        await assert.rejects(route.fetch({ url: '/stall', timeout: 50 }), { name: 'TimeoutError' });
         await route.continue();
       });
       expect(await page.evaluate(async () => (await fetch('/upstream')).json())).toEqual({ upstream: true });

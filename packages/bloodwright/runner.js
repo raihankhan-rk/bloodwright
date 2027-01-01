@@ -11,8 +11,8 @@ import { MessageChannel } from 'node:worker_threads';
 import { launchDirect } from './direct.js';
 import { shareBrowser, sharedBrowserClient } from './shared-browser.js';
 import { operationTimeout } from './launcher.js';
-import { filterCookies, fromProtocolCookie, toProtocolCookie } from './runner-cookies.js';
 import { disposable, installBinding } from './runner-bindings.js';
+import { cookieFilter, filterCookies, fromProtocolCookie, toProtocolCookie } from './runner-cookies.js';
 import { closedMessage, manageListeners, waitForEvent } from './runner-events.js';
 import { setExpectScope } from './runner-expect.js';
 import { checkHeaders, DownloadStore, initScriptSource, Page, selectors } from './runner-page.js';
@@ -642,6 +642,10 @@ async function createRunnerContext(client, browserValue, settings, activeDownloa
           .map(cookie => ({ ...cookie, domain: cookie.domain.toLowerCase() })),
         set: cookies => client.send('Storage.setCookies', { browserContextId, cookies }),
         storageState: options => context.storageState(options),
+        cookies: urls => context.cookies(urls),
+        addCookies: cookies => context.addCookies(cookies),
+        clearCookies: options => context.clearCookies(options),
+        userAgent: async () => (await client.send('Browser.getVersion')).userAgent,
       }, () => getScope()?.signal);
     },
     async newPage() {
@@ -760,11 +764,8 @@ async function createRunnerContext(client, browserValue, settings, activeDownloa
         await client.send('Storage.clearCookies', { browserContextId });
         return;
       }
-      const matches = (filter, value) => filter === undefined
-        || (filter instanceof RegExp ? new RegExp(filter).test(value) : filter === value);
       const { cookies } = await client.send('Storage.getCookies', { browserContextId });
-      const expired = cookies.filter(cookie => matches(name, cookie.name) && matches(domain, cookie.domain)
-        && matches(path, cookie.path)).map(({ name, value, domain, path, secure, httpOnly, sameSite, partitionKey,
+      const expired = cookies.filter(cookieFilter({ name, domain, path })).map(({ name, value, domain, path, secure, httpOnly, sameSite, partitionKey,
           sourceScheme, sourcePort }) => ({
         name, value, domain, path, secure, httpOnly, sameSite, partitionKey, sourceScheme, sourcePort, expires: 0,
       }));

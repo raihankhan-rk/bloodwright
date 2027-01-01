@@ -85,12 +85,14 @@ export function projectOptions(config, root, selected, specPattern) {
     return globPattern(name.toLowerCase()).test(project.name.toLowerCase());
   }));
   if (selected?.length && !projects.length) throw new Error('No projects matched: ' + selected.join(', '));
+  const baseURL = !Array.isArray(config.webServer) && config.webServer?.port
+    ? 'http://localhost:' + config.webServer.port : undefined;
   return projects.map(project => {
     const match = fileFilter(project.testMatch ?? config.testMatch, file => specPattern.test(file));
     const ignore = fileFilter(project.testIgnore ?? config.testIgnore, () => false);
     return {
       ...config, ...project, testDir: resolve(root, project.testDir ?? config.testDir ?? '.'),
-      use: { ...config.use, ...project.use },
+      use: { ...(baseURL ? { baseURL } : {}), ...config.use, ...project.use },
       matchesFile: file => match(file) && !ignore(file),
     };
   });

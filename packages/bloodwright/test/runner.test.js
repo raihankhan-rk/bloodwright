@@ -127,6 +127,182 @@ test('runner supports conditional test.skip at file and describe scope', async (
   await assert.rejects(run(invalid), /Expected a boolean skip condition/);
 });
 
+test('runner evaluates scoped skip predicates with resolved fixtures before per-test hooks', async (t) => {
+  const { path, root } = await spec(t, `
+    import assert from 'node:assert/strict';
+    import { test as base } from '@playwright/test';
+    const test = base.extend({
+      service: [async ({ browserName }, use) => { await use(browserName); }, { scope: 'worker' }],
+      label: async ({ service }, use, info) => {
+        await use(service + ':' + info.title);
+        console.log('released:' + info.title);
+      },
+    });
+    test.skip(({ javaScriptEnabled }) => !javaScriptEnabled, 'requires JavaScript');
+    test.beforeEach(({}, info) => assert.notEqual(info.title, 'skipped'));
+    test.afterEach(({}, info) => assert.notEqual(info.title, 'skipped'));
+    test.describe('conditional group', () => {
+      test.skip(async ({ label, service }, info) => {
+        assert.equal(service, 'chromium');
+        assert.equal(label, 'chromium:' + info.title);
+        return info.title === 'skipped' ? 'skip' : '';
+      });
+      test('skipped', () => assert.fail('skipped test body ran'));
+      test.describe('nested', () => {
+        test('active', ({ label }) => assert.equal(label, 'chromium:active'));
+      });
+    });
+    test('sibling', ({ javaScriptEnabled }) => assert.equal(javaScriptEnabled, true));
+  `);
+  const config = join(root, 'playwright.config.mjs');
+  await writeFile(config, `
+    export default { projects: [
+      { name: 'default' },
+      { name: 'no-js', use: { javaScriptEnabled: false } },
+    ] };
+  `);
+  const { stdout } = await run(path, '--config', config, '--workers', '2', '--durations',
+    '--executable-path', '/missing-browser');
+  assert.match(stdout, /SKIP \[default\].* › skipped/);
+  assert.match(stdout, /released:skipped/);
+  assert.match(stdout, /released:active/);
+  assert.doesNotMatch(stdout, /released:sibling/);
+  assert.match(stdout, /2 passed, 0 failed, 4 skipped/);
+});
+
+test('runner reports skip predicate errors as test failures', async (t) => {
+  const { path } = await spec(t, `
+    import assert from 'node:assert/strict';
+    import { test } from '@playwright/test';
+    test.describe('error', () => {
+      test.skip(() => { throw new Error('predicate failed'); });
+      test.beforeEach(() => assert.fail('beforeEach ran'));
+      test.afterEach(() => assert.fail('afterEach ran'));
+      test('affected', () => assert.fail('test body ran'));
+    });
+    test.describe('invalid scope', () => {
+      test('runtime', () => test.skip(() => true));
+    });
+    test('unaffected', () => {});
+  `);
+  await assert.rejects(run(path), error => {
+    assert.match(error.stdout, /1 passed, 2 failed, 0 skipped/);
+    assert.match(error.stderr, /Error: predicate failed/);
+    assert.match(error.stderr, /Function-valued test.skip must be registered at file or describe scope/);
+    assert.doesNotMatch(error.stderr, /AssertionError/);
+    return true;
+  });
+});
+
+test('runner honors describe configuration for scheduling, retries and timeout', async (t) => {
+  const { path, root } = await spec(t, `
+    import assert from 'node:assert/strict';
+    import { access, writeFile } from 'node:fs/promises';
+    import { setTimeout as delay } from 'node:timers/promises';
+    import { test } from '@playwright/test';
+    test.describe.configure({ mode: 'parallel', retries: 1, timeout: 2000 });
+    const released = new URL('./released', import.meta.url);
+    test('blocked', async ({}, info) => {
+      assert.equal(info.timeout, 2000);
+      while (!await access(released).then(() => true, () => false)) await delay(20);
+      assert.equal(info.retry, 1);
+    });
+    test.describe('override', () => {
+      test.describe.configure({ timeout: 1000, retries: 0 });
+      test('release', async ({}, info) => {
+        assert.equal(info.timeout, 1000);
+        await writeFile(released, '');
+      });
+    });
+  `);
+  const config = join(root, 'playwright.config.mjs');
+  await writeFile(config, 'export default { fullyParallel: false };');
+  assert.equal((await run(path, '--config', config, '--workers', '2')).stdout.trim(),
+    '2 passed, 0 failed, 0 skipped');
+  const invalid = join(root, 'invalid.spec.ts');
+  await writeFile(invalid, `
+    import { test } from '@playwright/test';
+    test.describe.configure({ mode: 'unknown' });
+  `);
+  await assert.rejects(run(invalid), /Invalid describe mode: unknown/);
+});
+
+test('runner infers baseURL from a single webServer port unless use overrides it', async (t) => {
+  const server = createServer((req, res) => res.end(req.url));
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const { port } = server.address();
+  const { path, root } = await spec(t, `
+    import assert from 'node:assert/strict';
+    import { test } from '@playwright/test';
+    test('request uses baseURL', async ({ baseURL, request }) => {
+      assert.ok(['http://localhost:${port}', 'http://localhost:${port}/explicit/'].includes(baseURL));
+      assert.equal(await (await request.get('probe')).text(), new URL('probe', baseURL).pathname);
+      console.log('baseURL:' + baseURL);
+    });
+  `);
+  const config = join(root, 'playwright.config.mjs');
+  await writeFile(config, `
+    export default {
+      webServer: { port: ${port}, command: 'not-needed', reuseExistingServer: true },
+      projects: [{ name: 'inferred' }, { name: 'explicit', use: { baseURL: 'http://localhost:${port}/explicit/' } }],
+    };
+  `);
+  const { stdout } = await run(path, '--config', config, '--executable-path', '/missing-browser');
+  assert.deepEqual(stdout.trim().split('\n'), [
+    'baseURL:http://localhost:' + port, 'baseURL:http://localhost:' + port + '/explicit/',
+    '2 passed, 0 failed, 0 skipped',
+  ]);
+});
+
+test('page waitForURL matches current and future URLs, including relative hashes', live, async (t) => {
+  const server = createServer((_req, res) => res.end('<a href="#anchor">anchor</a>'));
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const baseURL = 'http://127.0.0.1:' + server.address().port;
+  const { path } = await spec(t, `
+    import assert from 'node:assert/strict';
+    import { test } from '@playwright/test';
+    test.use({ baseURL: ${JSON.stringify(baseURL)} });
+    test('wait for matched URL', async ({ page }) => {
+      await Promise.all([page.waitForURL('/section/page'), page.goto('/section/page')]);
+      await page.waitForURL(new RegExp('/section/page$', 'g'));
+      const hash = page.waitForURL('#anchor');
+      await page.locator('a').click();
+      await hash;
+      await page.waitForURL(url => url.hash === '#anchor', { waitUntil: 'commit' });
+      await assert.rejects(page.waitForURL('#missing', { timeout: 30 }), /Timed out waiting/);
+      await assert.rejects(page.waitForURL(42), /Expected a URL string, RegExp or predicate/);
+    });
+    test.describe('without baseURL', () => {
+      test.use({ baseURL: undefined });
+      test('path relative to current URL', async ({ page }) => {
+        await page.goto(${JSON.stringify(baseURL + '/section/start')});
+        await Promise.all([page.waitForURL('next'), page.goto(${JSON.stringify(baseURL + '/section/next')})]);
+      });
+    });
+  `);
+  assert.equal((await run(path, '--executable-path', executablePath)).stdout.trim(), '2 passed, 0 failed, 0 skipped');
+});
+
+test('test completion cancels unfinished locator assertions without crashing a worker', live, async (t) => {
+  const { path } = await spec(t, `
+    import assert from 'node:assert/strict';
+    import { expect, test } from '@playwright/test';
+    test('unawaited assertion', async ({ page }) => {
+      await page.setContent('<p>present</p>');
+      expect(page.locator('p')).toHaveText('missing');
+    });
+    test('awaited assertion', async ({ page }) => {
+      await page.setContent('<p>present</p>');
+      await assert.rejects(expect(page.locator('p')).toHaveText('missing', { timeout: 30 }), /toHaveText/);
+      await expect(page.locator('p')).toHaveText('present');
+    });
+  `);
+  const { stdout } = await run(path, '--workers', '2', '--executable-path', executablePath);
+  assert.equal(stdout.trim(), '2 passed, 0 failed, 0 skipped');
+});
+
 test('runner keeps array fixture values distinct from fixture option tuples', async (t) => {
   const { path } = await spec(t, `
     import assert from 'node:assert/strict';

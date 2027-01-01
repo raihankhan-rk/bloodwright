@@ -186,6 +186,8 @@ export class Page implements Finders {
   goto(url: string, options?: Timed): Promise<Response | null>;
   reload(options?: Timed): Promise<Response | null>;
   waitForLoadState(state?: 'load' | 'domcontentloaded' | 'networkidle', options?: Timed): Promise<void>;
+  waitForURL(url: string | RegExp | ((url: URL) => boolean),
+    options?: Timed & { waitUntil?: 'commit' | 'load' | 'domcontentloaded' | 'networkidle' }): Promise<void>;
   send<Result = Record<string, unknown>>(method: string, params?: Record<string, unknown>): Promise<Result>;
   title(): Promise<string>;
   url(): string;
@@ -356,6 +358,7 @@ export interface RunnerUseOptions {
   viewport?: { width: number; height: number } | null;
   timezoneId?: string;
   isMobile?: boolean;
+  javaScriptEnabled?: boolean;
   defaultBrowserType?: DeviceDescriptor['defaultBrowserType'];
   baseURL?: string;
   colorScheme?: ColorScheme;
@@ -398,8 +401,16 @@ type FixtureDefinitions<Test, Worker, TestDeps, WorkerDeps> = {
 };
 
 type TestType<Test, Worker> = TestDefinition<Test & Worker> & {
-  describe: Describe & { skip: Describe; only: Describe; serial: Describe };
-  skip: TestDefinition<Test & Worker> & ((condition?: boolean, description?: string) => void);
+  describe: Describe & {
+    skip: Describe;
+    only: Describe;
+    serial: Describe;
+    configure(options: { mode?: 'default' | 'parallel' | 'serial'; retries?: number; timeout?: number }): void;
+  };
+  skip: TestDefinition<Test & Worker> & {
+    (condition?: boolean, description?: string): void;
+    (condition: Body<Test & Worker>, description?: string): void;
+  };
   only: TestDefinition<Test & Worker>;
   step<Result>(title: string, body: () => Result): Promise<Awaited<Result>>;
   setTimeout(timeout: number): void;
@@ -413,7 +424,8 @@ type TestType<Test, Worker> = TestDefinition<Test & Worker> & {
   ): TestType<Test & ExtraTest, Worker & ExtraWorker>;
 };
 export const test: TestType<{
-  page: Page; context: BrowserContext; request: APIRequestContext; isMobile: boolean; baseURL: string | undefined;
+  page: Page; context: BrowserContext; request: APIRequestContext; isMobile: boolean; javaScriptEnabled: boolean;
+  baseURL: string | undefined;
 },
   { browser: Browser; browserName: DeviceDescriptor['defaultBrowserType'] }>;
 export default test;

@@ -1659,6 +1659,34 @@ export class Page extends DirectPage {
     });
   }
 
+  async waitForURL(url, { timeout = this.options.timeout, waitUntil = 'load' } = {}) {
+    let matches;
+    if (typeof url === 'string') {
+      const current = this.url();
+      const base = url.startsWith('#') && URL.canParse(url, current) ? current : this.options.baseURL ?? current;
+      const expected = new URL(url, base).href;
+      matches = href => href === expected;
+    } else if (url instanceof RegExp) {
+      const pattern = new RegExp(url);
+      matches = href => {
+        pattern.lastIndex = 0;
+        return pattern.test(href);
+      };
+    } else if (typeof url === 'function') {
+      matches = href => url(new URL(href));
+    } else {
+      throw new TypeError('Expected a URL string, RegExp or predicate');
+    }
+    const ms = operationTimeout(timeout);
+    const started = performance.now();
+    if (!matches(this.url())) {
+      await this.waitForEvent('framenavigated', { predicate: frame => matches(frame.url()), timeout: ms });
+    }
+    if (waitUntil !== 'commit') {
+      await this.waitForLoadState(waitUntil, { timeout: ms ? Math.max(1, Math.floor(ms - (performance.now() - started))) : 0 });
+    }
+  }
+
   async #navigationResponse(navigate) {
     await this.#ensureNetwork();
     const responses = new Map();
@@ -2137,10 +2165,13 @@ export function expect(actual, negated = false, signal) {
   const message = (name, expected) => 'Expected ' + (locator ? 'locator' : page ? 'page' : format(actual))
     + ' ' + (negated ? 'not ' : '') + name + (expected === undefined ? '' : ' ' + format(expected));
   function retry(name, expected, timeout, probe) {
+    const scope = page.getScope();
     return page.trackStep('expect(' + (locator ? 'locator' : 'page') + ').' + name + '()', () => poll(async () => {
       const pass = await probe();
       return pass !== undefined && Boolean(pass) !== negated || undefined;
-    }, timeout ?? assertionTimeout(), message(name, expected), page.signal));
+    }, timeout ?? assertionTimeout(), message(name, expected), scope?.signal).catch(error => {
+      if (!scope?.finished) throw error;
+    }));
   }
   const web = (name, probe) => (expected, { timeout } = {}) => retry(name, expected, timeout, () => probe(expected));
   const state = (name, probe) => ({ timeout } = {}) => retry(name, undefined, timeout, probe);

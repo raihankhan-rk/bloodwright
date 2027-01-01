@@ -13,21 +13,17 @@ const errors = {
   config: { ...shared, build: undefined, failOnFlakyTests: false, globalSetup: undefined, globalTeardown: undefined, globalTimeout: 0,
     maxFailures: 0, retryStrategy: undefined, shard: null, tag: [], tsconfig: undefined },
   project: { ...shared, dependencies: [], teardown: undefined, webServer: undefined, workers: undefined },
-  expect: { toMatchAriaSnapshot: undefined },
   webServer: { ignoreHTTPSErrors: false, wait: undefined },
 };
-const artifacts = { ignoreSnapshots: false };
 const warnings = {
   use: { screenshot: 'off', trace: 'off', video: 'off' },
   launch: { tracesDir: undefined },
-  config: { ...artifacts, captureGitInfo: undefined, preserveOutput: undefined, quiet: false,
-    reporter: undefined, reportSlowTests: null, updateSnapshots: undefined, updateSourceMethod: undefined },
-  project: artifacts,
-  expect: { toHaveScreenshot: undefined, toMatchSnapshot: undefined },
+  config: { captureGitInfo: undefined, preserveOutput: undefined, quiet: false,
+    reporter: undefined, reportSlowTests: null, updateSourceMethod: undefined },
   webServer: { gracefulShutdown: undefined, name: undefined, stderr: 'pipe', stdout: 'ignore' },
 };
 
-function unsupported(table, settings, prefix) {
+function unsupported(table = {}, settings, prefix) {
   return Object.keys(table).filter(key => !isDefault(settings?.[key], table[key])).map(key => prefix + key);
 }
 

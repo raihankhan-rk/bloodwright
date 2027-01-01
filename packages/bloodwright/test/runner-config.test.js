@@ -63,7 +63,7 @@ test('config settings that could change a result are rejected, and output settin
     assert.throws(() => load({ projects: [{ [key]: value }] }), new RegExp('settings: project\\.' + key + '\\.'));
   }
   assert.throws(() => load({ expect: { toMatchAriaSnapshot: { children: 'equal' } }, webServer: { ...server, ignoreHTTPSErrors: true } }),
-    /settings: expect\.toMatchAriaSnapshot, webServer\.ignoreHTTPSErrors\./);
+    /settings: webServer\.ignoreHTTPSErrors\./);
   assert.equal(warn.mock.callCount(), 0);
 
   load({ repeatEach: 1, maxFailures: 0, shard: null, failOnFlakyTests: false, tag: [], quiet: false, projects: [{ dependencies: [] }] });
@@ -71,7 +71,7 @@ test('config settings that could change a result are rejected, and output settin
 
   load({ reporter: 'html', outputDir: 'results', webServer: { ...server, stdout: 'pipe' }, projects: [{ name: 'a', ignoreSnapshots: true }, { snapshotDir: 'b' }] });
   assert.deepEqual(warn.mock.calls.map(call => call.arguments[0]),
-    ['bloodwright test ignores these config settings: reporter, webServer.stdout, project.ignoreSnapshots']);
+    ['bloodwright test ignores these config settings: reporter, webServer.stdout']);
 
   const projects = [{ name: 'fast' }, { name: 'slow', default: false, dependencies: ['fast'] }];
   assert.deepEqual(load({ projects }).map(project => project.name), ['fast']);

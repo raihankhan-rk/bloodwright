@@ -34,7 +34,7 @@ const help = `Usage: bloodwright [global options] <command>
   daemon start | stop | status
   pool status | warm [count] | reap | drain
   mcp [--engine auto|blood|chromium] [--headed] [--cdp-url <url>] [--warm] [--native] [--profile <dir>]
-  test [paths...] [--config|-c PATH] [--project NAME] [--workers N|PERCENT] [--grep|-g PATTERN] [--durations] [--executable-path PATH] [--headless|--headed] [--no-sandbox] [--share-browser] [--timeout MS]
+  test [paths...] [--config|-c PATH] [--project NAME] [--workers N|PERCENT] [--grep|-g PATTERN] [--durations] [--executable-path PATH] [--headless|--headed] [--no-sandbox] [--share-browser] [--timeout MS] [--update-snapshots|-u [MODE]] [--ignore-snapshots]
 
 Targets can be snapshot refs (@e1 or e1), CSS selectors, or text=... selectors.
 Mutations also accept --snap or --snap-diff to include a snapshot.
@@ -269,7 +269,15 @@ function supportsNativeBundle() {
 }
 
 async function main() {
+  const rawArgs = process.argv.slice(2);
+  for (let index = 0; index < rawArgs.length && rawArgs[index] !== '--'; index++) {
+    if (!['-u', '--update-snapshots'].includes(rawArgs[index])) continue;
+    const next = rawArgs[index + 1];
+    rawArgs.splice(index, next && !next.startsWith('-') ? 2 : 1,
+      '--update-snapshots=' + (next && !next.startsWith('-') ? next : 'all'));
+  }
   const { values, positionals } = parseArgs({
+    args: rawArgs,
     allowPositionals: true,
     options: {
       session: { type: 'string', short: 's' },
@@ -300,6 +308,8 @@ async function main() {
       project: { type: 'string', multiple: true },
       workers: { type: 'string' },
       grep: { type: 'string', short: 'g' },
+      'update-snapshots': { type: 'string', short: 'u' },
+      'ignore-snapshots': { type: 'boolean' },
       durations: { type: 'boolean' },
       capture: { type: 'boolean' },
       clear: { type: 'boolean' },
@@ -371,6 +381,7 @@ async function main() {
         workers: workers === undefined || workers.endsWith('%') ? workers : Number(workers),
         executablePath: values['executable-path'], headless: values.headed ? false : values.headless,
         chromiumSandbox: !values['no-sandbox'], timeout, shareBrowser: values['share-browser'],
+        updateSnapshots: values['update-snapshots'], ignoreSnapshots: values['ignore-snapshots'],
       });
       process.exitCode = failed ? 1 : 0;
       return;

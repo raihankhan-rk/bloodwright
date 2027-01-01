@@ -120,7 +120,11 @@ function packageFolder(folder) {
 }
 
 /** Resolves a config to what Playwright exposes as `testInfo.config` and `testInfo.project`. */
-export function fullConfig(config, root, path, { workers, timeout, defaultTimeout }) {
+export function fullConfig(config, root, path, { workers, timeout, defaultTimeout, updateSnapshots, ignoreSnapshots }) {
+  updateSnapshots = first(updateSnapshots, config.updateSnapshots);
+  if (updateSnapshots !== undefined && !['all', 'changed', 'missing', 'none'].includes(updateSnapshots)) {
+    throw new Error('updateSnapshots must be one of all, changed, missing or none');
+  }
   const folder = (key, project) => first(project[key], config[key]) && resolve(root, first(project[key], config[key]));
   const defaultOutput = join(packageFolder(root), 'test-results');
   const used = new Set();
@@ -141,7 +145,7 @@ export function fullConfig(config, root, path, { workers, timeout, defaultTimeou
         testMatch: first(project.testMatch, config.testMatch, '**/*.@(spec|test).?(c|m)[jt]s?(x)'),
         timeout: first(timeout, project.timeout, config.timeout, defaultTimeout), use: { ...config.use, ...project.use },
         dependencies: project.dependencies ?? [], teardown: project.teardown,
-        ignoreSnapshots: first(project.ignoreSnapshots, config.ignoreSnapshots, false),
+        ignoreSnapshots: first(ignoreSnapshots, project.ignoreSnapshots, config.ignoreSnapshots, false),
       },
     };
   });
@@ -158,7 +162,7 @@ export function fullConfig(config, root, path, { workers, timeout, defaultTimeou
       projects: all, filteredProjects: all, quiet: first(config.quiet, false),
       reporter: typeof config.reporter === 'string' ? [[config.reporter]] : first(config.reporter, [['list']]),
       reportSlowTests: first(config.reportSlowTests, { max: 5, threshold: 300_000 }), shard: first(config.shard, null),
-      tags: [config.tag ?? []].flat(), updateSnapshots: first(config.updateSnapshots, 'default'),
+      tags: [config.tag ?? []].flat(), updateSnapshots: updateSnapshots ?? 'default',
       updateSourceMethod: first(config.updateSourceMethod, 'patch'), version: playwrightVersion, workers,
       webServer: Array.isArray(config.webServer) ? null : config.webServer ?? null,
     },

@@ -1744,7 +1744,7 @@ async function executeWorker(units, options, workerIndex, shutdown, report, shar
           for (const error of test.errors.splice(0)) info.record(error);
           await end(group => inner(group) && !later.some(({ groups }) => groups.includes(group)));
           if (hasFailed()) await end(inner);
-          retrying = hasFailed() && retry < (configuration.retries ?? retries);
+          retrying = hasFailed() && !info.shouldNotRetry && retry < (configuration.retries ?? retries);
           if (hasFailed() || !later.length) {
             await end(group => !inner(group) && remaining.get(group) === entries.length && (!retrying || started.get(group).failed));
           }
@@ -1755,7 +1755,7 @@ async function executeWorker(units, options, workerIndex, shutdown, report, shar
         if (total.status !== 'passed' && outcome.status !== 'skipped') Object.assign(total, { error: undefined }, outcome);
         total.duration += Math.round(performance.now() - began);
         if (!hasFailed()) continue;
-        retrying = retry < (configuration.retries ?? retries);
+        retrying = !info.shouldNotRetry && retry < (configuration.retries ?? retries);
         if (retrying) for (const group of entry.groups) if (started.get(group)?.failed) started.delete(group);
         break;
       }
@@ -1995,7 +1995,8 @@ async function run(paths, { config: configPath, project: selected, workers: cliW
   }
   const files = [...new Set(projects.flatMap(project => [...project.files]))];
   const resolved = fullConfig(config, root, path, { workers, defaultTimeout: operationTimeout(),
-    timeout: cliTimeout === undefined ? undefined : operationTimeout(cliTimeout) });
+    timeout: cliTimeout === undefined ? undefined : operationTimeout(cliTimeout),
+    updateSnapshots: options.updateSnapshots, ignoreSnapshots: options.ignoreSnapshots });
   const discovered = await collect(files, resolved.config.rootDir);
   if (config.forbidOnly && discovered.some(entry => entry.focused)) throw new Error('test.only and test.describe.only are forbidden');
   for (const project of projects) {

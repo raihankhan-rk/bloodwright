@@ -76,6 +76,11 @@ interface Routing {
   route(url: RouteURL, handler: RouteHandler, options?: { times?: number }): Promise<void>;
   unroute(url: RouteURL, handler?: RouteHandler): Promise<void>;
   unrouteAll(): Promise<void>;
+  /** Answers requests from a HAR file, or records the file when `update` is set. */
+  routeFromHAR(har: string, options?: {
+    notFound?: 'abort' | 'fallback'; url?: string | RegExp;
+    update?: boolean; updateContent?: 'embed' | 'attach'; updateMode?: 'minimal' | 'full';
+  }): Promise<void>;
   routeWebSocket(url: RouteURL, handler: (webSocket: WebSocketRoute) => unknown): Promise<void>;
 }
 /** A WebSocket that a test answers, or its server side from `connectToServer()`. */
@@ -87,6 +92,12 @@ export interface WebSocketRoute extends AsyncDisposable {
   onClose(handler: (code: number | undefined, reason: string | undefined) => unknown): void;
   close(options?: { code?: number; reason?: string }): Promise<void>;
   connectToServer(): WebSocketRoute;
+}
+export interface Tracing {
+  startHar(path: string, options?: {
+    content?: 'omit' | 'embed' | 'attach'; mode?: 'full' | 'minimal'; urlFilter?: string | RegExp; resourcesDir?: string;
+  }): Promise<AsyncDisposable>;
+  stopHar(): Promise<void>;
 }
 
 type ClockTime = number | string | Date;
@@ -243,6 +254,8 @@ interface ContextEvents extends SharedEvents {
 
 type EventPredicate<Event> = (value: Event) => boolean | Promise<boolean>;
 
+type URLMatch = string | RegExp | ((url: URL) => boolean) | { test(url: string): boolean };
+
 interface ResponseMetadata {
   url(): string;
   status(): number;
@@ -327,6 +340,7 @@ export class Page implements Finders, AsyncDisposable, Bindings {
   route: Routing['route'];
   unroute: Routing['unroute'];
   unrouteAll: Routing['unrouteAll'];
+  routeFromHAR: Routing['routeFromHAR'];
   emulateMedia(options?: {
     media?: 'screen' | 'print' | null; colorScheme?: ColorScheme; reducedMotion?: ReducedMotion;
     forcedColors?: 'active' | 'none' | null; contrast?: 'no-preference' | 'more' | null;
@@ -364,13 +378,17 @@ export class Page implements Finders, AsyncDisposable, Bindings {
   inputValue: SelectorAction<Locator['inputValue']>;
   getAttribute: SelectorAction<Locator['getAttribute']>;
   isVisible(selector: string, options?: Timed & { strict?: boolean }): Promise<boolean>;
-  setContent(html: string, options?: Timed): Promise<void>;
+  setContent(html: string, options?: NavigationOptions): Promise<void>;
   goto(url: string, options?: NavigationOptions & { referer?: string }): Promise<Response | null>;
   reload(options?: NavigationOptions): Promise<Response | null>;
   goBack(options?: NavigationOptions): Promise<Response | null>;
   goForward(options?: NavigationOptions): Promise<Response | null>;
   waitForLoadState(state?: 'load' | 'domcontentloaded' | 'networkidle', options?: Timed): Promise<void>;
-  waitForURL(url: string | RegExp | ((url: URL) => boolean), options?: NavigationOptions): Promise<void>;
+  waitForURL(url: URLMatch, options?: NavigationOptions): Promise<void>;
+  $(selector: string, options?: { strict?: boolean }): Promise<ElementHandle | null>;
+  $$(selector: string): Promise<ElementHandle[]>;
+  $eval<Result, Arg = undefined, E = any>(selector: string, fn: string | ((element: E, arg: Unboxed<Arg>) => Result), arg?: Arg): Promise<Awaited<Result>>;
+  $$eval<Result, Arg = undefined, E = any>(selector: string, fn: string | ((elements: E[], arg: Unboxed<Arg>) => Result), arg?: Arg): Promise<Awaited<Result>>;
   send<Result = Record<string, unknown>>(method: string, params?: Record<string, unknown>): Promise<Result>;
   title(): Promise<string>;
   url(): string;
@@ -403,6 +421,21 @@ export class Frame {
   frameElement(): Promise<ElementHandle>;
   title(): Promise<string>;
   waitForTimeout(timeout: number): Promise<void>;
+  content: Page['content'];
+  setContent: Page['setContent'];
+  goto(url: string, options?: Timed & { waitUntil?: WaitUntil; referer?: string }): Promise<Response | null>;
+  /** @deprecated Use `waitForURL()`. */
+  waitForNavigation(options?: Timed & { url?: URLMatch; waitUntil?: WaitUntil }): Promise<Response | null>;
+  waitForSelector(selector: string, options?: Timed & { strict?: boolean; state?: 'attached' | 'visible' }): Promise<ElementHandle>;
+  waitForSelector(selector: string, options: Timed & { strict?: boolean; state?: 'attached' | 'detached' | 'visible' | 'hidden' }): Promise<ElementHandle | null>;
+  addScriptTag(options: { url?: string; path?: string; content?: string; type?: string }): Promise<ElementHandle<HTMLScriptElement>>;
+  waitForLoadState: Page['waitForLoadState'];
+  waitForURL: Page['waitForURL'];
+  addStyleTag: Page['addStyleTag'];
+  $: Page['$'];
+  $$: Page['$$'];
+  $eval: Page['$eval'];
+  $$eval: Page['$$eval'];
   locator: Locator['locator'];
   frameLocator: Locator['frameLocator'];
   getByRole: Locator['getByRole'];
@@ -913,6 +946,7 @@ export interface PlaywrightLibrary {
   errors: { TimeoutError: new (message?: string) => Error };
 }
 export interface BrowserContext extends Bindings, Routing, AsyncDisposable, EventSource<ContextEvents>, ListenerRemoval {
+  readonly tracing: Tracing;
   readonly request: APIRequestContext;
   browser(): Browser;
   newCDPSession(target: Page | Frame): Promise<CDPSession>;

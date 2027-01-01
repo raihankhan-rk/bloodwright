@@ -134,6 +134,34 @@ export async function launchDirectSession(options) {
   return browser;
 }
 
+// The US keyboard by physical key: key code, key, key with Shift, location, key code with Shift.
+const physicalKeys = {
+  ...Object.fromEntries([...'ABCDEFGHIJKLMNOPQRSTUVWXYZ'].map(letter => ['Key' + letter, [letter.charCodeAt(0), letter.toLowerCase(), letter]])),
+  ...Object.fromEntries([...')!@#$%^&*('].map((shifted, digit) => ['Digit' + digit, [48 + digit, String(digit), shifted]])),
+  Backquote: [192, '`', '~'], Minus: [189, '-', '_'], Equal: [187, '=', '+'], Backslash: [220, '\\', '|'],
+  BracketLeft: [219, '[', '{'], BracketRight: [221, ']', '}'], Semicolon: [186, ';', ':'], Quote: [222, "'", '"'],
+  Comma: [188, ',', '<'], Period: [190, '.', '>'], Slash: [191, '/', '?'],
+  ShiftLeft: [16, 'Shift', , 1], ShiftRight: [16, 'Shift', , 2], ControlLeft: [17, 'Control', , 1], ControlRight: [17, 'Control', , 2],
+  AltLeft: [18, 'Alt', , 1], AltRight: [18, 'Alt', , 2], MetaLeft: [91, 'Meta', , 1], MetaRight: [92, 'Meta', , 2],
+  CapsLock: [20, 'CapsLock'], ContextMenu: [93, 'ContextMenu'], PrintScreen: [44, 'PrintScreen'], ScrollLock: [145, 'ScrollLock'],
+  Pause: [19, 'Pause'], NumLock: [144, 'NumLock'],
+  AudioVolumeMute: [173, 'AudioVolumeMute'], AudioVolumeDown: [174, 'AudioVolumeDown'], AudioVolumeUp: [175, 'AudioVolumeUp'],
+  MediaTrackNext: [176, 'MediaTrackNext'], MediaTrackPrevious: [177, 'MediaTrackPrevious'], MediaPlayPause: [179, 'MediaPlayPause'],
+  NumpadDivide: [111, '/', , 3], NumpadMultiply: [106, '*', , 3], NumpadSubtract: [109, '-', , 3], NumpadAdd: [107, '+', , 3],
+  NumpadEnter: [13, 'Enter', , 3], NumpadDecimal: [46, 'Delete', '.', 3, 110],
+  ...Object.fromEntries([[45, 'Insert'], [35, 'End'], [40, 'ArrowDown'], [34, 'PageDown'], [37, 'ArrowLeft'], [12, 'Clear'], [39, 'ArrowRight'],
+    [36, 'Home'], [38, 'ArrowUp'], [33, 'PageUp']].map(([code, key], digit) => ['Numpad' + digit, [code, key, String(digit), 3, 96 + digit]])),
+};
+
+function physicalKeyEvents(code, mask) {
+  const [keyCode, plain, shifted, location = 0, shiftedKeyCode = keyCode] = physicalKeys[code];
+  const shift = mask & 8 && shifted;
+  const key = shift ? shifted : plain;
+  const text = mask & 7 ? undefined : key === 'Enter' ? '\r' : key.length === 1 ? key : undefined;
+  const params = { key, code, modifiers: mask, windowsVirtualKeyCode: shift ? shiftedKeyCode : keyCode, location, isKeypad: location === 3 };
+  return [{ ...params, type: text ? 'keyDown' : 'rawKeyDown', text }, { ...params, type: 'keyUp' }];
+}
+
 const platformModifier = process.platform === 'darwin' ? 'Meta' : 'Control';
 const modifierBits = { Alt: 1, Control: 2, Meta: 4, Shift: 8, ControlOrMeta: platformModifier === 'Meta' ? 4 : 2 };
 
@@ -580,7 +608,7 @@ export class DirectPage extends EventEmitter {
     const events = this.#keyEvents(key);
     const [pressed, released] = events;
     const id = pressed.code ?? pressed.key;
-    const bit = Object.hasOwn(modifierBits, key) ? modifierBits[key] : 0;
+    const bit = Object.hasOwn(modifierBits, pressed.key) ? modifierBits[pressed.key] : 0;
     if (down) {
       const autoRepeat = this.#pressedKeys.has(id);
       this.#pressedKeys.add(id);
@@ -641,6 +669,7 @@ export class DirectPage extends EventEmitter {
       '\\': 'Backslash', '|': 'Backslash', ']': 'BracketRight', '}': 'BracketRight',
       "'": 'Quote', '"': 'Quote',
     };
+    if (Object.hasOwn(physicalKeys, key)) return physicalKeyEvents(key, mask);
     const value = key === 'Space' ? ' ' : mask & 8 && /^[a-z]$/.test(key) ? key.toUpperCase() : key;
     const char = [...value].length === 1;
     const namedVirtualKey = Object.hasOwn(codes, value) ? codes[value]

@@ -1333,12 +1333,14 @@ const inspectSource = '(' + inspect + ')';
 const isoInspectorSource = "if(typeof location!=='undefined'&&location.href==='about:blank'){}else{globalThis.__bwInspect=" + inspectSource + ';}';
 const callInspector = 'function (args) { return (0, this)(args); }';
 
-function mediaParams({ media, colorScheme, reducedMotion }) {
+function mediaParams({ media, colorScheme, reducedMotion, forcedColors, contrast }) {
   return {
     media: media ?? '',
     features: [
       { name: 'prefers-color-scheme', value: colorScheme ?? '' },
       { name: 'prefers-reduced-motion', value: reducedMotion ?? '' },
+      { name: 'forced-colors', value: forcedColors ?? '' },
+      { name: 'prefers-contrast', value: contrast ?? '' },
     ],
   };
 }

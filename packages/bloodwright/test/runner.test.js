@@ -1630,6 +1630,38 @@ test('runner recycled contexts clear storage, cookies, and history between tests
   assert.match(stdout, /2 passed, 0 failed, 0 skipped/);
 });
 
+test('runner reuses the page between tests and applies each test\'s navigationTimeout', live, async t => {
+  const server = createServer((req, res) => { res.setHeader('content-type', 'text/html'); res.end('<p>page</p>'); });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => server.close());
+  const origin = `http://127.0.0.1:${server.address().port}`;
+  const { path } = await spec(t, `
+    import assert from 'node:assert/strict';
+    import { test } from '@playwright/test';
+    const targets = new Set();
+    test.afterEach(({ page }) => { targets.add(page.targetId); });
+    test('first', async ({ page }) => { await page.goto(${JSON.stringify(origin)}); });
+    test('second', async ({ page }) => {
+      await page.goto(${JSON.stringify(origin)});
+      assert.ok(targets.has(page.targetId));
+    });
+    test.describe('short', () => {
+      test.use({ navigationTimeout: 70 });
+      test('third', async ({ page }) => {
+        assert.ok(targets.has(page.targetId));
+        await assert.rejects(page.waitForURL(/never/), /70ms/);
+      });
+    });
+    test('fourth', async ({ page }) => {
+      assert.ok(targets.has(page.targetId));
+      await assert.rejects(page.waitForURL(/never/, { timeout: 90 }), /90ms/);
+      await page.goto(${JSON.stringify(origin)});
+    });
+  `);
+  const { stdout } = await run(path, '--workers', '1', '--executable-path', executablePath);
+  assert.match(stdout, /4 passed, 0 failed, 0 skipped/);
+});
+
 test('runner fails closed on file: origins, preserves native timer semantics, and waits for hover CSS transitions', live, async (t) => {
   const { path, root } = await spec(t, `
     import assert from 'node:assert/strict';

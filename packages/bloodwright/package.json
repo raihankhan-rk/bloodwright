@@ -102,6 +102,7 @@
     "runner-events.js",
     "runner-frames.js",
     "runner-handles.js",
+    "runner-navigation.js",
     "runner-serialize.js",
     "runner-page.js",
     "runner-route.js",

@@ -1285,26 +1285,6 @@ function callElement(page, { objectId, sessionId, frameId }, fn, arg, byValue = 
   return byValue ? handle.evaluate(fn, arg) : handle.evaluateHandle(fn, arg);
 }
 
-async function insertStyleTag({ url, content }) {
-  const element = document.createElement(url === undefined ? 'style' : 'link');
-  if (url === undefined) {
-    element.type = 'text/css';
-    element.textContent = content;
-  } else {
-    element.rel = 'stylesheet';
-    element.href = url;
-  }
-  const loaded = new Promise((resolve, reject) => {
-    element.addEventListener('load', resolve, { once: true });
-    element.addEventListener('error', () => reject(new Error(
-      url === undefined ? 'Failed to load inline stylesheet' : 'Failed to load stylesheet: ' + url,
-    )), { once: true });
-  });
-  document.head.appendChild(element);
-  await loaded;
-  return element;
-}
-
 async function setFiles(page, files, getElement, release = true) {
   const items = Array.isArray(files) ? files : [files];
   let paths, payloads, directory = false;
@@ -1575,7 +1555,10 @@ export class Page extends DirectPage {
   }
 
   #trackFrames(method, params) {
-    if (method === 'Page.frameAttached') {
+    if (method === 'Page.lifecycleEvent') {
+      const main = params.frameId === this.sessionInfo().frameId;
+      (main ? this.mainFrame() : this.#childFrames.get(params.frameId))?.document.event(params);
+    } else if (method === 'Page.frameAttached') {
       const parent = this.#childFrames.get(params.parentFrameId)
         ?? (params.parentFrameId === this.sessionInfo().frameId ? this.mainFrame() : undefined);
       if (parent) this.childFrame(params.frameId, parent);
@@ -1594,6 +1577,7 @@ export class Page extends DirectPage {
 
   async frameAttached(sessionId, frameId) {
     await this.client.send('Page.enable', {}, sessionId);
+    await this.client.send('Page.setLifecycleEventsEnabled', { enabled: true }, sessionId);
     const { frameTree } = await this.client.send('Page.getFrameTree', {}, sessionId);
     const add = ({ frame, childFrames = [] }, parent) => {
       const known = parent ? this.childFrame(frame.id, parent) : this.#childFrames.get(frameId);
@@ -2163,13 +2147,8 @@ export class Page extends DirectPage {
     return identifier;
   }
 
-  addStyleTag({ url, path, content } = {}) {
-    return this.trackStep('page.addStyleTag()', async () => {
-      if (path) content = await readFile(path, 'utf8') + '/*# sourceURL=' + path.replace(/\n/g, '') + '*/';
-      if (!url && !content) throw new Error('Provide an object with a `url`, `path` or `content` property');
-      return this.evaluateHandle(insertStyleTag, { url, content });
-    });
-  }
+  addScriptTag(options) { return this.trackStep('page.addScriptTag()', () => this.mainFrame().addScriptTag(options)); }
+  addStyleTag(options) { return this.trackStep('page.addStyleTag()', () => this.mainFrame().addStyleTag(options)); }
 
   waitForFunction(fn, arg, options) {
     return this.trackStep('page.waitForFunction()', () => this.mainFrame().waitForFunction(fn, arg, options));
@@ -2217,33 +2196,15 @@ export class Page extends DirectPage {
     });
   }
 
-  async waitForURL(url, { timeout = this.navigationTimeout, waitUntil = 'load' } = {}) {
-    let matches;
-    if (typeof url === 'string') {
-      const current = this.url();
-      const base = url.startsWith('#') && URL.canParse(url, current) ? current : this.options.baseURL ?? current;
-      const expected = new URL(url, base).href;
-      matches = href => href === expected;
-    } else if (url instanceof RegExp) {
-      const pattern = new RegExp(url);
-      matches = href => {
-        pattern.lastIndex = 0;
-        return pattern.test(href);
-      };
-    } else if (typeof url === 'function') {
-      matches = href => url(new URL(href));
-    } else {
-      throw new TypeError('Expected a URL string, RegExp or predicate');
-    }
-    const ms = operationTimeout(timeout);
-    const started = performance.now();
-    if (!matches(this.url())) {
-      await this.waitForEvent('framenavigated', { predicate: frame => matches(frame.url()), timeout: ms });
-    }
-    if (waitUntil !== 'commit') {
-      await this.waitForLoadState(waitUntil, { timeout: ms ? Math.max(1, Math.floor(ms - (performance.now() - started))) : 0 });
-    }
+  waitForURL(url, options) { return this.trackStep('page.waitForURL()', () => this.mainFrame().waitForURL(url, options)); }
+  waitForNavigation(options) { return this.trackStep('page.waitForNavigation()', () => this.mainFrame().waitForNavigation(options)); }
+  waitForSelector(selector, options) {
+    return this.trackStep('page.waitForSelector()', () => this.mainFrame().waitForSelector(selector, options));
   }
+  $(selector, options) { return this.mainFrame().$(selector, options); }
+  $$(selector) { return this.mainFrame().$$(selector); }
+  $eval(selector, fn, arg) { return this.mainFrame().$eval(selector, fn, arg); }
+  $$eval(selector, fn, arg) { return this.mainFrame().$$eval(selector, fn, arg); }
 
   async #navigationResponse(navigate) {
     await this.#ensureNetwork();
@@ -2279,9 +2240,10 @@ export class Page extends DirectPage {
     }
   }
 
-  goto(url, { timeout = this.navigationTimeout } = {}) {
+  goto(url, { timeout = this.navigationTimeout, waitUntil = 'load', referer } = {}) {
     return this.trackStep('page.goto()', async () => {
       await this.#ensureMotionTracker().catch(() => {});
+      if (waitUntil !== 'load' || referer !== undefined) return this.mainFrame().goto(url, { timeout, waitUntil, referer });
       return this.#navigationResponse(() => super.goto(this.options.baseURL ? new URL(url, this.options.baseURL).href : url, { timeout }));
     });
   }

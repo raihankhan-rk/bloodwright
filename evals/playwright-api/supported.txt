@@ -189,6 +189,7 @@ CLI.--shard
 CLI.--shuffle
 CLI.--test-list
 CLI.--timeout
+CLI.--trace
 CLI.--tsconfig
 CLI.--update-snapshots
 CLI.--workers
@@ -944,11 +945,14 @@ UseOption.permissions
 UseOption.proxy
 UseOption.reducedMotion
 UseOption.screen
+UseOption.screenshot
 UseOption.serviceWorkers
 UseOption.storageState
 UseOption.testIdAttribute
 UseOption.timezoneId
+UseOption.trace
 UseOption.userAgent
+UseOption.video
 UseOption.viewport
 Video.delete
 Video.path

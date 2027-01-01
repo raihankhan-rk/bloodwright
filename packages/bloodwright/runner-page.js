@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { createReadStream, mkdtempSync } from 'node:fs';
+import { createReadStream, mkdirSync, mkdtempSync } from 'node:fs';
 import { copyFile, mkdir, readFile, rm, stat } from 'node:fs/promises';
 import inspector from 'node:inspector';
 import { tmpdir } from 'node:os';
@@ -18,6 +18,7 @@ import { Clock } from './runner-clock.js';
 import { enginesSource, parseSelector, visitAllSelectorParts } from './playwright-selectors.js';
 import { PageMessages } from './runner-messages.js';
 import { PageNetwork } from './runner-network.js';
+import { PageWebSockets } from './runner-websocket.js';
 import { Worker } from './runner-worker.js';
 import { Coverage } from './runner-coverage.js';
 import { WebMCP } from './runner-webmcp.js';
@@ -1404,9 +1405,11 @@ export class DownloadStore {
   #directory;
   #enabled;
   #pending = new Map();
+  #files = [];
 
-  constructor(client, browserContextId, pages, accept = true) {
-    this.accept = accept;
+  constructor(client, browserContextId, pages, { acceptDownloads = true, downloadsPath } = {}) {
+    this.accept = acceptDownloads;
+    this.downloadsPath = downloadsPath;
     this.client = client;
     this.browserContextId = browserContextId;
     this.pages = pages;
@@ -1420,6 +1423,7 @@ export class DownloadStore {
       const { promise, resolve } = Promise.withResolvers();
       this.#pending.set(guid, resolve);
       const file = join(this.#directory, guid);
+      this.#files.push(file);
       let deleted = false;
       const path = async () => {
         const failure = await promise;
@@ -1463,7 +1467,8 @@ export class DownloadStore {
 
   enable() {
     if (!this.#enabled) {
-      this.#directory = mkdtempSync(join(tmpdir(), 'bloodwright-download-'));
+      if (this.downloadsPath) mkdirSync(this.#directory = resolve(this.downloadsPath), { recursive: true });
+      else this.#directory = mkdtempSync(join(tmpdir(), 'bloodwright-download-'));
       this.client.on('event', this.#event);
       this.#enabled = this.client.send('Browser.setDownloadBehavior', {
         browserContextId: this.browserContextId, behavior: this.accept ? 'allowAndName' : 'deny',
@@ -1478,7 +1483,8 @@ export class DownloadStore {
     this.client.off('event', this.#event);
     for (const resolve of this.#pending.values()) resolve('Browser context closed');
     this.#pending.clear();
-    await rm(this.#directory, { recursive: true, force: true });
+    if (this.downloadsPath) await Promise.all(this.#files.map(file => rm(file, { force: true })));
+    else await rm(this.#directory, { recursive: true, force: true });
   }
 }
 
@@ -1525,6 +1531,7 @@ export class Page extends DirectPage {
     // A page default overrides the context's, which may change later.
     this.options = Object.create(options);
     this.getScope = getScope;
+    this.webSockets = new PageWebSockets(this);
     this.routing = new PageRoutes(this, contextRoutes, (method, params) => super.send(method, params));
     this.mouse = new Mouse(this);
     this.#clock = new Clock(this, (fn, arg) => this.#addInitScript(scriptSource(fn, arg)));
@@ -2068,6 +2075,12 @@ export class Page extends DirectPage {
     this.#tainted = true;
     return this.routing.routes.unroute(...args);
   }
+  async routeWebSocket(url, handler) {
+    this.#tainted = true;
+    this.webSockets.routes.add(url, handler);
+    await this.webSockets.install();
+  }
+
   unrouteAll() {
     this.#tainted = true;
     return this.routing.routes.unrouteAll();

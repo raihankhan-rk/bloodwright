@@ -21,7 +21,8 @@ import { applyStorageState, saveStorageState } from './runner-storage.js';
 import { checkContextOptions, launchSettings, canIgnoreUse } from './runner-options.js';
 import { assertions, loadConfig, projectOptions, startWebServers, workerCount } from './runner-config.js';
 
-export { ElementHandle, Frame, FrameLocator, Locator, Page, selectors } from './runner-page.js';
+export { ElementHandle, Frame, JSHandle } from './runner-handles.js';
+export { FrameLocator, Locator, Page, selectors } from './runner-page.js';
 export { expect, mergeExpects } from './runner-expect.js';
 export { defineConfig } from './runner-config.js';
 export { devices } from './runner-devices.js';

@@ -132,6 +132,7 @@ interface PageEvents {
   filechooser: {
     page(): Page;
     isMultiple(): boolean;
+    element(): ElementHandle;
     setFiles(files: Parameters<Locator['setInputFiles']>[0]): Promise<void>;
   };
 }
@@ -187,10 +188,7 @@ export class Page implements Finders, AsyncDisposable {
   waitForEvent<Event extends keyof PageEvents>(
     event: Event, options?: EventPredicate<PageEvents[Event]> | (Timed & { predicate?: EventPredicate<PageEvents[Event]>; signal?: AbortSignal })
   ): Promise<PageEvents[Event]>;
-  /** Resolves with the first truthy value itself, not a JSHandle. */
-  waitForFunction<Result, Arg = undefined>(
-    fn: string | ((arg: Arg) => Result), arg?: Arg, options?: Timed
-  ): Promise<Awaited<Result>>;
+  waitForFunction: Frame['waitForFunction'];
   locator: Finders['locator'];
   frameLocator: Finders['frameLocator'];
   getByRole: Finders['getByRole'];
@@ -227,12 +225,11 @@ export class Page implements Finders, AsyncDisposable {
   content(): Promise<string>;
   mainFrame(): Frame;
   frames(): Frame[];
-  evaluateHandle<Result extends Node | null>(fn: () => Result | Promise<Result>): Promise<ElementHandle<NonNullable<Result>>>;
-  evaluateHandle<Result extends Node | null, Arg>(fn: (arg: Arg) => Result | Promise<Result>, arg: Arg): Promise<ElementHandle<NonNullable<Result>>>;
+  evaluateHandle: Frame['evaluateHandle'];
   addStyleTag(options: { url?: string; path?: string; content?: string }): Promise<ElementHandle<HTMLLinkElement | HTMLStyleElement>>;
   evaluate<Result = unknown>(expression: string): Promise<Result>;
   evaluate<Result>(fn: () => Result): Promise<Awaited<Result>>;
-  evaluate<Result, Arg>(fn: (arg: Arg) => Result, arg: Arg): Promise<Awaited<Result>>;
+  evaluate<Result, Arg>(fn: (arg: Unboxed<Arg>) => Result, arg: Arg): Promise<Awaited<Result>>;
   close(): Promise<void>;
 }
 
@@ -245,18 +242,39 @@ export class Frame {
   name(): string;
   isDetached(): boolean;
   evaluate: Page['evaluate'];
-  /** Supports functions that return a DOM node. */
-  evaluateHandle: Page['evaluateHandle'];
+  evaluateHandle<Result = any>(expression: string): Promise<HandleFor<Result>>;
+  evaluateHandle<Result>(fn: () => Result): Promise<HandleFor<Result>>;
+  evaluateHandle<Result, Arg>(fn: (arg: Unboxed<Arg>) => Result, arg: Arg): Promise<HandleFor<Result>>;
+  waitForFunction<Result, Arg = undefined>(
+    fn: string | ((arg: Unboxed<Arg>) => Result), arg?: Arg, options?: Timed & { polling?: number | 'raf' }
+  ): Promise<HandleFor<Result>>;
 }
 
-export class ElementHandle<Element = any> {
-  private constructor();
-  asElement(): this;
+/** The type that a page function gets for an argument, in which each handle becomes its object. */
+type Unboxed<Arg> = Arg extends JSHandle<infer Value> ? Value
+  : Arg extends Date | RegExp | URL | Error | ArrayBufferView | ArrayBuffer | ((...args: any[]) => unknown) ? Arg
+  : Arg extends object ? { [Key in keyof Arg]: Unboxed<Arg[Key]> } : Arg;
+type HandleFor<Result> = Awaited<Result> extends Node ? ElementHandle<Awaited<Result>> : JSHandle<Awaited<Result>>;
+
+export class JSHandle<Value = any> {
+  protected constructor();
+  asElement(): Value extends Node ? ElementHandle<Value> : ElementHandle | null;
+  evaluate<Result>(fn: string | ((value: Value) => Result)): Promise<Awaited<Result>>;
+  evaluate<Result, Arg>(fn: string | ((value: Value, arg: Unboxed<Arg>) => Result), arg: Arg): Promise<Awaited<Result>>;
+  evaluateHandle<Result>(fn: string | ((value: Value) => Result)): Promise<HandleFor<Result>>;
+  evaluateHandle<Result, Arg>(fn: string | ((value: Value, arg: Unboxed<Arg>) => Result), arg: Arg): Promise<HandleFor<Result>>;
+  jsonValue(): Promise<Value>;
+  getProperty(name: string): Promise<JSHandle>;
+  getProperties(): Promise<Map<string, JSHandle>>;
+  dispose(): Promise<void>;
+  [Symbol.asyncDispose](): Promise<void>;
+  toString(): string;
+}
+
+export class ElementHandle<Element = any> extends JSHandle<Element> {
+  asElement(): Element extends Node ? ElementHandle<Element> : ElementHandle | null;
   /** The frame inside an iframe element, or null for another element. */
   contentFrame(): Promise<Frame | null>;
-  evaluate<Result>(fn: (element: Element) => Result): Promise<Awaited<Result>>;
-  evaluate<Result, Arg>(fn: (element: Element, arg: Arg) => Result, arg: Arg): Promise<Awaited<Result>>;
-  dispose(): Promise<void>;
 }
 
 export class Locator implements Finders {
@@ -286,6 +304,12 @@ export class Locator implements Finders {
   evaluate<Result, Arg, Element = any>(
     fn: (element: Element, arg: Arg) => Result, arg: Arg, options?: Timed
   ): Promise<Awaited<Result>>;
+  evaluateHandle<Result, Element = any>(fn: (element: Element) => Result): Promise<HandleFor<Result>>;
+  evaluateHandle<Result, Arg, Element = any>(
+    fn: (element: Element, arg: Unboxed<Arg>) => Result, arg: Arg, options?: Timed
+  ): Promise<HandleFor<Result>>;
+  elementHandle(options?: Timed): Promise<ElementHandle>;
+  elementHandles(): Promise<ElementHandle[]>;
   evaluateAll<Result, Element = any>(fn: (elements: Element[]) => Result): Promise<Awaited<Result>>;
   evaluateAll<Result, Arg, Element = any>(fn: (elements: Element[], arg: Arg) => Result, arg: Arg): Promise<Awaited<Result>>;
   fill(value: string, options?: Timed): Promise<void>;

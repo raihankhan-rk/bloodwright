@@ -384,6 +384,33 @@ test('runner keeps array fixture values distinct from fixture option tuples', as
   assert.match((await run(path)).stdout, /1 passed, 0 failed, 0 skipped/);
 });
 
+test('runner resolves only the top-level names in nested fixture bindings', async t => {
+  const { path } = await spec(t, `
+    import assert from 'node:assert/strict';
+    import { test as base } from '@playwright/test';
+    const test = base.extend({
+      pages: { form: { name: 'bank' }, list: ['first', 'last'] },
+      label: 'account',
+      summary: async ({ pages: { form: { name }, list: [first, last] }, label: kind }, use) => {
+        await use([name, first, last, kind]);
+      },
+    });
+    test('nested fixtures', ({ pages: { form, list }, summary }) => {
+      assert.equal(form.name, 'bank');
+      assert.deepEqual(list, ['first', 'last']);
+      assert.deepEqual(summary, ['bank', 'first', 'last', 'account']);
+    });
+    test('no fixture dependencies', ({}) => {});
+  `);
+  assert.match((await run(path)).stdout, /2 passed, 0 failed, 0 skipped/);
+
+  const invalid = await spec(t, `
+    import { test } from '@playwright/test';
+    test('unsupported rest binding', ({ page: { url }, ...rest }) => {});
+  `);
+  await assert.rejects(run(invalid.path), /Unsupported fixture binding: \.\.\.rest/);
+});
+
 test('test.use scopes custom options and leaves unrelated fixtures unchanged', async t => {
   const { root, path } = await spec(t, `
     import assert from 'node:assert/strict';

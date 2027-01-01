@@ -398,7 +398,7 @@ export class Page implements Finders, AsyncDisposable, Bindings {
   keyboard: {
     down(key: string): Promise<void>;
     up(key: string): Promise<void>;
-    press(key: string): Promise<void>;
+    press(key: string, options?: { delay?: number }): Promise<void>;
     type(text: string, options?: { delay?: number }): Promise<void>;
     insertText(text: string): Promise<void>;
   };

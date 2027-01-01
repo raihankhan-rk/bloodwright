@@ -111,6 +111,13 @@ test('dialogs are answered by listeners or dismissed', async ({ page, context, u
   await expect.poll(() => error?.message).toContain('Cannot accept dialog which is already handled!');
 });
 
+test('a page reports the dialog that closed', async ({ page }) => {
+  let opened;
+  page.once('dialog', dialog => { opened = dialog; void dialog.dismiss(); });
+  const [closed] = await Promise.all([page.waitForEvent('dialogclosed'), page.evaluate(() => { alert('bye'); })]);
+  expect(closed === opened).toBe(true);
+});
+
 test('frame and page lifecycle events reach the context', async ({ context, url }) => {
   const names = ['page', 'frameattached', 'framenavigated', 'framedetached', 'pageload', 'pageclose'];
   const seen = record(context, names);

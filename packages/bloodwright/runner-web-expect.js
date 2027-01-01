@@ -2,112 +2,23 @@
 // (https://github.com/microsoft/playwright). Copyright (c) Microsoft Corporation. Licensed under the Apache License, Version 2.0.
 import { inspect as describe } from 'node:util';
 import { matchesAriaSnapshot, parseAriaSnapshot } from './runner-aria.js';
+import { closedMessage } from './runner-events.js';
 import { getUtils } from './runner-expect-library.js';
 import { isTransientFrameError } from './runner-frames.js';
 import { callElement, contextLost, inspectSource, Locator, Page, within } from './runner-page.js';
 import { APIResponse } from './runner-request.js';
 import { roleUtils } from './runner-role-utils.js';
 
-// Runs in the page. It reports what one element has, and the caller compares.
-async function readElement(roles, element, { expression, name, pseudo, useInnerText, checked, indeterminate }, visible, textOf) {
-  const oneLine = text => text.replace(/\n/g, '↵').replace(/\t/g, '⇆');
-  const trim = (text, length) => text.length > length ? text.slice(0, length - 1) + '…' : text;
-  function preview(node) {
-    const tag = node.nodeName.toLowerCase();
-    const booleans = ['checked', 'selected', 'disabled', 'readonly', 'multiple'];
-    const attributes = trim([...node.attributes].filter(item => item.name !== 'style')
-      .map(item => !item.value && booleans.includes(item.name) ? ' ' + item.name : ` ${item.name}="${item.value}"`)
-      .sort((a, b) => a.length - b.length).join(''), 500);
-    if (/^(AREA|BASE|BR|COL|COMMAND|EMBED|HR|IMG|INPUT|KEYGEN|LINK|MENUITEM|META|PARAM|SOURCE|TRACK|WBR)$/.test(node.nodeName)) {
-      return oneLine(`<${tag}${attributes}/>`);
-    }
-    const onlyText = node.childNodes.length <= 5 && [...node.childNodes].every(child => child.nodeType === Node.TEXT_NODE);
-    return oneLine(`<${tag}${attributes}>${trim(onlyText ? node.textContent : '…', 50)}</${tag}>`);
-  }
-  if (Array.isArray(element)) return { count: element.length, previews: element.slice(0, 10).map(preview) };
-  const result = received => ({ count: 1, preview: preview(element), received });
-  const state = (matches, received) => ({ ...result(received), matches });
-  function control() {
-    let node = element;
-    if (!node.matches('input, textarea, select') && !node.isContentEditable) {
-      node = node.closest('button, [role=button], [role=checkbox], [role=radio]') || node;
-    }
-    if (!node.matches('a, input, textarea, button, select, option, optgroup, [role=link], [role=button], [role=checkbox], [role=radio]')
-        && !node.isContentEditable) node = node.closest('label')?.control || node;
-    return node;
-  }
-  const doc = element.ownerDocument;
-  switch (expression) {
-    case 'preview': return result();
-    case 'title': return result(doc.title);
-    case 'url': return result(doc.location.href);
-    case 'attached': return state(true, 'attached');
-    case 'visible': return state(visible(element), visible(element) ? 'visible' : 'hidden');
-    case 'disabled': {
-      const disabled = roles.getAriaDisabled(control());
-      return state(disabled, disabled ? 'disabled' : 'enabled');
-    }
-    case 'editable': {
-      const target = control();
-      const disabled = roles.getAriaDisabled(target);
-      const readonly = roles.getReadonly(target);
-      if (readonly === 'error') {
-        return { error: 'Element is not an <input>, <textarea>, <select> or [contenteditable] and does not have a role allowing [aria-readonly]' };
-      }
-      return state(!disabled && !readonly, disabled ? 'disabled' : readonly ? 'readOnly' : 'editable');
-    }
-    case 'checked': {
-      if (indeterminate && checked !== undefined) return { error: "Can't assert indeterminate and checked at the same time" };
-      const received = (indeterminate ? roles.getCheckedAllowMixed : roles.getCheckedWithoutMixed)(control());
-      if (received === 'error') return { error: 'Not a checkbox or radio button' };
-      return state(indeterminate ? received === 'mixed' : received === (checked !== false),
-        received === 'mixed' ? 'mixed' : received ? 'checked' : 'unchecked');
-    }
-    case 'empty': {
-      const empty = !(element.matches('input, textarea') ? element.value : element.textContent?.trim());
-      return state(empty, empty ? 'empty' : 'notEmpty');
-    }
-    case 'focused': {
-      const focused = element.getRootNode().activeElement === element && doc.hasFocus();
-      return state(focused, focused ? 'focused' : 'inactive');
-    }
-    case 'attribute present': {
-      const present = element.hasAttribute(name);
-      return state(present, present ? 'attribute present' : 'attribute not present');
-    }
-    case 'attribute': return result(element.getAttribute(name));
-    case 'class': return result(element.classList.toString());
-    case 'css': return result(doc.defaultView.getComputedStyle(element, pseudo ? '::' + pseudo : undefined).getPropertyValue(name));
-    case 'id': return result(element.id);
-    case 'text': {
-      const text = useInnerText ? element.innerText : textOf(element);
-      return text === undefined ? { error: 'Unknown expect matcher: to.have.text' } : result(text);
-    }
-    case 'accessible name': return result(roles.getElementAccessibleNameText(element, false));
-    case 'accessible description': return result(roles.getElementAccessibleDescription(element, false).text);
-    case 'accessible error message': return result(roles.getElementAccessibleErrorMessage(element));
-    case 'role': return result(roles.getAriaRole(element) || '');
-    case 'value': {
-      const target = control();
-      return target.matches('input, textarea, select') ? result(target.value) : { error: 'Not an input element' };
-    }
-    case 'values': {
-      const target = control();
-      if (!target.matches('select') || !target.multiple) return { error: 'Not a select element with a multiple attribute' };
-      return result([...target.selectedOptions].map(option => option.value));
-    }
-  }
-}
-
-const source = {
-  name: '__bwExpect',
+// Playwright's role rules are long, so a page receives them only when an assertion needs them.
+const roleSource = {
+  name: '__bwInspectRoles',
   script: `(() => {
     const roles = (${roleUtils})();
-    const readElement = (...args) => (${readElement})(roles, ...args);
     const inspect = ${inspectSource};
-    return args => inspect({ ...args, readElement });
+    return args => inspect({ ...args, roles });
   })()`,
 };
+const roleExpressions = new Set(['disabled', 'editable', 'checked', 'accessible name', 'accessible description', 'accessible error message', 'role']);
 
 // Runs in the page's own world, where its properties are.
 function readProperty(element, { path, expected }) {
@@ -218,6 +129,7 @@ async function retry(state, receiver, matcherName, { timeout = state.timeout, si
     for (let interval = 0;; interval = Math.min(100, Math.max(8, interval * 2))) {
       try {
         if (interval) await within(new Promise(() => {}), Math.min(interval, deadline - performance.now()), signal);
+        if (page.isClosed()) throw new Error('Page is closed');
         if (interval && performance.now() >= deadline) return finish({ timedOut: true });
         // As in Playwright, the first look gets an answer even with a tiny timeout. A page that hangs still ends the wait.
         const limit = interval ? deadline - performance.now() : Math.max(1_000, deadline - performance.now());
@@ -232,8 +144,12 @@ async function retry(state, receiver, matcherName, { timeout = state.timeout, si
         if (scope?.finished) return { matches: !isNot };
         scope?.signal?.throwIfAborted();
         if (userSignal?.aborted) return finish({ note: 'operation was aborted' + abortMessage(userSignal) });
+        if (page.isClosed()) {
+          const note = closedMessage(page.closeReason);
+          return finish({ note, ...!last && { errorMessage: 'Error: ' + note } });
+        }
         const replaced = contextLost.test(error.message) || isTransientFrameError(error);
-        if (!replaced || page.isClosed()) return finish({ errorMessage: 'Error: ' + error.message.split('\n    at ')[0].replace(/^Error: /, '') });
+        if (!replaced) return finish({ errorMessage: 'Error: ' + error.message.split('\n    at ')[0].replace(/^Error: /, '') });
       }
     }
   });
@@ -245,7 +161,8 @@ const root = [{ kind: 'css', query: ':root' }];
 async function readOne(receiver, value, compare = result => result.matches) {
   const locator = receiver instanceof Locator;
   const result = await (locator ? receiver.page : receiver).inspect(
-    { selectors: locator ? receiver.selectors : root, operation: 'expect', value }, { source, userGesture: false });
+    { selectors: locator ? receiver.selectors : root, operation: 'expect', value },
+    { source: roleExpressions.has(value.expression) ? roleSource : undefined, userGesture: false });
   if (result.error) return result;
   if (result.count > 1) return { error: strictMessage(receiver, result) };
   if (!result.count) return { missing: true };
@@ -258,7 +175,7 @@ const strictMessage = (locator, { count, previews = [] }) => `strict mode violat
 const elementCount = count => count + ' element' + (count === 1 ? '' : 's');
 
 async function readAll(locator, value, compare) {
-  const received = await locator.page.inspect({ selectors: locator.selectors, operation: 'expect-all', value }, { source, userGesture: false });
+  const received = await locator.page.inspect({ selectors: locator.selectors, operation: 'expect-all', value }, { userGesture: false });
   return { received, matches: compare(received), line: elementCount(received.length) };
 }
 

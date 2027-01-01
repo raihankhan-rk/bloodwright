@@ -10,6 +10,7 @@ import { operationTimeout } from './launcher.js';
 import { closedMessage, TimeoutError, waitForEvent } from './runner-events.js';
 import { globUrlMatcher, PageRoutes } from './runner-route.js';
 import { userAgentMetadata } from './runner-emulation.js';
+import { readElement } from './runner-read-element.js';
 import { Clock } from './runner-clock.js';
 import { hasFrameSelector, inspectAcrossFrames } from './runner-frames.js';
 
@@ -313,7 +314,7 @@ async function poll(probe, timeout, message, signal, strict = false) {
   throw new TimeoutError(typeof message === 'function' ? message() : message);
 }
 
-async function inspect({ selectors, operation, value, remaining, previous, motionEv, readKey, position, frame, readElement }) {
+async function inspect({ selectors, operation, value, remaining, previous, motionEv, readKey, position, frame, roles, readElement }) {
   const normalize = text => String(text ?? '').replace(/\s+/g, ' ').trim();
   const match = (text, query) => {
     text = normalize(text);
@@ -531,7 +532,9 @@ async function inspect({ selectors, operation, value, remaining, previous, motio
     if (value.expression === 'class') return nodes.map(el => el.classList.toString());
     return nodes.map(el => value.useInnerText ? el.innerText : assertionText(el));
   }
-  if (operation === 'expect') return nodes.length ? readElement(nodes.length > 1 ? nodes : nodes[0], value, visible, assertionText) : { count: 0 };
+  if (operation === 'expect') {
+    return nodes.length ? readElement(nodes.length > 1 ? nodes : nodes[0], value, { roles, visible, textOf: assertionText }) : { count: 0 };
+  }
   if (operation === 'state') return { count: nodes.length, visible: nodes.length === 1 && visible(nodes[0]) };
   if (operation === 'element') return nodes.length === 1 ? nodes[0] : nodes.length;
   if (operation === 'file-input') {
@@ -594,7 +597,7 @@ async function inspect({ selectors, operation, value, remaining, previous, motio
   if (operation !== 'hover' && !enabled(el)) return blocked('element disabled');
   if (operation === 'focus') {
     el.focus?.();
-    return el.contains(doc.activeElement) ? { count: 1 } : blocked('element not focusable');
+    return el.contains(el.getRootNode().activeElement) || el.contains(doc.activeElement) ? { count: 1 } : blocked('element not focusable');
   }
   if (!visible(el)) return blocked('element not visible');
   if (operation === 'selectOption') {
@@ -1462,7 +1465,7 @@ export function checkHeaders(headers) {
   return Object.fromEntries(entries);
 }
 
-export const inspectSource = '(' + inspect + ')';
+export const inspectSource = `(args => (${inspect})({ ...args, readElement: ${readElement} }))`;
 const isoInspectorSource = "if(typeof location!=='undefined'&&location.href==='about:blank'){}else{globalThis.__bwInspect=" + inspectSource + ';}';
 const defaultInspector = { name: '__bwInspect', script: inspectSource };
 const callInspector = 'function (args) { return (0, this)(args); }';
@@ -1921,7 +1924,8 @@ export class Page extends DirectPage {
     return this.#motionPromise;
   }
 
-  async close() {
+  async close({ reason } = {}) {
+    this.closeReason ??= reason;
     this.#tainted = true;
     return this.#closeContext ? this.#closeContext() : super.close();
   }

@@ -103,6 +103,7 @@
     "runner-frames.js",
     "runner-page.js",
     "runner-route.js",
+    "runner-read-element.js",
     "runner-request.js",
     "runner-role-utils.js",
     "runner-storage.js",

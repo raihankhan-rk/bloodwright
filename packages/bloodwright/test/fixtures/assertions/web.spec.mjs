@@ -192,6 +192,18 @@ test('receivers, messages, soft, signal and timing', async ({ page }) => {
   await expect(page.locator('#heading')).not.toBeVisible({ timeout: 5_000 });
 });
 
+test('a page that closes', async ({ page }) => {
+  await page.setContent('<p>text</p>');
+  for (const [name, selector] of [['after a look', 'p'], ['with a reason', '#none']]) {
+    const other = await page.context().newPage();
+    await other.setContent('<p>text</p>');
+    const closing = outcome(name, () => expect(other.locator(selector)).toHaveText('x', { timeout: 10_000 }));
+    await new Promise(resolve => setTimeout(resolve, 400));
+    await other.close({ reason: 'Bye bye.' });
+    await closing;
+  }
+});
+
 test('locator names', async ({ page }) => {
   const locators = [
     page.getByRole('heading'), page.getByRole('heading', { level: 1 }), page.getByRole('button', { name: 'Go' }), page.getByRole('button', { name: 'Go', exact: true }), page.getByRole('button', { name: /g/i }),
@@ -217,6 +229,10 @@ test('frames and shadow roots', async ({ page }) => {
     }
   });
   const frame = page.frameLocator('#frame');
+  await page.locator('#host').evaluate(host => { host.shadowRoot.innerHTML += '<input id="field">'; });
+  await page.locator('#field').focus();
+  await expect(page.locator('#host')).toBeFocused();
+  await expect(page.locator('#field')).toBeFocused();
   for (const [name, locator, matcher, ...args] of [
     ['count', frame.locator('b'), 'toHaveCount', 2], ['texts', frame.locator('b'), 'toHaveText', ['one', 'two']], ['classes', frame.locator('b'), 'toContainClass', ['a', 'c']],
     ['strict', frame.locator('b'), 'toHaveText', 'one'], ['role', frame.locator('input'), 'toHaveRole', 'textbox'], ['name', frame.locator('input'), 'toHaveAccessibleName', 'Name'],

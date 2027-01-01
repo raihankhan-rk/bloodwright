@@ -12,6 +12,7 @@ import { deserialize, serialize } from 'node:v8';
 import { operationTimeout, timeoutSignal } from './launcher.js';
 import { devices } from './runner-devices.js';
 import { defined } from './runner-options.js';
+import { reporterNames } from './runner-reporter.js';
 import { normalizeRetries } from './runner-suite.js';
 
 const names = ['ts', 'mts', 'js', 'mjs', 'cjs'].map(ext => 'playwright.config.' + ext);
@@ -163,7 +164,7 @@ export function resolveConfig({ config, root, path }, overrides = {}) {
         grep: first(project.grep, config.grep, /.*/), grepInvert: first(project.grepInvert, config.grepInvert, null),
         outputDir: overrides.outputDir ?? folder(project.outputDir, config.outputDir) ?? defaultOutput,
         repeatEach: first(project.repeatEach, config.repeatEach, 1), retries: Math.max(0, ...retries.map(({ count }) => count)),
-        metadata: { ...first(project.metadata, config.metadata) }, name, testDir,
+        metadata: first(project.metadata, config.metadata ??= {}), name, testDir,
         snapshotDir: folder(project.snapshotDir, config.snapshotDir) ?? testDir, testIgnore: first(project.testIgnore, config.testIgnore, []),
         testMatch: first(project.testMatch, config.testMatch, defaultMatch),
         timeout: operationTimeout(first(overrides.timeout, project.timeout, config.timeout)), use,
@@ -173,10 +174,11 @@ export function resolveConfig({ config, root, path }, overrides = {}) {
       },
     };
   });
+  const givenMetadata = { ...config.metadata };
   linkProjects(projects);
   const all = projects.map(({ project }) => project);
   return {
-    configDir: root, path, projects, webServers, tsconfig: overrides.tsconfig ?? folder(config.tsconfig), build: config.build,
+    givenMetadata, hasReporter: Boolean(overrides.reporter ?? overrides.additionalReporters ?? config.reporter), configDir: root, path, projects, webServers, tsconfig: overrides.tsconfig ?? folder(config.tsconfig), build: config.build,
     retryStrategy: first(config.retryStrategy, 'immediate'), captureGitInfo: config.captureGitInfo, shuffle: overrides.shuffle,
     globalSetups: list(config.globalSetup).map(id => resolveScript(id, root)), globalTeardowns: list(config.globalTeardown).map(id => resolveScript(id, root)),
     config: {
@@ -191,13 +193,22 @@ export function resolveConfig({ config, root, path }, overrides = {}) {
       maxFailures: first(overrides.maxFailures, config.maxFailures, 0),
       metadata: config.metadata ??= {}, preserveOutput: first(config.preserveOutput, 'always'),
       projects: all, filteredProjects: all, quiet: first(overrides.quiet, config.quiet, false),
-      reporter: overrides.reporter ?? (typeof config.reporter === 'string' ? [[config.reporter]] : first(config.reporter, [['list']])),
+      reporter: [...overrides.reporter ?? resolveReporters(config.reporter, root) ?? [['list']], ...overrides.additionalReporters ?? []],
       reportSlowTests: first(config.reportSlowTests, { max: 5, threshold: 300_000 }), shard: first(overrides.shard, config.shard, null),
       tags, updateSnapshots: updateSnapshots ?? 'default',
       updateSourceMethod: first(overrides.updateSourceMethod, config.updateSourceMethod, 'patch'), version: playwrightVersion,
       workers: workerCount(overrides.workers ?? config.workers), webServer: Array.isArray(config.webServer) ? null : config.webServer ?? null,
     },
   };
+}
+
+/** Pairs of reporter and options, with the paths of custom reporters resolved from `root`. */
+function resolveReporters(reporters, root) {
+  if (!reporters) return;
+  return [reporters].flat().map(item => [item].flat()).map(([id, options]) => [resolveReporter(id, root), options]);
+}
+export function resolveReporter(id, root) {
+  return reporterNames.includes(id) ? id : resolveScript(id, root);
 }
 
 function resolveScript(id, root) {
@@ -214,8 +225,17 @@ function isPlainData(value, seen = new Set()) {
   return Object.values(value).every(item => isPlainData(item, seen));
 }
 
+/** The config as tests see it. Only the config itself has the metadata that the run adds, not the projects that inherit it. */
+export function workerConfig(resolved) {
+  const { config, givenMetadata } = resolved;
+  const projects = resolved.projects.map(item => item.project.metadata === config.metadata
+    ? { ...item, project: { ...item.project, metadata: givenMetadata } } : item);
+  return { ...resolved, projects, config: { ...config, projects: projects.map(({ project }) => project) } };
+}
+
 /** Packs a resolved config for a worker process. A config with functions is loaded again there, as Playwright does. */
-export function encodeConfig(resolved, overrides) {
+export function encodeConfig(given, overrides) {
+  const resolved = workerConfig(given);
   const packed = isPlainData(resolved) ? { resolved } : { path: resolved.path, overrides, metadata: resolved.config.metadata };
   return serialize(packed).toString('base64');
 }

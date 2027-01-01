@@ -79,6 +79,17 @@ interface Routing {
     notFound?: 'abort' | 'fallback'; url?: string | RegExp;
     update?: boolean; updateContent?: 'embed' | 'attach'; updateMode?: 'minimal' | 'full';
   }): Promise<void>;
+  routeWebSocket(url: RouteURL, handler: (webSocket: WebSocketRoute) => unknown): Promise<void>;
+}
+/** A WebSocket that a test answers, or its server side from `connectToServer()`. */
+export interface WebSocketRoute extends AsyncDisposable {
+  url(): string;
+  protocols(): string[];
+  send(message: string | Buffer): void;
+  onMessage(handler: (message: string | Buffer) => unknown): void;
+  onClose(handler: (code: number | undefined, reason: string | undefined) => unknown): void;
+  close(options?: { code?: number; reason?: string }): Promise<void>;
+  connectToServer(): WebSocketRoute;
 }
 export interface Tracing {
   startHar(path: string, options?: {

@@ -13,7 +13,8 @@ packages=$work/playwright/packages
 python3 "$here/extract.py" "$packages/injected/src/injectedScript.ts" > "$work/engines.ts"
 echo "export { parseSelector, visitAllSelectorParts } from '@isomorphic/selectorParser';" > "$work/parser.ts"
 cat > "$work/strings.ts" <<'TS'
-export { getByLabelSelector, getByPlaceholderSelector, getByRoleSelector, getByTestIdSelector, getByTextSelector } from '@isomorphic/locatorUtils';
+export { asLocator } from '@isomorphic/locatorGenerators';
+export { getByAltTextSelector, getByLabelSelector, getByPlaceholderSelector, getByTestIdSelector, getByTextSelector, getByTitleSelector } from '@isomorphic/locatorUtils';
 export { stringifySelector } from '@isomorphic/selectorParser';
 export { escapeForTextSelector } from '@isomorphic/stringUtils';
 TS

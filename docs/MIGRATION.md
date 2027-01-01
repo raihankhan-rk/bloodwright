@@ -21,7 +21,7 @@ npm install -D bloodwright-core
 npx bloodwright test ./tests
 ```
 
-The [lightweight runner](../packages/bloodwright/README.md#lightweight-runner) supports a subset of Playwright Test: 499 of 1,010 APIs and behaviors checked, with 89 more partly supported. Some unsupported options are ignored without an error, so check the [coverage report](../evals/playwright-api/README.md) first. For Playwright configs, projects, or unsupported APIs, keep your Playwright setup and use the [adapter](#swap-the-import).
+The [lightweight runner](../packages/bloodwright/README.md#lightweight-runner) supports a subset of Playwright Test: 651 of 1,010 APIs and behaviors checked, with 24 more partly supported. Some unsupported options are ignored without an error, so check the [coverage report](../evals/playwright-api/README.md) first. For Playwright configs, projects, or unsupported APIs, keep your Playwright setup and use the [adapter](#swap-the-import).
 
 <details>
 <summary>Install from source</summary>

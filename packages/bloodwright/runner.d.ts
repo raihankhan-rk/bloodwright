@@ -2,6 +2,8 @@ import type { Readable } from 'node:stream';
 import type { LaunchOptions } from './direct.js';
 
 interface Timed { timeout?: number }
+type WaitUntil = 'commit' | 'load' | 'domcontentloaded' | 'networkidle';
+interface NavigationOptions extends Timed { waitUntil?: WaitUntil }
 interface TextOptions { exact?: boolean }
 type Text = string | RegExp;
 type SelectOption = string | { value?: string; label?: string; index?: number };
@@ -72,6 +74,17 @@ interface Routing {
   route(url: RouteURL, handler: RouteHandler, options?: { times?: number }): Promise<void>;
   unroute(url: RouteURL, handler?: RouteHandler): Promise<void>;
   unrouteAll(): Promise<void>;
+  routeWebSocket(url: RouteURL, handler: (webSocket: WebSocketRoute) => unknown): Promise<void>;
+}
+/** A WebSocket that a test answers, or its server side from `connectToServer()`. */
+export interface WebSocketRoute extends AsyncDisposable {
+  url(): string;
+  protocols(): string[];
+  send(message: string | Buffer): void;
+  onMessage(handler: (message: string | Buffer) => unknown): void;
+  onClose(handler: (code: number | undefined, reason: string | undefined) => unknown): void;
+  close(options?: { code?: number; reason?: string }): Promise<void>;
+  connectToServer(): WebSocketRoute;
 }
 
 type ClockTime = number | string | Date;
@@ -251,8 +264,31 @@ export interface Response extends ResponseMetadata {
   finished(): Promise<Error | null>;
 }
 
+/** A call that can be undone. */
+export interface Disposable {
+  dispose(): Promise<void>;
+  [Symbol.asyncDispose](): Promise<void>;
+}
+interface BindingSource { context: BrowserContext; page: Page; frame: Frame }
+interface Bindings {
+  exposeFunction(name: string, callback: Function): Promise<Disposable>;
+  exposeBinding(name: string, callback: (source: BindingSource, ...args: any[]) => any): Promise<Disposable>;
+}
+type ElementFor<Selector extends string> = Selector extends keyof HTMLElementTagNameMap ? HTMLElementTagNameMap[Selector] : HTMLElement | SVGElement;
+
 export interface Page extends EventSource<PageEvents>, ListenerRemoval {}
-export class Page implements Finders, AsyncDisposable {
+export class Page implements Finders, AsyncDisposable, Bindings {
+  exposeFunction: Bindings['exposeFunction'];
+  exposeBinding: Bindings['exposeBinding'];
+  addLocatorHandler(locator: Locator, handler: (locator: Locator) => Promise<any>, options?: { times?: number; noWaitAfter?: boolean }): Promise<void>;
+  removeLocatorHandler(locator: Locator): Promise<void>;
+  addScriptTag(options?: { url?: string; path?: string; content?: string; type?: string }): Promise<ElementHandle<HTMLScriptElement>>;
+  waitForNavigation(options?: NavigationOptions & { url?: string | RegExp | ((url: URL) => boolean); signal?: AbortSignal }): Promise<Response | null>;
+  waitForSelector<Selector extends string>(selector: Selector, options?: Timed & { state?: 'attached' | 'visible'; strict?: boolean }): Promise<ElementHandle<ElementFor<Selector>>>;
+  waitForSelector<Selector extends string>(selector: Selector, options: Timed & { state?: 'attached' | 'detached' | 'visible' | 'hidden'; strict?: boolean }): Promise<ElementHandle<ElementFor<Selector>> | null>;
+  waitForRequest(
+    urlOrPredicate: string | RegExp | ((request: Request) => boolean | Promise<boolean>), options?: Timed & { signal?: AbortSignal }
+  ): Promise<Request>;
   private constructor();
   [Symbol.asyncDispose](): Promise<void>;
   setDefaultTimeout(timeout: number): void;
@@ -281,14 +317,15 @@ export class Page implements Finders, AsyncDisposable {
   unrouteAll: Routing['unrouteAll'];
   emulateMedia(options?: {
     media?: 'screen' | 'print' | null; colorScheme?: ColorScheme; reducedMotion?: ReducedMotion;
+    forcedColors?: 'active' | 'none' | null; contrast?: 'no-preference' | 'more' | null;
   }): Promise<void>;
   viewportSize(): { width: number; height: number } | null;
   setViewportSize(size: { width: number; height: number }): Promise<void>;
-  addInitScript<Arg>(script: InitScript<Arg>, arg?: Arg): Promise<void>;
+  addInitScript<Arg>(script: InitScript<Arg>, arg?: Arg): Promise<Disposable>;
   waitForTimeout(timeout: number): Promise<void>;
   waitForResponse(
     urlOrPredicate: string | RegExp | ((response: Response) => boolean | Promise<boolean>),
-    options?: Timed
+    options?: Timed & { signal?: AbortSignal }
   ): Promise<Response>;
   waitForFunction: Frame['waitForFunction'];
   locator: Finders['locator'];
@@ -316,11 +353,12 @@ export class Page implements Finders, AsyncDisposable {
   getAttribute: SelectorAction<Locator['getAttribute']>;
   isVisible(selector: string, options?: Timed & { strict?: boolean }): Promise<boolean>;
   setContent(html: string, options?: Timed): Promise<void>;
-  goto(url: string, options?: Timed): Promise<Response | null>;
-  reload(options?: Timed): Promise<Response | null>;
+  goto(url: string, options?: NavigationOptions & { referer?: string }): Promise<Response | null>;
+  reload(options?: NavigationOptions): Promise<Response | null>;
+  goBack(options?: NavigationOptions): Promise<Response | null>;
+  goForward(options?: NavigationOptions): Promise<Response | null>;
   waitForLoadState(state?: 'load' | 'domcontentloaded' | 'networkidle', options?: Timed): Promise<void>;
-  waitForURL(url: string | RegExp | ((url: URL) => boolean),
-    options?: Timed & { waitUntil?: 'commit' | 'load' | 'domcontentloaded' | 'networkidle' }): Promise<void>;
+  waitForURL(url: string | RegExp | ((url: URL) => boolean), options?: NavigationOptions): Promise<void>;
   send<Result = Record<string, unknown>>(method: string, params?: Record<string, unknown>): Promise<Result>;
   title(): Promise<string>;
   url(): string;
@@ -730,6 +768,16 @@ export interface RunnerUseOptions {
   ignoreHTTPSErrors?: boolean;
   httpCredentials?: HTTPCredentials | HTTPCredentials[];
   navigationTimeout?: number;
+  /** Browser launch options; replaces the config's launchOptions for the file. Top-level in the file only. */
+  launchOptions?: Pick<LaunchOptions, 'args' | 'channel' | 'chromiumSandbox' | 'env' | 'executablePath'
+    | 'ignoreDefaultArgs' | 'timeout' | 'headless'> & {
+      artifactsDir?: string;
+      downloadsPath?: string;
+      proxy?: { server: string; bypass?: string; username?: string; password?: string };
+      slowMo?: number;
+    };
+  /** Installed browser to run; replaces the config's channel for the file. Top-level in the file only. */
+  channel?: LaunchOptions['channel'];
   /** Makes selector-based page methods throw when more than one element matches. */
   strictSelectors?: boolean;
   /** The attribute that `getByTestId` reads. Separate several names with commas. */
@@ -737,8 +785,8 @@ export interface RunnerUseOptions {
 }
 export interface Browser {
   version(): string;
-  newContext(options?: Omit<RunnerUseOptions, 'headless'>): Promise<BrowserContext>;
-  newPage(options?: Omit<RunnerUseOptions, 'headless'>): Promise<Page>;
+  newContext(options?: Omit<RunnerUseOptions, 'headless' | 'launchOptions' | 'channel'>): Promise<BrowserContext>;
+  newPage(options?: Omit<RunnerUseOptions, 'headless' | 'launchOptions' | 'channel'>): Promise<Page>;
 }
 export interface AttachedBrowser extends Browser {
   /** Closes owned contexts and detaches from the external browser. */
@@ -767,7 +815,7 @@ export interface PlaywrightLibrary {
   selectors: typeof selectors;
   errors: { TimeoutError: new (message?: string) => Error };
 }
-export interface BrowserContext extends Routing, AsyncDisposable, EventSource<ContextEvents>, ListenerRemoval {
+export interface BrowserContext extends Bindings, Routing, AsyncDisposable, EventSource<ContextEvents>, ListenerRemoval {
   readonly request: APIRequestContext;
   browser(): Browser;
   newPage(): Promise<Page>;
@@ -784,7 +832,7 @@ export interface BrowserContext extends Routing, AsyncDisposable, EventSource<Co
   setOffline(offline: boolean): Promise<void>;
   setGeolocation(geolocation: Geolocation | null): Promise<void>;
   grantPermissions(permissions: readonly string[], options?: { origin?: string }): Promise<void>;
-  addInitScript<Arg>(script: InitScript<Arg>, arg?: Arg): Promise<void>;
+  addInitScript<Arg>(script: InitScript<Arg>, arg?: Arg): Promise<Disposable>;
   storageState(options?: { path?: string; indexedDB?: boolean; opfs?: boolean }): Promise<StorageState>;
   clearCookies(options?: { name?: Text; domain?: Text; path?: Text }): Promise<void>;
   close(options?: { reason?: string }): Promise<void>;

@@ -2,7 +2,7 @@ import { AsyncLocalStorage, createHook } from 'node:async_hooks';
 import { fork } from 'node:child_process';
 import { EventEmitter, once } from 'node:events';
 import { existsSync, statSync } from 'node:fs';
-import { readFile, rm } from 'node:fs/promises';
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import nodeModule, { register } from 'node:module';
 import { join, relative, resolve } from 'node:path';
 import { setImmediate as settled } from 'node:timers/promises';
@@ -1665,8 +1665,19 @@ async function executeWorker(jobs, options, slot, shutdown, report, shared) {
     const errors = [];
     await scope.close(errors, slot);
     for (const error of errors) info.record(error);
+    if (info.errors.length) await attachErrorContext(info);
     info.duration += Math.trunc(slot.elapsed);
     return after;
+  }
+  /** Attaches a description of the failure, as Playwright does. */
+  async function attachErrorContext(info) {
+    const { buildErrorContext } = await import('./reporters/error-context.js');
+    const content = buildErrorContext(info);
+    if (!content) return;
+    const path = info.outputPath('error-context.md');
+    await mkdir(info.outputDir, { recursive: true });
+    await writeFile(path, content);
+    info.addAttachment({ name: 'error-context', contentType: 'text/markdown', path });
   }
   /** Ends the suites of `groups` that `isOver` selects, inner ones first. */
   async function endSuites(entry, info, isOver) {

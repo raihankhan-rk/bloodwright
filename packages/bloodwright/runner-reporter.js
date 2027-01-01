@@ -3,7 +3,7 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { dirname, relative, resolve } from 'node:path';
 import { codeFrame } from './reporters/code-frame.js';
-import { parseErrorStack, setProjectId, supportedColors } from './reporters/utils.js';
+import { parseErrorStack, supportedColors } from './reporters/utils.js';
 import { missingReporters } from './runner-options.js';
 import { Suite } from './runner-suite.js';
 import { serializeError } from './runner-test-info.js';
@@ -127,7 +127,7 @@ export async function createReporters({ config, projects, configDir, hasReporter
   const extra = process.env.PW_TEST_REPORTER;
   const names = [...hasReporter ? config.reporter : [], ...extra ? [[reporterNames.includes(extra) ? extra : resolve(extra)]] : []];
   const usesSummary = !names.length || durations;
-  for (const { id, project } of projects) setProjectId(project, id);
+  for (const { id, project } of projects) project.__projectId = id;
   const reporters = [];
   const add = async (name, options = {}) => {
     const loadBuiltIn = Object.hasOwn(builtIn, name) ? list && terminal.includes(name) ? loadListMode : builtIn[name] : undefined;

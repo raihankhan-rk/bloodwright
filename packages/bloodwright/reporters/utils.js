@@ -18,10 +18,8 @@ export const supportedColors = supportsColor ? ansiColors : noColors;
 export const stripAnsiEscapes = text => stripVTControlCharacters(text);
 export const toPosixPath = file => file.split(path.sep).join('/');
 
-const projectIds = new WeakMap();
-/** Records the id that the runner gave to a public project. */
-export const setProjectId = (project, id) => projectIds.set(project, id);
-export const getProjectId = project => projectIds.get(project);
+/** The id that the runner gave to a public project. */
+export const getProjectId = project => project.__projectId;
 
 export class MultiMap {
   #map = new Map();

@@ -46,7 +46,8 @@ async function runProject(t, tool, files, config, args, env, outputs) {
     execFile(process.execPath, [...tools[tool], ...args], { cwd: root, timeout: 60_000, env: { ...process.env, LOG: path, BLOODWRIGHT_TEST_EXECUTABLE: executable, CI: '1', FORCE_COLOR: '0', ...env } },
       (error, stdout, stderr) => resolve({ code: error ? error.code : 0, output: stdout + stderr, stdout }));
   });
-  const normalize = text => text.replaceAll(root, '<root>').replaceAll(/\b\d+(\.\d+)?(ms|s)\b/g, '<time>')
+  // The JSON report repeats the command line and the `use` that differ between the tools here.
+  const normalize = text => text.replace(/"argv": \[[^\]]*\]/, '"argv": []').replace(/"use": \{(\s+"launchOptions": \{[^}]*\}\s+)?\}/g, '"use": {}').replaceAll(root, '<root>').replaceAll(/\b\d+(\.\d+)?(ms|s)\b/g, '<time>')
     .replaceAll(/"(duration|startTime)": [^,\n]+/g, '"$1": <time>').replaceAll(/(time|timestamp)="[^"]*"/g, '$1="<time>"')
     // Babel moves the column of some frames in Playwright.
     .replaceAll(/( at <root>[^:\n]+:\d+):\d+/g, '$1')

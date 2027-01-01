@@ -764,7 +764,7 @@ test('runner caches the inspector without exposing it to page code', live, async
       let installs = 0;
       const send = page.client.send.bind(page.client);
       page.client.send = (method, params, sessionId) => {
-        if (method === 'Runtime.evaluate' && params.expression.startsWith('(async function inspect(')) installs++;
+        if (method === 'Runtime.evaluate' && params.contextId === undefined && params.expression.includes('async function inspect(')) installs++;
         return send(method, params, sessionId);
       };
       for (const text of ['first document', 'second document']) {

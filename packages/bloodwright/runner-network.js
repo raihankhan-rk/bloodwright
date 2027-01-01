@@ -331,8 +331,9 @@ export class PageNetwork {
       const { body, base64Encoded } = await this.#page.sendTo(sessionId, 'Network.getResponseBody', { requestId });
       return Buffer.from(body, base64Encoded ? 'base64' : 'utf8');
     }, this.untilClosed);
-    const { timestamp, wallTime } = request.event;
     const timing = this.#rawHeaders.isCached(requestId) ? undefined : payload.timing;
+    request.event.timestamp ??= timing?.requestTime;
+    const { timestamp, wallTime } = request.event;
     request.respond(response, {
       startTime: (timing ? timing.requestTime - timestamp + wallTime : wallTime) * 1000,
       ...timing && {

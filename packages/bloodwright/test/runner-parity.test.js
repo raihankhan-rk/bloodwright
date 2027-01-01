@@ -5,7 +5,7 @@ import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 
 // Runs every spec in fixtures/parity under Playwright Test and under Bloodwright, on the same browser.
@@ -13,7 +13,9 @@ const exec = promisify(execFile);
 const chrome = process.env.BLOODWRIGHT_TEST_CHROME;
 const directory = fileURLToPath(new URL('fixtures/parity', import.meta.url));
 const stock = join(createRequire(import.meta.url).resolve('@playwright/test/package.json'), '../cli.js');
+const playwright = createRequire(stock).resolve('playwright-core');
 const direct = fileURLToPath(new URL('../cli.js', import.meta.url));
+const runner = new URL('../runner.js', import.meta.url).href;
 const passed = output => Number(/(\d+) passed/.exec(output)?.[1]);
 
 for (const spec of (await readdir(directory)).filter(name => name.endsWith('.spec.mjs'))) {
@@ -26,9 +28,9 @@ for (const spec of (await readdir(directory)).filter(name => name.endsWith('.spe
       testDir: directory, testMatch: spec, timeout: 20_000, workers: 2, outputDir: join(scratch, 'results'), reporter: 'line',
       use: { launchOptions: { executablePath } },
     }));
-    const run = args => exec(process.execPath, [...args, '-c', config], { timeout: 115_000, maxBuffer: 2 ** 26, env: { ...process.env, PARITY_BROWSER: executablePath } })
+    const run = (args, library = runner) => exec(process.execPath, [...args, '-c', config], { timeout: 115_000, maxBuffer: 2 ** 26, env: { ...process.env, PARITY_BROWSER: executablePath, PARITY_PLAYWRIGHT: playwright, PARITY_RUNNER: library } })
       .then(({ stdout }) => stdout, error => assert.fail(error.stdout + error.stderr));
-    const expected = passed(await run([stock, 'test']));
+    const expected = passed(await run([stock, 'test'], pathToFileURL(playwright).href));
     assert.ok(expected > 0);
     assert.equal(passed(await run([direct, 'test', '--executable-path', executablePath])), expected);
   });

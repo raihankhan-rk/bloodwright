@@ -417,6 +417,16 @@ export class Page implements Finders, AsyncDisposable, Bindings {
   goForward(options?: NavigationOptions): Promise<Response | null>;
   waitForLoadState(state?: 'load' | 'domcontentloaded' | 'networkidle', options?: Timed): Promise<void>;
   waitForURL(url: URLMatch, options?: NavigationOptions): Promise<void>;
+  screenshot(options?: Omit<ElementScreenshotOptions, 'signal'> & {
+    fullPage?: boolean; clip?: { x: number; y: number; width: number; height: number };
+  }): Promise<Buffer>;
+  pdf(options?: {
+    path?: string; scale?: number; displayHeaderFooter?: boolean; headerTemplate?: string; footerTemplate?: string;
+    printBackground?: boolean; landscape?: boolean; pageRanges?: string; format?: string;
+    width?: string | number; height?: string | number; preferCSSPageSize?: boolean;
+    margin?: Partial<Record<'top' | 'right' | 'bottom' | 'left', string | number>>;
+    outline?: boolean; tagged?: boolean;
+  }): Promise<Buffer>;
   $(selector: string, options?: { strict?: boolean }): Promise<ElementHandle | null>;
   $$(selector: string): Promise<ElementHandle[]>;
   $eval<Result, Arg = undefined, E = any>(selector: string, fn: string | ((element: E, arg: Unboxed<Arg>) => Result), arg?: Arg): Promise<Awaited<Result>>;
@@ -1047,9 +1057,9 @@ export const chromium: BrowserType & {
   executablePath(): string;
   launchPersistentContext(userDataDir: string, options?: RunnerLaunchOptions & BrowserLaunchOptions & Omit<RunnerUseOptions, 'launchOptions' | 'channel' | 'connectOptions'>): Promise<BrowserContext>;
   launchServer(options?: RunnerLaunchOptions & BrowserLaunchOptions & { host?: string; port?: number; wsPath?: string }): Promise<BrowserServer>;
-  /** Connects to a browser that `launchServer()` or `browser.bind()` shares. It cannot connect to a Playwright server. */
-  connect(endpoint: string, options?: ConnectOptions): Promise<Browser>;
-  connect(options: ConnectOptions & { wsEndpoint: string }): Promise<Browser>;
+  /** Connects to a browser that `launchServer()` or `browser.bind()` shares, in Bloodwright or in Playwright. Only Chromium works. */
+  connect(endpoint: string, options?: ConnectOptions & { launchOptions?: BrowserLaunchOptions }): Promise<Browser>;
+  connect(options: ConnectOptions & { launchOptions?: BrowserLaunchOptions; wsEndpoint: string }): Promise<Browser>;
   /** Attaches to an explicit HTTP(S) discovery URL or browser-level WS(S) endpoint. */
   connectOverCDP(endpoint: string, options?: ConnectOverCDPOptions): Promise<AttachedBrowser>;
   connectOverCDP(options: ConnectOverCDPOptions & { endpointURL: string }): Promise<AttachedBrowser>;
@@ -1196,21 +1206,45 @@ export interface RunnerProject {
   testMatch?: Patterns;
   testIgnore?: Patterns;
   timeout?: number;
-  retries?: number;
+  retries?: number | RunnerRetries | RunnerRetries[];
+  repeatEach?: number;
   grep?: Patterns;
   grepInvert?: Patterns;
   fullyParallel?: boolean;
+  metadata?: Record<string, unknown>;
+  outputDir?: string;
+  snapshotDir?: string;
+  snapshotPathTemplate?: string;
+  respectGitIgnore?: boolean;
+  expect?: Timed & { toPass?: Timed & { intervals?: readonly number[] } };
+  workers?: number | `${number}%`;
+  webServer?: RunnerWebServer | RunnerWebServer[];
+  /** Projects that must pass before this one starts. */
+  dependencies?: string[];
+  /** A project that runs after this one and everything that depends on it. */
+  teardown?: string;
+  /** False leaves the project out unless --project names it. */
+  default?: boolean;
   use?: RunnerUseOptions & Partial<Omit<DeviceDescriptor, 'viewport'>>;
 }
+/** How often to retry a failed test, or only one whose error matches `condition`. */
+export interface RunnerRetries { count: number; condition?: RegExp }
 export type RunnerWebServer = {
   command: string; cwd?: string; env?: Record<string, string>; timeout?: number; reuseExistingServer?: boolean;
 } & ({ url: string; port?: never } | { port: number; url?: never });
-export interface RunnerConfig extends RunnerProject {
-  expect?: Timed & { toPass?: Timed & { intervals?: readonly number[] } };
-  workers?: number | `${number}%`;
+export interface RunnerConfig extends Omit<RunnerProject, 'dependencies' | 'teardown' | 'default'> {
+  failOnFlakyTests?: boolean;
   forbidOnly?: boolean;
-  webServer?: RunnerWebServer | RunnerWebServer[];
+  globalSetup?: string | string[];
+  globalTeardown?: string | string[];
+  globalTimeout?: number;
+  maxFailures?: number;
+  preserveOutput?: 'always' | 'never' | 'failures-only';
   projects?: RunnerProject[];
+  /** When a failed test runs again: right away, after the other tests, or after them and alone. */
+  retryStrategy?: 'immediate' | 'deferred' | 'isolated';
+  shard?: { current: number; total: number } | null;
+  tag?: string | string[];
 }
 export function defineConfig(...configs: RunnerConfig[]): RunnerConfig;
 export interface RunTestsOptions extends LaunchOptions {
@@ -1221,9 +1255,10 @@ export interface RunTestsOptions extends LaunchOptions {
   durations?: boolean;
   shareBrowser?: boolean;
 }
-/** Runs specs once per process. Start a new process for another run. */
+/** Runs specs once per process. Start a new process for another run. Rejects with the first error outside any test. */
 export function runTests(paths?: string[], options?: RunTestsOptions): Promise<{
   passed: number;
   failed: number;
   skipped: number;
+  status: 'passed' | 'failed' | 'timedout' | 'interrupted';
 }>;

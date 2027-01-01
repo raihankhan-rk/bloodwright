@@ -43,6 +43,47 @@ const files = {
       expect(await page.evaluate(() => navigator.userAgent)).toBe('shared');
     });
   `,
+  'reuse.spec.mjs': `
+    import { test, expect } from '@playwright/test';
+    test.use({ reuseContext: true });
+    let kept;
+    for (const n of [1, 2, 3]) {
+      test('keeps the page ' + n, async ({ context, page, browser }) => {
+        const session = await context.newCDPSession(page);
+        const { targetInfo: { targetId, browserContextId } } = await session.send('Target.getTargetInfo');
+        expect({ targetId, browserContextId }).toEqual(kept ??= { targetId, browserContextId });
+        expect(browser.contexts()).toEqual([context]);
+        expect(await page.evaluate(() => navigator.userAgent)).toBe('shared');
+        expect(await context.cookies()).toEqual([]);
+        await context.addCookies([{ name: 'a', value: '1', url: 'http://a.test' }]);
+      });
+    }
+  `,
+  'popups.spec.mjs': `
+    import { createServer } from 'node:http';
+    import { test, expect } from '@playwright/test';
+    test.describe.configure({ mode: 'parallel' });
+    let site;
+    test.beforeAll(async () => {
+      site = createServer((request, response) => response.writeHead(200, { 'content-type': 'text/html' }).end('<script>window.seen = window.early ?? "late"</script>'));
+      await new Promise(resolve => site.listen(0, resolve));
+    });
+    test.afterAll(() => site.close());
+    for (let n = 0; n < 12; n++) {
+      test('init scripts run first in popups ' + n, async ({ context, page }) => {
+        const add = () => context.addInitScript(() => { window.early = 'early'; });
+        if (n % 3 === 1) await add();
+        await page.goto('http://localhost:' + site.address().port);
+        // The next test can get this context again.
+        if (n % 3 === 0) return;
+        if (n % 3 === 2) expect(await page.evaluate(() => window.seen)).toBe('late');
+        for (const features of ['', 'noopener']) {
+          const [popup] = await Promise.all([context.waitForEvent('page'), page.evaluate(features => void window.open('/', '', features), features)]);
+          expect(await (await popup.waitForFunction(() => window.seen)).jsonValue()).toBe(n % 3 === 1 ? 'early' : 'late');
+        }
+      });
+    }
+  `,
   'describe.spec.mjs': `
     import { test } from '@playwright/test';
     test.describe('group', () => {
@@ -72,6 +113,12 @@ for (const [tool, browserType, cli] of tools) {
     assert.match((await run('file.spec.mjs', { FILE_ENDPOINT: endpoint })).stdout, /1 passed/);
     assert.match((await run('config.spec.mjs', { PW_TEST_CONNECT_WS_ENDPOINT: endpoint })).stdout, /2 passed/);
     assert.match((await run('config.spec.mjs', { ENDPOINT: endpoint, PW_TEST_CONNECT_WS_ENDPOINT: 'ws://localhost:1/' })).stdout, /2 passed/);
+    assert.match((await run('reuse.spec.mjs', { ENDPOINT: endpoint })).stdout, /3 passed/);
+    const playwrightServer = await stockChromium.launchServer({ executablePath: onPath(chrome), args: ['--user-agent=shared'] });
+    t.after(() => playwrightServer.close());
+    for (const [spec, passed] of [['config', 2], ['reuse', 3], ['popups', 12]]) {
+      assert.match((await run(spec + '.spec.mjs', { ENDPOINT: playwrightServer.wsEndpoint() })).stdout, new RegExp('\\b' + passed + ' passed'));
+    }
     await assert.rejects(run('config.spec.mjs', { ENDPOINT: 'ws://localhost:1/' }), /2 failed/);
     await assert.rejects(run('describe.spec.mjs'), /Cannot use\(\{ connectOptions \}\) in a describe group, because it forces a new worker/);
   });

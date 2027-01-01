@@ -7,7 +7,9 @@ function mockWebSockets(channel) {
   const key = Symbol.for('bloodwright.websockets');
   if (globalThis[key]) return;
   const Native = globalThis.WebSocket;
-  const notify = globalThis[channel];
+  const later = globalThis.setTimeout;
+  // On a Playwright server, a popup can run before the channel is there.
+  const notify = message => { if (globalThis[channel]) globalThis[channel](message); else later(() => notify(message)); };
   const sockets = new Map();
   const report = (socket, type, details) => notify(JSON.stringify({ id: socket.id, type, ...details }));
   const pack = bytes => {
@@ -165,7 +167,7 @@ function mockWebSockets(channel) {
   } });
 }
 
-const source = '(' + mockWebSockets + ')(' + JSON.stringify(channel) + ')';
+export const webSocketSource = '(' + mockWebSockets + ')(' + JSON.stringify(channel) + ')';
 const pack = message => typeof message === 'string' ? { data: message, binary: false } : { data: Buffer.from(message).toString('base64'), binary: true };
 const unpack = ({ data, binary }) => binary ? Buffer.from(data, 'base64') : data;
 
@@ -260,8 +262,8 @@ export class PageWebSockets {
       page.on('protocol', (method, params) => this.#onProtocol(method, params));
       page.on('frameprotocol', (method, params, sessionId) => this.#onProtocol(method, params, sessionId));
       for (const event of ['crash', 'close']) page.on(event, () => this.#drop(() => true));
-      await page.installScript(source, [['Runtime.addBinding', { name: channel }]]);
-      await page.evaluateEverywhere(source);
+      await page.installScript(webSocketSource, [['Runtime.addBinding', { name: channel }]]);
+      await page.evaluateEverywhere(webSocketSource);
     })();
   }
 

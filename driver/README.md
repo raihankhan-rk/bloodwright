@@ -67,6 +67,8 @@ unsupported DOM, CSS, or ARIA features. Snapshots stitch cross-site out-of-proce
 iframe (OOPIF) trees under their owning iframe, including nested frames. Use
 snapshot refs to act on elements inside those frames.
 
+Closing a persistent profile through the CLI, the Node or native MCP server, or `launchDirect` waits up to 4 seconds for Chrome to save `localStorage`; Playwright's own `launchPersistentContext` / `launch_persistent_context` does not.
+
 It serves `browser_open`, `browser_snapshot`, `browser_click`, `browser_fill`,
 `browser_type`, `browser_text`, `browser_eval`, `browser_batch` (`open`, `click`,
 `fill` and `type` steps), `browser_console`, `browser_network`, and `browser_close`.

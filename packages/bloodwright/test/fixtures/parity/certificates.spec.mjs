@@ -64,6 +64,11 @@ test('other origins get no certificate, and server errors are shown', async ({ b
   await strict.close();
 });
 
+test('a context left open does not keep the run alive', async ({ browser }) => {
+  const context = await browser.newContext({ clientCertificates: [pem(http1)], ignoreHTTPSErrors: true });
+  await (await context.newPage()).goto(http1);
+});
+
 test('bad entries are rejected', async ({ browser }) => {
   await assert.rejects(browser.newContext({ clientCertificates: [{ origin: http1, certPath: file('client.pem') }] }), /cert is specified without key/);
   await assert.rejects(browser.newContext({ clientCertificates: [{ origin: http1 }] }), /None of cert, key, passphrase or pfx/);

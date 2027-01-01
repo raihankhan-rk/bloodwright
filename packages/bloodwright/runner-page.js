@@ -1418,6 +1418,9 @@ export class DownloadStore {
   }
 }
 
+// The lifecycle event of the browser for each load state. The runner tracks an idle network itself.
+const lifecycleEvents = { load: 'load', domcontentloaded: 'DOMContentLoaded', networkidle: 'load', commit: 'commit' };
+
 export class Page extends DirectPage {
   get request() { return this.context().request; }
 
@@ -2310,15 +2313,31 @@ export class Page extends DirectPage {
     }
   }
 
-  goto(url, { timeout = this.navigationTimeout } = {}) {
+  /** Navigates until a load state. `navigate` gets the time limit and the browser's name for the state. */
+  async #navigateUntil(waitUntil, timeout, navigate) {
+    if (!Object.hasOwn(lifecycleEvents, waitUntil)) throw new Error('waitUntil: expected one of (load|domcontentloaded|networkidle|commit)');
+    const ms = operationTimeout(timeout), started = performance.now();
+    const response = await this.#navigationResponse(() => navigate({ timeout: ms, lifecycle: lifecycleEvents[waitUntil] }));
+    if (waitUntil === 'networkidle') {
+      await this.waitForLoadState('networkidle', { timeout: ms && Math.max(1, Math.floor(ms - (performance.now() - started))) });
+    }
+    return response;
+  }
+
+  goto(url, { timeout = this.navigationTimeout, waitUntil = 'load', referer } = {}) {
     return this.trackStep('page.goto()', async () => {
+      const header = Object.entries(this.extraHeaders?.() ?? {}).find(([name]) => name.toLowerCase() === 'referer')?.[1];
+      if (referer !== undefined && header !== undefined && header !== referer) {
+        throw new Error('"referer" is already specified as extra HTTP header');
+      }
       await this.#ensureMotionTracker().catch(() => {});
-      return this.#navigationResponse(() => super.goto(this.options.baseURL ? new URL(url, this.options.baseURL).href : url, { timeout }));
+      const target = this.options.baseURL ? new URL(url, this.options.baseURL).href : url;
+      return this.#navigateUntil(waitUntil, timeout, options => super.goto(target, { ...options, referer: referer ?? header }));
     });
   }
 
-  reload({ timeout = this.navigationTimeout } = {}) {
-    return this.trackStep('page.reload()', () => this.#navigationResponse(() => super.reload({ timeout })));
+  reload({ timeout = this.navigationTimeout, waitUntil = 'load' } = {}) {
+    return this.trackStep('page.reload()', () => this.#navigateUntil(waitUntil, timeout, options => super.reload(options)));
   }
 
   goBack({ timeout = this.navigationTimeout } = {}) { return super.goBack({ timeout }); }

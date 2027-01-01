@@ -164,3 +164,17 @@ test('testIdAttribute and strictSelectors apply from the config', live, t => pas
     await assert.rejects(page.textContent('p'), /strict mode violation/);
   });
 `, chrome, { testIdAttribute: 'data-qa', contextOptions: { strictSelectors: true } }));
+
+test('selector engines work from a Frame as in Playwright', live, t => passesOnBothTools(t, `
+  import assert from 'node:assert/strict';
+  import { test } from '@playwright/test';
+  test('frame', async ({ page }) => {
+    await page.setContent('<iframe srcdoc="<ul><li>a</li><li id=b>b</li></ul>"></iframe>');
+    await page.locator('iframe').contentFrame().locator('#b').waitFor();
+    const frame = page.frames()[1];
+    for (const selector of ['xpath=//li[2]', 'ul >> li >> nth=1', 'li:nth-match(li, 2)', 'role=listitem >> text=b']) {
+      assert.equal(await frame.locator(selector).textContent(), 'b', selector);
+    }
+    await assert.rejects(frame.locator('internal:control=enter-frame >> li').textContent(), /Selector cannot start with entering frame/);
+  });
+`, chrome));

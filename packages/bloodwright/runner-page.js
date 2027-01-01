@@ -1032,6 +1032,8 @@ const isNative = list => list.every(({ simples }) => simples.every(({ selector }
   nativeFunctions.has(name) && args.length > 0 && args.every(arg => typeof arg === 'object' && isNative([arg])))));
 
 function selectorError(steps) {
+  // Steps with an id lead to the `Frame` that the selector belongs to, and are not part of the selector.
+  steps = steps.slice(steps.findLastIndex(({ kind, id }) => kind === 'frame' && id !== undefined) + 1);
   const lastFrame = steps.findLastIndex(({ kind }) => kind === 'frame');
   if (steps[0]?.kind === 'frame') return new Error('Selector cannot start with entering frame, select the iframe first');
   if (lastFrame !== -1 && lastFrame === steps.length - 1) return new Error('Selector cannot end with entering frame');

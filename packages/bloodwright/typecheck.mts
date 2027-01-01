@@ -226,6 +226,13 @@ fastTest.describe('lightweight runner types', () => {
     await child.dispatchEvent('button', 'click', {}, { timeout: 1 });
     const chosen: string[] = await child.selectOption('select', 'a');
     await child.getByLabel('Name').fill(chosen[0]);
+const childResponse = await child.goto('/page', { waitUntil: 'commit', referer: '/' });
+childResponse?.status();
+await child.waitForURL(url => url.pathname === '/page', { waitUntil: 'domcontentloaded' });
+const size: number = await child.$$eval('p', (nodes, extra: number) => nodes.length + extra, 1);
+await (await child.waitForSelector('p')).evaluate(node => node.id);
+await (await child.$('p'))?.dispose();
+const scriptType: string = await (await child.addScriptTag({ content: String(size) })).evaluate(script => script.type);
     await iframe.owner().contentFrame().getByLabel('Name', { exact: true }).fill('Bloodwright');
     await page.locator('main').frameLocator('iframe').first().getByRole('button', { name: 'Save' }).click();
     const alternatives = target.or(page.locator('textarea'));

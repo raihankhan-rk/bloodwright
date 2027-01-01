@@ -600,7 +600,7 @@ export class DirectPage extends EventEmitter {
     }
   }
 
-  async screenshot({ path, fullPage }) {
+  async screenshot({ path, fullPage } = {}) {
     const params = { format: 'png' };
     if (fullPage) {
       const { cssContentSize } = await this.send('Page.getLayoutMetrics');

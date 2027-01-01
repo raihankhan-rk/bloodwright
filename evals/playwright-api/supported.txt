@@ -1,6 +1,7 @@
 (export).mergeExpects
 (export).request
 (export).selectors
+APIRequest.newContext
 APIRequestContext.[Symbol.asyncDispose]
 APIRequestContext.addCookies
 APIRequestContext.clearCookies
@@ -85,6 +86,7 @@ BrowserContext.newPage
 BrowserContext.pages
 BrowserContext.removeAllListeners
 BrowserContext.route
+BrowserContext.routeFromHAR
 BrowserContext.routeWebSocket
 BrowserContext.setDefaultNavigationTimeout
 BrowserContext.setDefaultTimeout
@@ -100,6 +102,7 @@ BrowserContext.waitForEvent
 BrowserContextOptions.acceptDownloads
 BrowserContextOptions.baseURL
 BrowserContextOptions.bypassCSP
+BrowserContextOptions.clientCertificates
 BrowserContextOptions.colorScheme
 BrowserContextOptions.contrast
 BrowserContextOptions.deviceScaleFactor
@@ -113,8 +116,11 @@ BrowserContextOptions.isMobile
 BrowserContextOptions.javaScriptEnabled
 BrowserContextOptions.locale
 BrowserContextOptions.locateOnlyVisible
+BrowserContextOptions.logger
 BrowserContextOptions.offline
 BrowserContextOptions.permissions
+BrowserContextOptions.proxy
+BrowserContextOptions.recordHar
 BrowserContextOptions.reducedMotion
 BrowserContextOptions.screen
 BrowserContextOptions.storageState
@@ -123,6 +129,7 @@ BrowserContextOptions.timezoneId
 BrowserContextOptions.userAgent
 BrowserContextOptions.viewport
 BrowserType.connectOverCDP
+BrowserType.launch
 BrowserType.name
 CLI.--grep
 CLI.--project
@@ -264,7 +271,22 @@ Keyboard.insertText
 Keyboard.press
 Keyboard.type
 Keyboard.up
+LaunchOptions.args
+LaunchOptions.artifactsDir
+LaunchOptions.channel
 LaunchOptions.chromiumSandbox
+LaunchOptions.downloadsPath
+LaunchOptions.env
+LaunchOptions.handleSIGHUP
+LaunchOptions.handleSIGINT
+LaunchOptions.handleSIGTERM
+LaunchOptions.headless
+LaunchOptions.ignoreDefaultArgs
+LaunchOptions.logger
+LaunchOptions.proxy
+LaunchOptions.slowMo
+LaunchOptions.timeout
+LaunchOptions.tracesDir
 Loader.import-playwright
 Loader.namespace-enum
 Loader.ts-extensionless
@@ -396,6 +418,7 @@ Page.removeLocatorHandler
 Page.request
 Page.requests
 Page.route
+Page.routeFromHAR
 Page.routeWebSocket
 Page.selectOption
 Page.setContent
@@ -587,11 +610,14 @@ TestType.skip
 TestType.slow
 TestType.step
 TestType.use
+Tracing.startHar
+Tracing.stopHar
 UseOption.acceptDownloads
 UseOption.actionTimeout
 UseOption.baseURL
 UseOption.bypassCSP
 UseOption.channel
+UseOption.clientCertificates
 UseOption.colorScheme
 UseOption.contextOptions
 UseOption.contrast
@@ -612,6 +638,7 @@ UseOption.locateOnlyVisible
 UseOption.navigationTimeout
 UseOption.offline
 UseOption.permissions
+UseOption.proxy
 UseOption.reducedMotion
 UseOption.screen
 UseOption.serviceWorkers

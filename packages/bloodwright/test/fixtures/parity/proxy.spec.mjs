@@ -38,7 +38,10 @@ test.describe('context proxy', () => {
     assert.equal(await page.title(), 'proxied');
     await page.goto(url + '/a');
     assert.equal(await page.title(), 'proxied');
-    assert.match(await (await context.request.get('http://nowhere.test/b')).text(), /proxied/);
+    const response = await context.request.get('http://nowhere.test/b');
+    assert.match(await response.text(), /proxied/);
+    assert.equal((await response.serverAddr()).port, proxy.address().port);
+    assert.equal(response.timing().connectStart, -1);
     assert(seen.includes('CONNECT nowhere.test:80'));
   });
 });

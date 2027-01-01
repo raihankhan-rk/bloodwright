@@ -1,7 +1,7 @@
 // The ARIA snapshot template parser from Playwright 1.66.1 (https://github.com/microsoft/playwright).
 // Copyright (c) Microsoft Corporation. Licensed under the Apache License, Version 2.0.
 // Bundled from packages/isomorphic/ariaSnapshot.ts.
-import * as yaml from 'yaml';
+import { lazy } from './runner-lazy.js';
 
 function parseAriaSnapshotUnsafe(yaml, text, options = {}) {
   const result = parseAriaSnapshot(yaml, text, options);
@@ -379,6 +379,6 @@ export class AriaTemplateError extends Error {}
 
 /** Reads a template. The error for one that is not valid has Playwright's message. */
 export function readAriaTemplate(text) {
-  try { return parseAriaSnapshotUnsafe(yaml, text); }
+  try { return parseAriaSnapshotUnsafe(lazy.yaml, text); }
   catch (error) { throw new AriaTemplateError(error.message); }
 }

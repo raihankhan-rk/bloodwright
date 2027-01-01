@@ -96,6 +96,7 @@
     "runner.js",
     "runner.d.ts",
     "runner-api-steps.js",
+    "runner-lazy.js",
     "runner-loader.js",
     "runner-loader-thread.js",
     "runner-certificates.js",

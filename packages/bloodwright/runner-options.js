@@ -11,7 +11,7 @@ const context = { acceptDownloads: true, bypassCSP: false, clientCertificates: [
 const contextOutput = { logger: undefined, recordHar: undefined, recordVideo: undefined };
 const errors = {
   use: { ...context, actionTimeout: 0, browserName: 'chromium', connectOptions: undefined, defaultBrowserType: 'chromium',
-    reuseContext: false, testIdAttribute: 'data-testid' },
+    reuseContext: false },
   launch: { proxy: undefined, slowMo: 0 },
   config: { ...shared, build: undefined, failOnFlakyTests: false, globalSetup: undefined, globalTeardown: undefined, globalTimeout: 0,
     maxFailures: 0, retryStrategy: undefined, shard: null, tag: [], tsconfig: undefined },

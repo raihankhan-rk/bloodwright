@@ -1,5 +1,6 @@
 import { chromium, expect, test } from '@playwright/test';
 import { spawn } from 'node:child_process';
+import { once } from 'node:events';
 import { mkdtempSync, rmSync, truncateSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
@@ -15,7 +16,7 @@ test.beforeAll(async () => {
 });
 test.afterAll(() => {
   server.close();
-  rmSync(directory, { recursive: true, force: true });
+  rmSync(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 });
 
 test('a persistent context keeps its data', async () => {
@@ -123,5 +124,6 @@ test('connectOverCDP() sends file contents unless the browser is local', async (
     }
   } finally {
     child.kill('SIGKILL');
+    await once(child, 'exit');
   }
 });

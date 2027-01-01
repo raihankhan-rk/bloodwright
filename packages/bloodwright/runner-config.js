@@ -93,12 +93,11 @@ export function projectOptions(config, root, selected, specPattern) {
     return globPattern(name.toLowerCase()).test(project.name.toLowerCase());
   }) : project.default !== false);
   if (selected?.length && !projects.length) throw new Error('No projects matched: ' + selected.join(', '));
-  const withoutEffect = checkSettings(config, projects);
-  if (withoutEffect.length) console.warn('bloodwright test ignores these config settings: ' + withoutEffect.join(', '));
-  return projects.map(project => {
+  const resolved = projects.map(project => {
     const match = fileFilter(project.testMatch ?? config.testMatch, file => specPattern.test(file));
     const ignore = fileFilter(project.testIgnore ?? config.testIgnore, () => false);
-    const use = { ...config.use, ...project.use };
+    const merged = { ...config.use, ...project.use };
+    const use = { ...merged.contextOptions, ...merged };
     if (defaultBaseURL !== undefined && !Object.hasOwn(use, 'baseURL')) use.baseURL = defaultBaseURL;
     return {
       ...config, ...project, testDir: resolve(root, project.testDir ?? config.testDir ?? '.'),
@@ -106,6 +105,9 @@ export function projectOptions(config, root, selected, specPattern) {
       matchesFile: file => match(file) && !ignore(file),
     };
   });
+  const withoutEffect = checkSettings(config, projects.map((project, index) => ({ ...project, use: resolved[index].use })));
+  if (withoutEffect.length) console.warn('bloodwright test ignores these config settings: ' + withoutEffect.join(', '));
+  return resolved;
 }
 
 const first = (...values) => values.find(value => value !== undefined);

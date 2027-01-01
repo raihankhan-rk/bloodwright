@@ -259,3 +259,9 @@ parity('a serial suite without retries skips only its own tests', `
   });
   test('c', () => log('c'));
 `, { code: 1, log: ['a', 'afterAll', 'c'] });
+
+parity('a soft assertion fails the test at once without stopping it', `
+  test.afterEach(({}, info) => log(info.status, info.errors.length));
+  test('a', ({}, info) => { expect.soft(1).toBe(2); log(info.status, info.errors.length); });
+  test('b', ({}, info) => { test.fail(); expect.soft(1).toBe(2); log(info.status, info.expectedStatus); });
+`, { code: 1, log: ['failed 1', 'failed 1', 'failed failed', 'failed 1'] });

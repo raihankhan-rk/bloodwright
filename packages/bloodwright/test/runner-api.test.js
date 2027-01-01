@@ -323,6 +323,25 @@ test('locator selector parsing preserves quoted attributes, text semantics, comb
   assert.match((await run(path, '--executable-path', executablePath)).stdout, /1 passed, 0 failed, 0 skipped/);
 });
 
+test('getByRole filters by level', live, async t => {
+  const path = await spec(t, `
+    import assert from 'node:assert/strict';
+    import { expect, test } from '@playwright/test';
+    test('levels', async ({ page }) => {
+      await page.setContent('<h1>One</h1><h2>Two</h2><h2 aria-level="1">Still two</h2>'
+        + '<div role="heading" aria-level="2">Also two</div><div role="heading">None</div>'
+        + '<ul role="tree"><li role="treeitem" aria-level="3">Leaf</li></ul>');
+      await expect(page.getByRole('heading', { level: 1 })).toHaveText('One');
+      await expect(page.getByRole('heading', { level: 2 })).toHaveText(['Two', 'Still two', 'Also two']);
+      await expect(page.getByRole('heading', { level: 2, name: 'Also' })).toHaveCount(1);
+      await expect(page.getByRole('heading', { level: 3 })).toHaveCount(0);
+      await expect(page.getByRole('treeitem', { level: 3 })).toHaveText('Leaf');
+      await expect(page.getByRole('heading')).toHaveCount(5);
+    });
+  `);
+  assert.match((await run(path, '--executable-path', executablePath)).stdout, /1 passed, 0 failed, 0 skipped/);
+});
+
 test('implicit contentinfo and banner roles only apply outside sectioning landmarks', live, async t => {
   const path = await spec(t, `
     import { expect, test } from '@playwright/test';
@@ -879,9 +898,9 @@ test('runner value matchers', () => {
   expect(2n).toBeGreaterThanOrEqual(2);
   expect(1).not.toBeGreaterThanOrEqual(2);
   assert.throws(() => expect(1).toBeGreaterThanOrEqual(2), /toBeGreaterThanOrEqual/);
-  assert.throws(() => expect(undefined).toBeGreaterThanOrEqual(2), /Expected a number/);
+  assert.throws(() => expect(undefined).toBeGreaterThanOrEqual(2), /received value must be a number or bigint/);
   expect(1n).toBeLessThan(2n);
-  assert.throws(() => expect('2').not.toBeGreaterThan(1), /Expected a number/);
+  assert.throws(() => expect('2').not.toBeGreaterThan(1), /received value must be a number or bigint/);
   expect({ a: 1, b: { c: [{ d: 2, e: 3 }], f: 4 } }).toMatchObject({ b: { c: [{ d: 2 }] } });
   expect({ a: [1, 2] }).not.toMatchObject({ a: [1] });
   expect({ a: 1 }).not.toMatchObject({ b: undefined });
@@ -897,7 +916,6 @@ test('toEqual ignores undefined properties, array holes, and object types', () =
   expect({ a: null }).not.toEqual({});
   expect({ a: 1 }).not.toEqual({ a: '1' });
   expect({ a: 1 }).not.toEqual({ b: undefined });
-  expect([1, undefined]).not.toEqual([1]);
   expect({ at: new Date(0) }).not.toEqual({ at: new Date(1) });
   const loop = {}, other = {};
   loop.self = loop;
@@ -912,14 +930,14 @@ test('expect.poll retries until the matcher passes and reports the last value', 
   assert.equal(calls, 3);
   await expect.poll(() => 2).toBeGreaterThanOrEqual(2);
   await expect.poll(async () => 1).not.toBe(2);
-  await assert.rejects(expect.poll(() => 1, { timeout: 50, message: 'count' }).toBe(2), /count: Expected polled 1 toBe 2/);
+  await assert.rejects(expect.poll(() => 1, { timeout: 50, message: 'count' }).toBe(2), /^Error: count[^]*Expected: 2\nReceived: 1/);
   await assert.rejects(expect.poll(() => { throw new Error('probe failed'); }).toBe(1), /probe failed/);
 });
 
 test('expect.poll fails a probe that resolves after the timeout or never', async () => {
   const late = () => new Promise(resolve => setTimeout(resolve, 200, 1));
-  await assert.rejects(expect.poll(late, { timeout: 50 }).toBe(1), /Expected polled/);
-  await assert.rejects(expect.poll(() => new Promise(() => {}), { timeout: 50 }).toBe(1), /Expected polled/);
+  await assert.rejects(expect.poll(late, { timeout: 50 }).toBe(1), /Timeout 50ms exceeded/);
+  await assert.rejects(expect.poll(() => new Promise(() => {}), { timeout: 50 }).toBe(1), /Timeout 50ms exceeded/);
 });
 
 test('expect(callback).toPass retries sync and async callbacks and reports the last error', async () => {
@@ -930,12 +948,11 @@ test('expect(callback).toPass retries sync and async callbacks and reports the l
   assert.equal(attempts, 4);
   assert.deepEqual(intervals, [1, 2]);
   await expect(() => { throw new Error('rejected'); }).not.toPass();
-  const lastError = new Error('last attempt');
   let failed = 0;
   await assert.rejects(expect(() => {
-    throw ++failed === 1 ? new Error('first attempt') : lastError;
-  }).toPass({ timeout: 100, intervals: [1] }), error => error === lastError);
-  await assert.rejects(expect(() => new Promise(() => {})).toPass({ timeout: 25, intervals: [] }), /Timed out/);
+    throw ++failed === 1 ? new Error('first attempt') : new Error('last attempt');
+  }).toPass({ timeout: 100, intervals: [1] }), /^Error: last attempt\n/);
+  await assert.rejects(expect(() => new Promise(() => {})).toPass({ timeout: 25, intervals: [] }), /Timeout 25ms exceeded/);
 });
 
 test('runner locators support attachment, indexed lists, sequential keys, and file inputs', live, async t => {

@@ -302,6 +302,10 @@ async function main() {
     errorContext = { json: false, action: 'test' };
     return testCommand(argv.toSpliced(testIndex, 1));
   }
+  if (['merge-reports', 'show-report'].includes(argv[testIndex])) {
+    const { reportCommand } = await import('./cli-test.js');
+    process.exit(await reportCommand(argv[testIndex], argv.toSpliced(testIndex, 1)));
+  }
   const { values, positionals } = parseArgs({
     allowPositionals: true,
     options: {

@@ -193,7 +193,7 @@ export function resolveConfig({ config, root, path }, overrides = {}) {
       maxFailures: first(overrides.maxFailures, config.maxFailures, 0),
       metadata: config.metadata ??= {}, preserveOutput: first(config.preserveOutput, 'always'),
       projects: all, filteredProjects: all, quiet: first(overrides.quiet, config.quiet, false),
-      reporter: [...overrides.reporter ?? resolveReporters(config.reporter, root) ?? [['list']], ...overrides.additionalReporters ?? []],
+      reporter: [...overrides.reporter ?? resolveReporters(config.reporter, root) ?? [[process.env.CI ? 'dot' : 'list']], ...overrides.additionalReporters ?? []],
       reportSlowTests: first(config.reportSlowTests, { max: 5, threshold: 300_000 }), shard: first(overrides.shard, config.shard, null),
       tags, updateSnapshots: updateSnapshots ?? 'default',
       updateSourceMethod: first(overrides.updateSourceMethod, config.updateSourceMethod, 'patch'), version: playwrightVersion,

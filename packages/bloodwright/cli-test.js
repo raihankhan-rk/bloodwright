@@ -1,5 +1,6 @@
 import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { parseArgs } from 'node:util';
 import { resolveReporter } from './runner-config.js';
 
 const traceModes = ['on', 'off', 'on-first-retry', 'on-all-retries', 'retain-on-failure', 'retain-on-first-failure', 'retain-on-failure-and-retries'];
@@ -89,6 +90,27 @@ function browserProjects(value) {
   return (browser === 'all' ? names : [browser]).map(browserName => ({ name: browserName, use: { browserName } }));
 }
 
+const reporters = value => value ? value.split(',').map(id => [resolveReporter(id, process.cwd())]) : undefined;
+
+/** Runs `merge-reports` or `show-report`, and returns the exit code. */
+export async function reportCommand(command, args) {
+  const isMerge = command === 'merge-reports';
+  const { values, positionals } = parseArgs({ args, allowPositionals: true, options: isMerge
+    ? { config: { type: 'string', short: 'c' }, reporter: { type: 'string' }, help: { type: 'boolean', short: 'h' } }
+    : { host: { type: 'string', default: 'localhost' }, port: { type: 'string' }, help: { type: 'boolean', short: 'h' } } });
+  if (values.help) {
+    console.log('Usage: bloodwright ' + (isMerge ? 'merge-reports [dir] [-c <config>] [--reporter <names>]' : 'show-report [report] [--host <host>] [--port <port>]'));
+    return 0;
+  }
+  if (positionals.length > 1) throw new Error(command + ' takes at most one argument');
+  if (!isMerge) {
+    const { showHTMLReport } = await import('./reporters/show-report.js');
+    return showHTMLReport(positionals[0], values.host, values.port && Number(values.port));
+  }
+  const { mergeReports } = await import('./runner.js');
+  return await mergeReports(positionals[0], { config: values.config, reporter: reporters(values.reporter) }) === 'failed' ? 1 : 0;
+}
+
 /** The paths and runTests() options that the arguments after `bloodwright test` ask for. */
 export function testArguments(args) {
   const { values, paths } = parse(args);
@@ -98,7 +120,6 @@ export function testArguments(args) {
   if (workers !== undefined && !/^\d+%?$/.test(workers)) throw new Error('Workers must be a positive integer or percentage');
   const file = name => values[name] && resolve(values[name]);
   if (values.tsconfig && !existsSync(values.tsconfig)) throw new Error('--tsconfig "' + values.tsconfig + '" does not exist');
-  const reporters = value => value ? value.split(',').map(id => [resolveReporter(id, process.cwd())]) : undefined;
   const overrides = {
     reporter: reporters(values.reporter), additionalReporters: reporters(values['add-reporter']), argv: process.argv, failOnFlakyTests: values['fail-on-flaky-tests'], forbidOnly: values['forbid-only'], fullyParallel: values['fully-parallel'],
     globalTimeout: number(values, 'global-timeout'), maxFailures: values.x ? 1 : number(values, 'max-failures'), outputDir: file('output'),

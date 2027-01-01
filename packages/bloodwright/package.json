@@ -114,6 +114,7 @@
     "runner-mime.js",
     "runner-network.js",
     "runner-targets.js",
+    "runner-debugger.js",
     "runner-service-worker.js",
     "runner-webmcp.js",
     "runner-worker.js",

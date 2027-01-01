@@ -14,6 +14,7 @@ import { operationTimeout } from './launcher.js';
 import { filterCookies, fromProtocolCookie, toProtocolCookie } from './runner-cookies.js';
 import { browserBase, connected } from './runner-browser.js';
 import { CDPSession } from './runner-cdp-session.js';
+import { Debugger } from './runner-debugger.js';
 import { closedMessage, manageListeners, TimeoutError, waitForEvent } from './runner-events.js';
 import { Frame } from './runner-handles.js';
 import { setExpectScope } from './runner-expect.js';
@@ -668,6 +669,7 @@ async function createRunnerContext(client, browserValue, settings, activeDownloa
     },
     backgroundPages: () => [],
     serviceWorkers: () => serviceWorkers.list(),
+    get debugger() { return contextDebugger; },
     async setOffline(value) {
       assertOpen();
       offline = Boolean(value);
@@ -786,6 +788,7 @@ async function createRunnerContext(client, browserValue, settings, activeDownloa
     },
     async [Symbol.asyncDispose]() { await context.close(); },
   }));
+  const contextDebugger = new Debugger(context);
   const serviceWorkers = new ServiceWorkers(client, context, {
     settings, getScope, closeReason: () => closeReason,
     emulation: () => [

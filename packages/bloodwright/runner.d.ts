@@ -270,6 +270,7 @@ export class Page implements Finders, AsyncDisposable {
   readonly sessionStorage: WebStorage;
   requestGC(): Promise<void>;
   readonly webmcp: WebMCP;
+  pause(): Promise<void>;
   keyboard: {
     down(key: string): Promise<void>;
     up(key: string): Promise<void>;
@@ -704,6 +705,16 @@ export interface Coverage {
   startCSSCoverage(options?: { resetOnNavigation?: boolean }): Promise<void>;
   stopCSSCoverage(): Promise<{ url: string; text?: string; ranges: { start: number; end: number }[] }[]>;
 }
+export interface Debugger {
+  pausedDetails(): { location: { file: string; line?: number; column?: number }; title: string } | null;
+  requestPause(): Promise<void>;
+  resume(): Promise<void>;
+  next(): Promise<void>;
+  runTo(location: { file: string; line?: number; column?: number }): Promise<void>;
+  on(event: 'pausedstatechanged', listener: () => void): this;
+  once(event: 'pausedstatechanged', listener: () => void): this;
+  off(event: 'pausedstatechanged', listener: () => void): this;
+}
 export interface WebMCPTool {
   name: string;
   description: string;
@@ -755,6 +766,7 @@ export interface BrowserContext extends Routing, AsyncDisposable, EventSource<Co
   /** @deprecated Chrome no longer has background pages, so this is always empty. */
   backgroundPages(): Page[];
   serviceWorkers(): Worker[];
+  readonly debugger: Debugger;
   newPage(): Promise<Page>;
   pages(): Page[];
   isClosed(): boolean;

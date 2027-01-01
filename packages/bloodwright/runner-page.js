@@ -2,6 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { createReadStream, mkdtempSync } from 'node:fs';
 import { copyFile, mkdir, readFile, rm, stat } from 'node:fs/promises';
 import { STATUS_CODES } from 'node:http';
+import inspector from 'node:inspector';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -9,6 +10,7 @@ import { inspect as formatValue } from 'node:util';
 import { DirectPage, modifierMask } from './direct-session.js';
 import { operationTimeout } from './launcher.js';
 import { matchesAriaSnapshot, parseAriaSnapshot } from './runner-aria.js';
+import { debuggable, subtitle } from './runner-debugger.js';
 import { closedMessage, manageListeners, TimeoutError, waitForEvent } from './runner-events.js';
 import { globUrlMatcher, PageRoutes } from './runner-route.js';
 import { userAgentMetadata } from './runner-emulation.js';
@@ -1943,6 +1945,12 @@ export class Page extends DirectPage {
   }
   get localStorage() { return new WebStorage(this, 'localStorage'); }
   get sessionStorage() { return new WebStorage(this, 'sessionStorage'); }
+  async pause() {
+    if (inspector.url()) return;
+    // A paused test is not held to its time limit, and keeps running without one.
+    void this.getScope()?.withoutDeadline?.(() => new Promise(() => {}));
+    await this.context().debugger.pauseCall();
+  }
   get webmcp() { return new WebMCP(this); }
   async requestGC() { await this.send('HeapProfiler.collectGarbage'); }
 
@@ -2783,12 +2791,13 @@ function bindWebMatchers(actual, negated, defaultTimeout) {
     + ' ' + (negated ? 'not ' : '') + name + (expected === undefined ? '' : ' ' + format(expected));
   function retry(name, expected, timeout, probe) {
     const scope = page.getScope();
-    return page.trackStep('expect(' + (locator ? 'locator' : 'page') + ').' + name + '()', () => poll(async () => {
+    const title = () => 'Expect "' + name.replace(/[A-Z]/g, letter => '.' + letter.toLowerCase()) + '"' + (locator ? subtitle(actual) : '');
+    return debuggable(page, title, () => page.trackStep('expect(' + (locator ? 'locator' : 'page') + ').' + name + '()', () => poll(async () => {
       const pass = await unlessNavigated(probe);
       return pass !== undefined && Boolean(pass) !== negated || undefined;
     }, timeout ?? defaultTimeout, message(name, expected), scope?.signal).catch(error => {
       if (!scope?.finished) throw error;
-    }));
+    })));
   }
   const web = (name, probe) => (expected, { timeout } = {}) => retry(name, expected, timeout, () => probe(expected));
   const state = (name, probe) => ({ timeout } = {}) => retry(name, undefined, timeout, probe);

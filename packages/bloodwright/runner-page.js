@@ -310,18 +310,48 @@ async function inspect({ selectors, operation, value, remaining, previous, motio
   };
   const textOf = el => el.matches('input[type=button],input[type=submit],input[type=reset]')
     ? el.value : el.textContent;
+  const styleOf = (el, pseudo) => el.ownerDocument.defaultView.getComputedStyle(el, pseudo);
+  function frameChain(el) {
+    const frames = [];
+    for (let win = el.ownerDocument.defaultView; win && win !== window;) {
+      const frame = win.frameElement;
+      if (!frame) break;
+      frames.push(frame);
+      win = frame.ownerDocument.defaultView;
+    }
+    return frames;
+  }
+  function frameOffset(el) {
+    let x = 0, y = 0;
+    for (const frame of frameChain(el)) {
+      const rect = frame.getBoundingClientRect();
+      x += rect.left + frame.clientLeft;
+      y += rect.top + frame.clientTop;
+    }
+    return [x, y];
+  }
   const generated = (el, pseudo) => {
-    const content = getComputedStyle(el, pseudo).content;
+    const content = styleOf(el, pseudo).content;
     return /^".*"$/.test(content) ? content.slice(1, -1) : '';
   };
   const labelText = el => generated(el, '::before') + textOf(el) + generated(el, '::after');
-  const label = el => {
+  const ariaLabel = el => {
     const refs = el.getAttribute('aria-labelledby')?.trim().split(/\s+/)
       .map(id => el.ownerDocument.getElementById(id)).filter(Boolean);
     return normalize(refs?.length ? refs.map(labelText).join(' ') : '')
-      || normalize(el.getAttribute('aria-label')) || [...(el.labels ?? [])].map(labelText).join(' ');
+      || normalize(el.getAttribute('aria-label'));
   };
-  const accessibleName = el => {
+  const label = el => ariaLabel(el) || [...(el.labels ?? [])].map(labelText).join(' ');
+  const authorName = el => ariaLabel(el) || normalize(el.getAttribute('title'));
+  const authorNamedRoles = new Set([
+    'region', 'navigation', 'main', 'complementary', 'banner', 'contentinfo', 'form', 'search', 'dialog', 'alertdialog',
+  ]);
+  const accessibleName = (el, role) => {
+    if (authorNamedRoles.has(role)) return authorName(el);
+    if (role === 'group' && el.tagName === 'FIELDSET') {
+      const legend = el.querySelector(':scope > legend');
+      return ariaLabel(el) || (legend ? normalize(labelText(legend)) : '') || normalize(el.title);
+    }
     const labeled = normalize(label(el));
     if (labeled) return labeled;
     if (el.matches('textarea,input:not([type=button],[type=submit],[type=reset],[type=image],[type=hidden])')) {
@@ -333,13 +363,16 @@ async function inspect({ selectors, operation, value, remaining, previous, motio
     A: 'link', AREA: 'link', BUTTON: 'button', LI: 'listitem', UL: 'list', OL: 'list', DL: 'list',
     DT: 'term', DD: 'definition', TEXTAREA: 'textbox', OPTION: 'option', OUTPUT: 'status',
     TABLE: 'table', TR: 'row', TD: 'cell', TH: 'columnheader', IMG: 'img', NAV: 'navigation',
-    MAIN: 'main', ARTICLE: 'article', ASIDE: 'complementary', DIALOG: 'dialog',
+    MAIN: 'main', ARTICLE: 'article', ASIDE: 'complementary', DIALOG: 'dialog', SEARCH: 'search', FIELDSET: 'group',
     SUMMARY: 'button', PROGRESS: 'progressbar', METER: 'meter', HR: 'separator',
   };
   function role(el) {
     const explicit = el.getAttribute('role')?.trim().split(/\s+/)[0];
     if (explicit) return explicit;
     if (/^H[1-6]$/.test(el.tagName)) return 'heading';
+    if (el.tagName === 'SECTION' || el.tagName === 'FORM') {
+      return authorName(el) ? (el.tagName === 'SECTION' ? 'region' : 'form') : 'generic';
+    }
     if (el.tagName === 'FOOTER' || el.tagName === 'HEADER') {
       return el.parentElement?.closest('article, aside, main, nav, section, [role="article"], [role="complementary"], [role="main"], [role="navigation"], [role="region"]')
         ? 'generic' : el.tagName === 'FOOTER' ? 'contentinfo' : 'banner';
@@ -359,15 +392,18 @@ async function inspect({ selectors, operation, value, remaining, previous, motio
     return roles[el.tagName];
   }
   function visible(el) {
-    const style = getComputedStyle(el);
-    const rect = el.getBoundingClientRect();
-    return style.visibility === 'visible' && rect.width > 0 && rect.height > 0;
+    const visibleRect = node => {
+      const rect = node.getBoundingClientRect();
+      return styleOf(node).visibility === 'visible' && rect.width > 0 && rect.height > 0;
+    };
+    return visibleRect(el) && frameChain(el).every(visibleRect);
   }
   function ariaHidden(el) {
-    if (el.closest('[aria-hidden="true"]')) return true;
-    if (getComputedStyle(el).visibility !== 'visible') return true;
-    for (let parent = el; parent; parent = parent.parentElement) {
-      if (getComputedStyle(parent).display === 'none') return true;
+    for (const node of [el, ...frameChain(el)]) {
+      if (node.closest('[aria-hidden="true"]') || styleOf(node).visibility !== 'visible') return true;
+      for (let parent = node; parent; parent = parent.parentElement) {
+        if (styleOf(parent).display === 'none') return true;
+      }
     }
     return false;
   }
@@ -378,8 +414,17 @@ async function inspect({ selectors, operation, value, remaining, previous, motio
     for (const selector of selectors) {
       const { kind, query, index, name, includeHidden } = selector;
       if (kind === 'or') {
-        nodes = [...new Set([...nodes, ...select(query)])].sort((a, b) =>
-          a === b ? 0 : a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1);
+        nodes = [...new Set([...nodes, ...select(query)])].sort((a, b) => {
+          if (a === b) return 0;
+          if (a.ownerDocument !== b.ownerDocument) {
+            const aPath = [...frameChain(a).reverse(), a], bPath = [...frameChain(b).reverse(), b];
+            const index = aPath.findIndex((node, i) => node !== bPath[i]);
+            if (index === -1) return -1;
+            if (!bPath[index]) return 1;
+            [a, b] = [aPath[index], bPath[index]];
+          }
+          return a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1;
+        });
       } else if (kind === 'nth') {
         const node = nodes.at(index);
         nodes = node ? [node] : [];
@@ -387,10 +432,20 @@ async function inspect({ selectors, operation, value, remaining, previous, motio
         nodes = nodes.filter(el => match(textOf(el), query));
       } else if (kind === 'css') {
         nodes = [...new Set(nodes.flatMap(el => [...el.querySelectorAll(query)]))];
+      } else if (kind === 'frame') {
+        nodes = nodes.flatMap(el => {
+          if (el.tagName !== 'IFRAME' && el.tagName !== 'FRAME') return [];
+          try {
+            return el.contentDocument ? [el.contentDocument] : [];
+          } catch (error) {
+            if (error.name !== 'SecurityError') throw error;
+            return [];
+          }
+        });
       } else {
         nodes = [...new Set(nodes.flatMap(el => [...el.querySelectorAll('*')]))].filter(el => {
           if (kind === 'role') return role(el) === query && (includeHidden || !ariaHidden(el))
-            && (!name || match(accessibleName(el), name));
+            && (!name || match(accessibleName(el, query), name));
           if (kind === 'label') return match(label(el), query) && (el.labels?.length
             || el.hasAttribute('aria-label') || el.hasAttribute('aria-labelledby'));
           if (kind === 'placeholder') return el.hasAttribute('placeholder') && match(el.getAttribute('placeholder'), query);
@@ -428,8 +483,10 @@ async function inspect({ selectors, operation, value, remaining, previous, motio
   }
   if (nodes.length !== 1) return { count: nodes.length };
   let [el] = nodes;
+  const doc = el.ownerDocument;
+  const view = doc.defaultView;
   if (operation === 'css') {
-    const style = getComputedStyle(el);
+    const style = styleOf(el);
     return { count: 1, css: style.getPropertyValue(value) || String(style[value] ?? '') };
   }
   if (operation === 'read') {
@@ -448,14 +505,17 @@ async function inspect({ selectors, operation, value, remaining, previous, motio
     if (readKey === 'value') return { count: 1, value: el.matches('input,textarea,select') ? el.value : undefined };
     if (readKey === 'attribute') return { count: 1, attribute: value === undefined ? undefined : el.getAttribute(value) };
     if (readKey === 'innerText') return { count: 1, innerText: el.innerText ?? textOf(el) };
-    if (readKey === 'box') {
+    if (readKey === 'innerHTML') return { count: 1, innerHTML: el.innerHTML };
+    const bounds = () => {
+      if (!el.getClientRects().length || styleOf(el).visibility !== 'visible') return null;
       const { x, y, width, height } = el.getBoundingClientRect();
-      return { count: 1, box: el.getClientRects().length && getComputedStyle(el).visibility === 'visible' ? { x, y, width, height } : null };
-    }
-    const { x, y, width, height } = el.getBoundingClientRect();
+      const [offsetX, offsetY] = frameOffset(el);
+      return { x: x + offsetX, y: y + offsetY, width, height };
+    };
+    if (readKey === 'box') return { count: 1, box: bounds() };
     return { count: 1, visible: visible(el), enabled: enabled(el), checked: checked(el),
       focused: el.getRootNode().activeElement === el,
-      box: el.getClientRects().length && getComputedStyle(el).visibility === 'visible' ? { x, y, width, height } : null,
+      box: bounds(),
       text: textOf(el), innerText: el.innerText ?? textOf(el),
       empty: el.matches('input,textarea') ? el.value === '' : !el.textContent?.trim(),
       value: el.matches('input,textarea,select') ? el.value : undefined,
@@ -466,7 +526,7 @@ async function inspect({ selectors, operation, value, remaining, previous, motio
   if (operation !== 'hover' && !enabled(el)) return blocked('element disabled');
   if (operation === 'focus') {
     el.focus?.();
-    return el.contains(document.activeElement) ? { count: 1 } : blocked('element not focusable');
+    return el.contains(doc.activeElement) ? { count: 1 } : blocked('element not focusable');
   }
   if (!visible(el)) return blocked('element not visible');
   if (operation === 'selectOption') {
@@ -508,10 +568,11 @@ async function inspect({ selectors, operation, value, remaining, previous, motio
     }
     el.focus();
     if (el.isContentEditable) {
-      const range = document.createRange();
+      const range = doc.createRange();
       range.selectNodeContents(el);
-      getSelection().removeAllRanges();
-      getSelection().addRange(range);
+      const selection = view.getSelection();
+      selection.removeAllRanges();
+      selection.addRange(range);
     } else el.select();
     return { count: 1 };
   }
@@ -523,18 +584,18 @@ async function inspect({ selectors, operation, value, remaining, previous, motio
   }
   function box() {
     const { x, y, width, height } = el.getBoundingClientRect();
-    return [x, y, width, height];
+    return [x, y, width, height, ...frameOffset(el)];
   }
   function clickPoint([x, y, width, height]) {
     if (position) return { x: x + el.clientLeft + position.x, y: y + el.clientTop + position.y };
-    let left = Math.max(0, x), right = Math.min(innerWidth, x + width);
-    let top = Math.max(0, y), bottom = Math.min(innerHeight, y + height);
+    let left = Math.max(0, x), right = Math.min(view.innerWidth, x + width);
+    let top = Math.max(0, y), bottom = Math.min(view.innerHeight, y + height);
     if (left >= right || top >= bottom) return;
     const center = () => ({ x: (left + right) / 2, y: (top + bottom) / 2 });
     const viewportPoint = center();
-    if (el.contains(document.elementFromPoint(viewportPoint.x, viewportPoint.y))) return viewportPoint;
-    for (let parent = el.parentElement; parent && parent !== document.scrollingElement; parent = parent.parentElement) {
-      const { overflowX, overflowY } = getComputedStyle(parent);
+    if (el.contains(doc.elementFromPoint(viewportPoint.x, viewportPoint.y))) return viewportPoint;
+    for (let parent = el.parentElement; parent && parent !== doc.scrollingElement; parent = parent.parentElement) {
+      const { overflowX, overflowY } = styleOf(parent);
       if (overflowX === 'visible' && overflowY === 'visible') continue;
       const rect = parent.getBoundingClientRect();
       const clipX = rect.left + parent.clientLeft, clipY = rect.top + parent.clientTop;
@@ -551,11 +612,19 @@ async function inspect({ selectors, operation, value, remaining, previous, motio
   }
   function hitTest(point) {
     if (!point) return blocked('element outside the viewport');
-    const { x, y } = point;
-    const hit = document.elementFromPoint(x, y);
-    if (el.contains(hit)) return { count: 1, point };
-    const target = hit ? '<' + hit.localName + '>' : 'no element';
-    return blocked('element covered by ' + target + ' at (' + x + ', ' + y + ')');
+    let { x, y } = point;
+    const covered = hit => blocked('element covered by ' + (hit ? '<' + hit.localName + '>' : 'no element')
+      + ' at (' + x + ', ' + y + ')');
+    const hit = doc.elementFromPoint(x, y);
+    if (!el.contains(hit)) return covered(hit);
+    for (const frame of frameChain(el)) {
+      const rect = frame.getBoundingClientRect();
+      x += rect.left + frame.clientLeft;
+      y += rect.top + frame.clientTop;
+      const frameHit = frame.ownerDocument.elementFromPoint(x, y);
+      if (frameHit !== frame) return covered(frameHit);
+    }
+    return { count: 1, point: { x, y }, localPoint: point };
   }
   const sameBox = (a, b) => a.every((value, index) => value === b[index]);
   const timing = globalThis[Symbol.for('bloodwright.clock')]?.native ?? globalThis;
@@ -609,7 +678,7 @@ async function inspect({ selectors, operation, value, remaining, previous, motio
       if (!el.isConnected) return { count: 0 };
       if (!settled) return blocked('element position not stable');
     }
-    return hitTest(previous.point);
+    return hitTest(previous.localPoint);
   }
   let scrolled = false;
   let initial = hitTest(clickPoint(box()));
@@ -701,7 +770,7 @@ async function inspect({ selectors, operation, value, remaining, previous, motio
       if (!prefix || /[\s>+~]$/.test(prefix)) return '*';
       return prefix;
     };
-    const startNode = (hitPoint && document.elementFromPoint(hitPoint.x, hitPoint.y)) || node;
+    const startNode = (hitPoint && node.ownerDocument.elementFromPoint(hitPoint.x, hitPoint.y)) || node;
     const affectedSet = new Set();
     const addChain = el => {
       for (let cur = el; cur && cur.nodeType === 1; ) {
@@ -821,9 +890,9 @@ async function inspect({ selectors, operation, value, remaining, previous, motio
   };
   const animBefore = hasAnim(el);
   const treeMotion = probeTreeMotion(el);
-  const canFastClick = (operation === 'click' || operation === 'check')
+  const canFastClick = view === window && (operation === 'click' || operation === 'check')
     && !scrolled && !animBefore && treeMotion === 1;
-  const hoverSafe = canFastClick ? noHoverEffect(el, initial.point) : false;
+  const hoverSafe = canFastClick ? noHoverEffect(el, initial.localPoint) : false;
   if (canFastClick && hoverSafe) {
     return finishStability(box(), true, false);
   }
@@ -966,14 +1035,76 @@ function thrown(exceptionDetails) {
   return new Error(exceptionDetails.exception?.description ?? exceptionDetails.text);
 }
 
+async function evaluationResult(value) {
+  const seen = new WeakMap();
+  function visit(item) {
+    if (!item || typeof item !== 'object') return item;
+    const type = Object.prototype.toString.call(item);
+    if (type === '[object DOMRect]' || type === '[object DOMRectReadOnly]') {
+      return DOMRectReadOnly.prototype.toJSON.call(item);
+    }
+    if (!Array.isArray(item) && type !== '[object Object]') return item;
+    if (seen.has(item)) return seen.get(item);
+    const copy = Array.isArray(item) ? new Array(item.length) : {};
+    seen.set(item, copy);
+    for (const key of Object.keys(item)) {
+      Object.defineProperty(copy, key, { value: visit(item[key]), enumerable: true });
+    }
+    return copy;
+  }
+  return visit(await value);
+}
+
 async function callElement(page, objectId, fn, arg) {
   const { result, exceptionDetails } = await page.send('Runtime.callFunctionOn', {
     objectId,
-    functionDeclaration: 'function (arg) { return (' + fn.toString() + ')(this, arg); }',
+    functionDeclaration: 'function (arg) { return (' + evaluationResult + ')((' + fn.toString() + ')(this, arg)); }',
     arguments: [{ value: arg }], awaitPromise: true, returnByValue: true, userGesture: true,
   });
   if (exceptionDetails) throw thrown(exceptionDetails);
   return decode(result);
+}
+
+export class ElementHandle {
+  #page;
+  #objectId;
+
+  constructor(page, objectId) {
+    this.#page = page;
+    this.#objectId = objectId;
+  }
+
+  evaluate(fn, arg) {
+    if (!this.#objectId) return Promise.reject(new Error('ElementHandle is disposed'));
+    return callElement(this.#page, this.#objectId, fn, arg);
+  }
+
+  async dispose() {
+    if (!this.#objectId) return;
+    const objectId = this.#objectId;
+    this.#objectId = undefined;
+    await this.#page.release(objectId);
+  }
+}
+
+async function insertStyleTag({ url, content }) {
+  const element = document.createElement(url === undefined ? 'style' : 'link');
+  if (url === undefined) {
+    element.type = 'text/css';
+    element.textContent = content;
+  } else {
+    element.rel = 'stylesheet';
+    element.href = url;
+  }
+  const loaded = new Promise((resolve, reject) => {
+    element.addEventListener('load', resolve, { once: true });
+    element.addEventListener('error', () => reject(new Error(
+      url === undefined ? 'Failed to load inline stylesheet' : 'Failed to load stylesheet: ' + url,
+    )), { once: true });
+  });
+  document.head.appendChild(element);
+  await loaded;
+  return element;
 }
 
 async function setFiles(page, files, getElement) {
@@ -1080,6 +1211,8 @@ export class DownloadStore {
 }
 
 export class Page extends DirectPage {
+  get request() { return this.context().request; }
+
   #clock;
   #closeContext;
   #inspector;
@@ -1419,9 +1552,9 @@ export class Page extends DirectPage {
   }
 
   async evaluate(expression, arg) {
-    if (typeof expression === 'function') expression = '0, ' + scriptSource(expression, arg);
+    expression = typeof expression === 'function' ? scriptSource(expression, arg) : '(0, eval)(' + JSON.stringify(expression) + ')';
     const { result, exceptionDetails } = await this.send('Runtime.evaluate', {
-      expression, awaitPromise: true, returnByValue: true, userGesture: true,
+      expression: '(' + evaluationResult + ')(' + expression + ')', awaitPromise: true, returnByValue: true, userGesture: true,
     });
     if (exceptionDetails) throw thrown(exceptionDetails);
     return decode(result);
@@ -1602,6 +1735,18 @@ export class Page extends DirectPage {
     return identifier;
   }
 
+  addStyleTag({ url, path, content } = {}) {
+    return this.trackStep('page.addStyleTag()', async () => {
+      if (path) content = await readFile(path, 'utf8') + '/*# sourceURL=' + path.replace(/\n/g, '') + '*/';
+      if (!url && !content) throw new Error('Provide an object with a `url`, `path` or `content` property');
+      const { result, exceptionDetails } = await this.send('Runtime.evaluate', {
+        expression: scriptSource(insertStyleTag, { url, content }), awaitPromise: true, userGesture: true,
+      });
+      if (exceptionDetails) throw thrown(exceptionDetails);
+      return new ElementHandle(this, result.objectId);
+    });
+  }
+
   waitForFunction(fn, arg, { timeout = this.options.timeout } = {}) {
     return this.trackStep('page.waitForFunction()', async () => (await poll(async () => {
       try {
@@ -1738,6 +1883,7 @@ export class Page extends DirectPage {
   }
 
   locator(css, options) { return new Locator(this).locator(css, options); }
+  frameLocator(selector) { return new Locator(this).frameLocator(selector); }
   getByRole(role, options) { return new Locator(this).getByRole(role, options); }
   getByLabel(text, options) { return new Locator(this).getByLabel(text, options); }
   getByText(text, options) { return new Locator(this).getByText(text, options); }
@@ -1784,6 +1930,8 @@ export class Locator {
   }
   filter({ hasText } = {}) { return hasText === undefined ? this : this.#add('filter', textQuery(hasText)); }
   locator(css, options) { return this.#add('css', css).filter(options); }
+  frameLocator(selector) { return this.#add('css', selector).contentFrame(); }
+  contentFrame() { return new FrameLocator(this.page, this.selectors); }
   getByRole(role, { name, exact, includeHidden } = {}) {
     return this.#add('role', role, { name: name === undefined ? undefined : textQuery(name, exact), includeHidden });
   }
@@ -2042,6 +2190,7 @@ export class Locator {
   }
   textContent(options) { return this.#read('textContent', 'text', undefined, options); }
   innerText(options) { return this.#read('innerText', 'innerText', undefined, options); }
+  innerHTML(options) { return this.#read('innerHTML', 'innerHTML', undefined, options); }
   async inputValue(options) {
     const value = await this.#read('inputValue', 'value', undefined, options);
     if (value === undefined) throw new Error('Locator does not point to an input, textarea, or select');
@@ -2065,6 +2214,26 @@ export class Locator {
   }
 }
 
+export class FrameLocator {
+  constructor(page, hostSelectors) {
+    this.page = page;
+    this.hostSelectors = hostSelectors;
+  }
+
+  first() { return this.nth(0); }
+  last() { return this.nth(-1); }
+  nth(index) { return this.owner().nth(index).contentFrame(); }
+  owner() { return new Locator(this.page, this.hostSelectors); }
+  #inside() { return new Locator(this.page, [...this.hostSelectors, { kind: 'frame' }]); }
+  frameLocator(selector) { return this.#inside().frameLocator(selector); }
+  locator(css, options) { return this.#inside().locator(css, options); }
+  getByRole(role, options) { return this.#inside().getByRole(role, options); }
+  getByLabel(text, options) { return this.#inside().getByLabel(text, options); }
+  getByText(text, options) { return this.#inside().getByText(text, options); }
+  getByPlaceholder(text, options) { return this.#inside().getByPlaceholder(text, options); }
+  getByTestId(id) { return this.#inside().getByTestId(id); }
+}
+
 const sync = {
   toBe: Object.is,
   toEqual: (actual, expected) => equals(actual, expected),
@@ -2083,6 +2252,11 @@ const sync = {
   toBeGreaterThanOrEqual: (actual, expected) => numeric(actual) >= numeric(expected),
   toBeLessThan: (actual, expected) => numeric(actual) < numeric(expected),
   toBeLessThanOrEqual: (actual, expected) => numeric(actual) <= numeric(expected),
+  toBeCloseTo: (actual, expected, numDigits = 2) => {
+    if (typeof actual !== 'number' || typeof expected !== 'number') throw new TypeError('toBeCloseTo expects numbers');
+    if (actual === expected && !Number.isFinite(actual)) return true;
+    return Math.abs(actual - expected) < 10 ** -numDigits / 2;
+  },
   toThrow: (actual, expected) => {
     if (typeof actual !== 'function') throw new TypeError('toThrow expects a function');
     try { actual(); }
@@ -2098,6 +2272,8 @@ const sync = {
     return false;
   },
   toMatchObject: (actual, expected) => {
+    const asymmetric = matchesAsymmetric(actual, expected);
+    if (asymmetric !== undefined) return asymmetric;
     if (!actual || typeof actual !== 'object' || !expected || typeof expected !== 'object') {
       throw new TypeError('toMatchObject expects objects');
     }
@@ -2113,8 +2289,41 @@ function numeric(value) {
 const enumerableKeys = value => Reflect.ownKeys(value)
   .filter(key => Object.prototype.propertyIsEnumerable.call(value, key));
 
+const isString = value => Object.prototype.toString.call(value) === '[object String]';
+
+class StringContaining {
+  constructor(sample) {
+    if (!isString(sample)) throw new TypeError('stringContaining expects a string');
+    this.sample = sample;
+  }
+
+  asymmetricMatch(value) {
+    return isString(value) && String.prototype.includes.call(value, this.sample);
+  }
+}
+
+class ArrayContaining {
+  constructor(sample) {
+    this.sample = sample;
+  }
+
+  asymmetricMatch(value) {
+    if (!Array.isArray(this.sample)) throw new TypeError('arrayContaining expects an array');
+    return this.sample.length === 0 || Array.isArray(value)
+      && this.sample.every(item => value.some(candidate => equals(candidate, item)));
+  }
+}
+
+function matchesAsymmetric(actual, expected) {
+  const left = typeof actual?.asymmetricMatch === 'function';
+  const right = typeof expected?.asymmetricMatch === 'function';
+  if (left !== right) return right ? expected.asymmetricMatch(actual) : actual.asymmetricMatch(expected);
+}
+
 // As in Playwright, undefined properties, array holes, and object types do not count.
 function equals(actual, expected, comparing = new Map()) {
+  const asymmetric = matchesAsymmetric(actual, expected);
+  if (asymmetric !== undefined) return asymmetric;
   const type = Object.prototype.toString.call(expected);
   if (Object.prototype.toString.call(actual) !== type || !['[object Array]', '[object Object]'].includes(type)) {
     return isDeepStrictEqual(actual, expected);
@@ -2131,6 +2340,8 @@ function equals(actual, expected, comparing = new Map()) {
 }
 
 function matchesObject(actual, expected) {
+  const asymmetric = matchesAsymmetric(actual, expected);
+  if (asymmetric !== undefined) return asymmetric;
   if (Array.isArray(expected)) {
     return Array.isArray(actual) && actual.length === expected.length
       && expected.every((item, index) => matchesObject(actual[index], item));
@@ -2182,8 +2393,8 @@ export function expect(actual, negated = false, signal) {
   }
   return {
     get not() { return expect(actual, !negated, signal); },
-    ...Object.fromEntries(Object.entries(sync).map(([name, probe]) => [name, (expected) => {
-      if (Boolean(probe(actual, expected)) === negated) throw new Error(message(name, expected));
+    ...Object.fromEntries(Object.entries(sync).map(([name, probe]) => [name, (...args) => {
+      if (Boolean(probe(actual, ...args)) === negated) throw new Error(message(name, args[0]));
     }])),
     ...(typeof actual === 'function' ? { toPass: options => toPass(actual, negated, signal, options) } : {}),
     ...(locator ? {
@@ -2243,11 +2454,12 @@ function pollValue(probe, options, negated) {
   const { timeout = assertionTimeout(), message } = options;
   return {
     get not() { return pollValue(probe, options, !negated); },
-    ...Object.fromEntries(Object.entries(sync).map(([name, matcher]) => [name, async (expected) => {
+    ...Object.fromEntries(Object.entries(sync).map(([name, matcher]) => [name, async (...args) => {
+      const [expected] = args;
       let actual;
       await poll(async () => {
         actual = await probe();
-        try { return Boolean(matcher(actual, expected)) !== negated || undefined; }
+        try { return Boolean(matcher(actual, ...args)) !== negated || undefined; }
         catch { return undefined; }
       }, timeout, () => (message ? message + ': ' : '') + 'Expected polled ' + format(actual) + ' '
         + (negated ? 'not ' : '') + name + (expected === undefined ? '' : ' ' + format(expected)), undefined, true);
@@ -2256,6 +2468,8 @@ function pollValue(probe, options, negated) {
 }
 
 expect.poll = (probe, options = {}) => pollValue(probe, options, false);
+expect.stringContaining = sample => new StringContaining(sample);
+expect.arrayContaining = sample => new ArrayContaining(sample);
 
 function compareTexts(actual, expected, contains) {
   if (!contains) return actual.length === expected.length && expected.every((text, index) => matches(actual[index], text));

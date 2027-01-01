@@ -270,6 +270,11 @@ function buildMotionTrackerSource(ev) {
 
 const normalize = value => String(value ?? '').replace(/\s+/g, ' ').trim();
 
+// The error of an action that its `signal` option stopped, as in Playwright.
+function abortError({ reason }, message = reason instanceof Error ? reason.message : String(reason)) {
+  return Object.assign(new Error(message, { cause: reason }), { name: 'AbortError' });
+}
+
 export async function within(promise, ms, signal) {
   const { promise: ended, resolve, reject } = Promise.withResolvers();
   const timer = setTimeout(resolve, ms);
@@ -321,7 +326,7 @@ export async function poll(probe, timeout, message, signal, strict = false) {
   throw new TimeoutError(typeof message === 'function' ? message() : message);
 }
 
-async function inspect({ selectors, operation, value, remaining, previous, motionEv, readKey, position, frame, engineCount, roleRules, readElement, plainRoles }) {
+async function inspect({ selectors, operation, value, remaining, previous, motionEv, readKey, position, frame, engineCount, force, scroll, roleRules, readElement, plainRoles }) {
   const normalize = text => String(text ?? '').replace(/\s+/g, ' ').trim();
   const match = (text, query) => {
     text = normalize(text);
@@ -514,6 +519,8 @@ async function inspect({ selectors, operation, value, remaining, previous, motio
       } else if (kind === 'nth') {
         const node = nodes.at(index);
         nodes = node ? [node] : [];
+      } else if (kind === 'visible') {
+        nodes = nodes.filter(visible);
       } else if (kind === 'filter') {
         nodes = nodes.filter(el => match(assertionText(el), query));
       } else if (kind === 'css') {
@@ -639,18 +646,18 @@ async function inspect({ selectors, operation, value, remaining, previous, motio
   }
   const blocked = reason => ({ count: 1, reason });
   if (operation === 'selectOption') el = el.closest('label')?.control ?? el;
-  if (operation !== 'hover' && !enabled(el)) return blocked('element disabled');
+  if (operation !== 'hover' && !force && !enabled(el)) return blocked('element disabled');
   if (operation === 'focus') {
     el.focus?.();
     return el.contains(el.getRootNode().activeElement) || el.contains(doc.activeElement) ? { count: 1 } : blocked('element not focusable');
   }
-  if (!visible(el)) return blocked('element not visible');
+  if (!force && !visible(el)) return blocked('element not visible');
   if (operation === 'selectOption') {
     if (el.localName !== 'select') throw new Error('Locator does not point to a select element');
     const remaining = new Set(value);
     const selected = [];
     for (const option of el.options) {
-      if (option.matches(':disabled')) continue;
+      if (option.disabled || option.closest('optgroup')?.disabled) continue;
       const matches = [...remaining].filter(criteria => Object.entries(criteria).every(([key, expected]) =>
         key === 'valueOrLabel' ? option.value === expected || option.label === expected : option[key] === expected));
       if (!matches.length) continue;
@@ -679,7 +686,7 @@ async function inspect({ selectors, operation, value, remaining, previous, motio
       el.dispatchEvent(new Event('change', { bubbles: true }));
       return { count: 1, assigned: true };
     }
-    if (el.readOnly || !(el.isContentEditable || el.matches('textarea, input:not([type]), input:is([type=text],[type=search],[type=url],[type=tel],[type=email],[type=password],[type=number])'))) {
+    if (!force && el.readOnly || !(el.isContentEditable || el.matches('textarea, input:not([type]), input:is([type=text],[type=search],[type=url],[type=tel],[type=email],[type=password],[type=number])'))) {
       throw new Error('Locator does not point to an editable text field');
     }
     el.focus();
@@ -743,6 +750,33 @@ async function inspect({ selectors, operation, value, remaining, previous, motio
     }
     if (left < right && top < bottom) return center();
   }
+  // As in Playwright, `force` skips the checks that wait, and fails at once when there is no point to use.
+  function forcedPoint() {
+    if (!el.getClientRects().length) throw new Error('Element is not visible');
+    const inView = ({ x, y }) => x >= 0 && y >= 0 && x < view.innerWidth && y < view.innerHeight;
+    const find = () => {
+      if (position) {
+        const [x, y] = box();
+        return { x: x + el.clientLeft + position.x, y: y + el.clientTop + position.y };
+      }
+      for (const { left, top, right, bottom } of el.getClientRects()) {
+        const x1 = Math.max(0, left), x2 = Math.min(view.innerWidth, right);
+        const y1 = Math.max(0, top), y2 = Math.min(view.innerHeight, bottom);
+        if (x2 > x1 && y2 > y1 && (x2 - x1) * (y2 - y1) > 0.99) return { x: (x1 + x2) / 2, y: (y1 + y2) / 2 };
+      }
+    };
+    if (scroll !== 'none') {
+      el.scrollIntoViewIfNeeded();
+      const point = position && find();
+      if (point && !inView(point)) view.scrollBy(point.x - view.innerWidth / 2, point.y - view.innerHeight / 2);
+    }
+    const point = find();
+    if (!point || !inView(point)) throw new Error('Element is outside of the viewport');
+    const [offsetX, offsetY] = frameOffset(el);
+    // The caller adds the offset of the frame itself.
+    return { count: 1, point: { x: point.x + offsetX - (frame?.offsetX ?? 0), y: point.y + offsetY - (frame?.offsetY ?? 0) } };
+  }
+  if (force) return forcedPoint();
   function hitTest(point) {
     if (!point) return blocked('element outside the viewport');
     let { x, y } = point;
@@ -864,7 +898,7 @@ async function inspect({ selectors, operation, value, remaining, previous, motio
   }
   let scrolled = false;
   let initial = hitTest(clickPoint(box()));
-  if (initial.reason) {
+  if (initial.reason && scroll !== 'none') {
     el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
     scrolled = true;
     initial = hitTest(clickPoint(box()));
@@ -1114,6 +1148,18 @@ function selectorError(steps) {
 const inMainWorld = steps => steps.some(({ kind, query, names = [] }) => kind === 'or' ? inMainWorld(query)
   : names.some(name => customEngines.get(name)?.contentScript === false));
 
+/** Applies the locateOnlyVisible option: hidden elements are dropped before nth() and from the result. */
+function onlyVisible(selectors, result = true) {
+  const visible = { kind: 'visible' };
+  return [
+    ...selectors.flatMap((selector, i) => {
+      if (selector.kind === 'nth') return ['nth', 'visible'].includes(selectors[i - 1]?.kind) ? [selector] : [visible, selector];
+      return [Array.isArray(selector.query) ? { ...selector, query: onlyVisible(selector.query, false) } : selector];
+    }),
+    ...(result && !['nth', 'visible'].includes(selectors.at(-1)?.kind) ? [visible] : []),
+  ];
+}
+
 // A Playwright selector string as runner selector steps. As in Playwright, a bad selector fails when it is used.
 function compileSelector(selector) {
   if (typeof selector !== 'string') throw new TypeError('Selector must be a string');
@@ -1306,22 +1352,32 @@ const isoInspectorSource = "if(typeof location!=='undefined'&&location.href==='a
 const defaultInspector = { name: '__bwInspect', script: inspectSource };
 const callInspector = 'function (args) { return (0, this)(args); }';
 
-function mediaParams({ media, colorScheme, reducedMotion }) {
+function mediaParams({ media, colorScheme, reducedMotion, forcedColors, contrast }) {
   return {
     media: media ?? '',
     features: [
       { name: 'prefers-color-scheme', value: colorScheme ?? '' },
       { name: 'prefers-reduced-motion', value: reducedMotion ?? '' },
+      { name: 'forced-colors', value: forcedColors ?? '' },
+      { name: 'prefers-contrast', value: contrast ?? '' },
     ],
   };
 }
+
+const contextMedia = ({ colorScheme, reducedMotion, forcedColors, contrast }) =>
+  Object.fromEntries(Object.entries({ colorScheme, reducedMotion, forcedColors, contrast }).filter(([, value]) => value !== undefined));
+
+const blockServiceWorkers = `if (self.ServiceWorkerContainer) ServiceWorkerContainer.prototype.register = async () => {
+  console.warn('Service Worker registration blocked by Playwright');
+};`;
 
 export class DownloadStore {
   #directory;
   #enabled;
   #pending = new Map();
 
-  constructor(client, browserContextId, pages) {
+  constructor(client, browserContextId, pages, accept = true) {
+    this.accept = accept;
     this.client = client;
     this.browserContextId = browserContextId;
     this.pages = pages;
@@ -1345,23 +1401,30 @@ export class DownloadStore {
         if (deleted) throw new Error(closedMessage());
         return path();
       };
+      const denied = 'Pass { acceptDownloads: true } when you are creating your browser context.';
+      const refuse = async () => { throw new Error(denied); };
+      const cancel = async () => {
+        await this.client.send('Browser.cancelDownload', { guid, browserContextId: this.browserContextId });
+      };
       page.announce('download', {
         page: () => page, url: () => url, suggestedFilename: () => suggestedFilename,
-        path, failure: () => promise,
-        async saveAs(destination) {
-          const source = await readable();
-          await mkdir(dirname(destination), { recursive: true });
-          await copyFile(source, destination);
-        },
-        createReadStream: async () => createReadStream(await readable()),
-        cancel: async () => {
-          await this.client.send('Browser.cancelDownload', { guid, browserContextId: this.browserContextId });
-        },
-        async delete() {
-          await path();
-          deleted = true;
-          await rm(file, { force: true });
-        },
+        ...(this.accept ? {
+          path, failure: () => promise,
+          async saveAs(destination) {
+            const source = await readable();
+            await mkdir(dirname(destination), { recursive: true });
+            await copyFile(source, destination);
+          },
+          createReadStream: async () => createReadStream(await readable()),
+          cancel,
+          async delete() {
+            await path();
+            deleted = true;
+            await rm(file, { force: true });
+          },
+        } : {
+          path: refuse, failure: async () => denied, saveAs: refuse, createReadStream: refuse, cancel, async delete() {},
+        }),
       });
     } else if (method === 'Browser.downloadProgress' && params.state !== 'inProgress') {
       this.#pending.get(params.guid)?.(params.state === 'completed' ? null : params.state);
@@ -1374,7 +1437,8 @@ export class DownloadStore {
       this.#directory = mkdtempSync(join(tmpdir(), 'bloodwright-download-'));
       this.client.on('event', this.#event);
       this.#enabled = this.client.send('Browser.setDownloadBehavior', {
-        browserContextId: this.browserContextId, behavior: 'allowAndName', downloadPath: this.#directory, eventsEnabled: true,
+        browserContextId: this.browserContextId, behavior: this.accept ? 'allowAndName' : 'deny',
+        downloadPath: this.accept ? this.#directory : undefined, eventsEnabled: true,
       });
     }
     return this.#enabled;
@@ -1516,8 +1580,7 @@ export class Page extends DirectPage {
       type: async (text, { delay: pause = 0, signal = this.signal } = {}) => {
         for (const char of text) {
           signal?.throwIfAborted();
-          await this.press(char === '\n' ? 'Enter' : char === '\t' ? 'Tab' : char);
-          if (pause) await delay(pause, undefined, { signal });
+          await this.pressKey(char === '\n' ? 'Enter' : char === '\t' ? 'Tab' : char, { delay: pause, signal });
         }
       },
     });
@@ -1667,6 +1730,25 @@ export class Page extends DirectPage {
   frames() { return [this.mainFrame(), ...this.#childFrames.values()]; }
   evaluateHandle(expression, arg) { return this.mainFrame().evaluateHandle(expression, arg); }
 
+  /** Presses a key or a chord and holds the last key for `delay` milliseconds. */
+  async pressKey(chord, { delay: hold = 0, signal = this.signal } = {}) {
+    if (!hold) {
+      await this.press(chord);
+      return;
+    }
+    const keys = chord === '+' ? ['+'] : chord.replace(/\+\+$/, '+PLUS').split('+').map(key => key === 'PLUS' ? '+' : key);
+    const down = [];
+    try {
+      for (const key of keys) {
+        await this.keyboard.down(key);
+        down.unshift(key);
+      }
+      await delay(hold, undefined, { signal });
+    } finally {
+      for (const key of down) await this.keyboard.up(key);
+    }
+  }
+
   // Chrome never answers when a navigation to another process replaces the document that was getting the text.
   async #insertText(text) {
     const { promise: navigated, resolve } = Promise.withResolvers();
@@ -1706,10 +1788,8 @@ export class Page extends DirectPage {
       page.#viewport = viewport && { width: viewport.width, height: viewport.height };
       const commands = [['Runtime.enable', {}], ['Network.enable', {}], ['Log.enable', {}], ['Emulation.setFocusEmulationEnabled', { enabled: true }]];
       if (viewport) commands.push(['Emulation.setDeviceMetricsOverride', page.metrics(viewport)]);
-      const { colorScheme, reducedMotion } = options;
-      if (colorScheme !== undefined || reducedMotion !== undefined) {
-        if (colorScheme !== undefined) page.media.colorScheme = colorScheme;
-        if (reducedMotion !== undefined) page.media.reducedMotion = reducedMotion;
+      page.media = contextMedia(options);
+      if (Object.keys(page.media).length) {
         commands.push(['Emulation.setEmulatedMedia', mediaParams(page.media)]);
       }
       commands.push(...page.frameCommands());
@@ -1738,8 +1818,7 @@ export class Page extends DirectPage {
     const page = new Page(client, targetId, options, getScope, contextRoutes);
     const viewport = options.viewport === undefined ? { width: 1280, height: 720 } : options.viewport;
     page.#viewport = viewport && { width: viewport.width, height: viewport.height };
-    if (options.colorScheme !== undefined) page.media.colorScheme = options.colorScheme;
-    if (options.reducedMotion !== undefined) page.media.reducedMotion = options.reducedMotion;
+    page.media = contextMedia(options);
     if (motionEv) page.#motionEv = motionEv;
     if (motionPromise) page.#motionPromise = motionPromise;
     if (isoWorld) {
@@ -2036,7 +2115,9 @@ export class Page extends DirectPage {
   }
 
   async #inspect(args, { returnByValue = true, userGesture = true, source = defaultInspector } = {}) {
-    const payload = { ...args, engineCount: customEngines.size, ...(this.#motionPromise && { motionEv: this.#motionEv }) };
+    const payload = { ...args, engineCount: customEngines.size,
+      ...(this.options.locateOnlyVisible && { selectors: onlyVisible(args.selectors) }),
+      ...(this.#motionPromise && { motionEv: this.#motionEv }) };
     const mainWorld = !returnByValue || inMainWorld(args.selectors);
     if (hasFrameSelector(args.selectors)) {
       return inspectAcrossFrames(this, payload, { returnByValue, userGesture, mainWorld }, {
@@ -2146,7 +2227,7 @@ export class Page extends DirectPage {
   }
 
   frameCommands() {
-    const { userAgent, locale, isMobile, hasTouch, ignoreHTTPSErrors, javaScriptEnabled } = this.options;
+    const { userAgent, locale, isMobile, hasTouch, ignoreHTTPSErrors, javaScriptEnabled, bypassCSP, serviceWorkers } = this.options;
     return [
       ...(userAgent === undefined && !locale ? [] : [['Emulation.setUserAgentOverride',
         { userAgent: userAgent ?? '', acceptLanguage: locale, userAgentMetadata: userAgentMetadata(userAgent, isMobile) }]]),
@@ -2154,6 +2235,8 @@ export class Page extends DirectPage {
       ...(hasTouch ? [['Emulation.setTouchEmulationEnabled', { enabled: true }]] : []),
       ...(ignoreHTTPSErrors ? [['Security.setIgnoreCertificateErrors', { ignore: true }]] : []),
       ...(javaScriptEnabled === false ? [['Emulation.setScriptExecutionDisabled', { value: true }]] : []),
+      ...(bypassCSP ? [['Page.setBypassCSP', { enabled: true }]] : []),
+      ...(serviceWorkers === 'block' ? [['Page.addScriptToEvaluateOnNewDocument', { source: blockServiceWorkers }]] : []),
       ...(this.#geolocation ? [['Emulation.setGeolocationOverride', this.#geolocation]] : []),
     ];
   }
@@ -2446,10 +2529,42 @@ export class Locator {
     return state;
   }
 
-  #step(method, action) {
+  async #step(method, action, { signal } = {}) {
+    if (signal?.aborted) throw abortError(signal, 'The operation was aborted');
     const [selector] = this.selectors;
     const target = this.selectors.length === 1 && selector.kind === 'css' ? selector.query : this.selectors;
-    return this.page.trackStep('locator(' + JSON.stringify(target) + ').' + method + '()', action);
+    return this.page.trackStep('locator(' + JSON.stringify(target) + ').' + method + '()', async step => {
+      const scope = this.page.signal;
+      step.signal = signal && scope ? AbortSignal.any([scope, signal]) : signal ?? scope;
+      try { return await action(step); }
+      catch (error) { throw signal?.aborted && !scope?.aborted ? abortError(signal) : error; }
+    });
+  }
+
+  // Typing continues after the element has focus, so the timeout and the signal also cover the keys.
+  async #typing(method, { timeout = this.page.options.timeout, signal: aborted } = {}, action) {
+    return this.#step(method, async step => {
+      const ms = operationTimeout(timeout);
+      const type = async signal => {
+        await this.#find('focus', undefined, { timeout: ms }, step);
+        signal?.throwIfAborted();
+        await action(signal);
+        return true;
+      };
+      if (!ms) {
+        await type(step.signal);
+        return;
+      }
+      const controller = new AbortController();
+      const signal = step.signal ? AbortSignal.any([step.signal, controller.signal]) : controller.signal;
+      const deadline = performance.now() + ms;
+      try {
+        if (await within(type(signal), ms, step.signal) && performance.now() < deadline) return;
+        throw new TimeoutError('Timed out waiting for ' + step.label + (step.reason ? ': ' + step.reason : ''));
+      } finally {
+        controller.abort();
+      }
+    }, { signal: aborted });
   }
 
   #retry(probe, timeout, step) {
@@ -2457,20 +2572,25 @@ export class Locator {
       const state = this.#unique(await unlessNavigated(() => probe(remaining)) ?? { reason: 'page navigated' });
       step.reason = state.reason ?? (state.count === 0 ? 'element not found' : undefined);
       return step.reason === undefined ? state : undefined;
-    }, timeout, () => 'Timed out waiting for ' + step.label + ': ' + (step.reason ?? 'the page did not respond'), this.page.signal);
+    }, timeout, () => 'Timed out waiting for ' + step.label + ': ' + (step.reason ?? 'the page did not respond'), step.signal);
   }
 
-  #find(operation, value, { timeout = this.page.options.timeout, readKey } = {}, step) {
-    return this.#retry(() => this.inspect(operation, value, readKey ? { readKey } : undefined), timeout, step);
+  #find(operation, value, { timeout = this.page.options.timeout, readKey, force } = {}, step) {
+    return this.#retry(() => this.inspect(operation, value, { readKey, force }), timeout, step);
   }
 
   async #click(operation, value, { timeout = this.page.options.timeout, delay: hold = 0, clickCount = 1, button = 'left',
-    modifiers, position, trial = false } = {}, step) {
+    modifiers, position, trial = false, force = false, scroll } = {}, step) {
+    if (![undefined, 'auto', 'none'].includes(scroll)) throw new Error('scroll: expected one of (auto|none)');
     const mask = modifiers === undefined ? this.page.modifiers : modifierMask(modifiers);
     const deadline = hold && timeout ? performance.now() + timeout : Infinity;
     const hit = await this.#retry(async remaining => {
-      const state = await this.inspect(operation, value, { position, remaining: Number.isFinite(remaining) ? remaining : undefined });
+      const state = await this.inspect(operation, value, { position, force, scroll, remaining: Number.isFinite(remaining) ? remaining : undefined });
       if (!state.point) return state;
+      if (force) {
+        await this.page.mouse.move(state.point.x, state.point.y, { modifiers: mask });
+        return state;
+      }
       if (state.fastPipeline && !trial && operation !== 'hover' && hold === 0 && (clickCount === 1 || clickCount === 2)) {
         return state;
       }
@@ -2483,7 +2603,7 @@ export class Locator {
       return operation === 'hover' && moved.count === 0 ? state : moved;
     }, timeout, step);
     const { point, fastPipeline } = hit;
-    if (!point || trial || operation === 'hover') return;
+    if (!point || trial && !force || operation === 'hover') return;
     const { mouse } = this.page;
     if (fastPipeline && hold === 0 && (clickCount === 1 || clickCount === 2)) {
       await mouse.click(point.x, point.y, { button, clickCount, fastPipeline: true, modifiers: mask });
@@ -2492,14 +2612,14 @@ export class Locator {
     if (operation === 'click' && hold === 0 && clickCount === 1) {
       await mouse.downUp({ button, modifiers: mask });
     } else {
-      const timedOut = () => new Error('Timed out waiting for ' + step.label);
+      const timedOut = () => new TimeoutError('Timed out waiting for ' + step.label);
       for (let count = 1; count <= clickCount; count++) {
         if (performance.now() >= deadline) throw timedOut();
         await mouse.down({ button, clickCount: count, modifiers: mask });
         try {
           const remaining = deadline - performance.now();
           if (hold && remaining > 0) {
-            await delay(Math.min(hold, remaining), undefined, { signal: this.page.signal });
+            await delay(Math.min(hold, remaining), undefined, { signal: step.signal });
           }
           if (remaining <= 0 || hold >= remaining || performance.now() >= deadline) throw timedOut();
         } finally {
@@ -2509,8 +2629,8 @@ export class Locator {
     }
   }
 
-  click(options) { return this.#step('click', step => this.#click('click', undefined, options, step)); }
-  dblclick(options) { return this.#step('dblclick', step => this.#click('click', undefined, { ...options, clickCount: 2 }, step)); }
+  click(options) { return this.#step('click', step => this.#click('click', undefined, options, step), options); }
+  dblclick(options) { return this.#step('dblclick', step => this.#click('click', undefined, { ...options, clickCount: 2 }, step), options); }
   async dispatchEvent(type, eventInit, options) {
     await this.evaluate((el, { type, eventInit }) => {
       const win = el.ownerDocument.defaultView;
@@ -2532,18 +2652,18 @@ export class Locator {
     }, { type, eventInit }, options);
   }
 
-  hover(options) { return this.#step('hover', step => this.#click('hover', undefined, options, step)); }
+  hover(options) { return this.#step('hover', step => this.#click('hover', undefined, options, step), options); }
   focus(options) {
-    return this.#step('focus', async step => { await this.#find('focus', undefined, options, step); });
+    return this.#step('focus', async step => { await this.#find('focus', undefined, options, step); }, options);
   }
   boundingBox(options) { return this.#read('boundingBox', 'box', undefined, options); }
 
-  scrollIntoViewIfNeeded({ timeout = this.page.options.timeout } = {}) {
+  scrollIntoViewIfNeeded({ timeout = this.page.options.timeout, signal } = {}) {
     return this.#step('scrollIntoViewIfNeeded', async step => {
       const { objectId, sessionId } = await this.#element('element', undefined, timeout, step);
       try { await this.page.sendTo(sessionId, 'DOM.scrollIntoViewIfNeeded', { objectId }); }
       finally { await this.page.release(objectId, sessionId); }
-    });
+    }, { signal });
   }
 
   #element(operation, value, timeout, step) {
@@ -2554,27 +2674,25 @@ export class Locator {
       if (result.objectId) return result;
       this.#unique({ count: result.value });
       step.reason = 'element not found';
-    }, timeout, () => 'Timed out waiting for ' + step.label + ': ' + (step.reason ?? 'the page did not respond'), this.page.signal);
+    }, timeout, () => 'Timed out waiting for ' + step.label + ': ' + (step.reason ?? 'the page did not respond'), step.signal);
   }
 
-  #evaluate(method, fn, arg, timeout, byValue) {
+  #evaluate(method, fn, arg, { timeout = this.page.options.timeout, signal } = {}, byValue) {
     return this.#step(method, async step => {
       const element = await this.#element('element', undefined, timeout, step);
       try { return await callElement(this.page, element, fn, arg, byValue); }
       finally { await this.page.release(element.objectId, element.sessionId); }
-    });
+    }, { signal });
   }
 
-  evaluate(fn, arg, { timeout = this.page.options.timeout } = {}) { return this.#evaluate('evaluate', fn, arg, timeout, true); }
-  evaluateHandle(fn, arg, { timeout = this.page.options.timeout } = {}) {
-    return this.#evaluate('evaluateHandle', fn, arg, timeout, false);
-  }
+  evaluate(fn, arg, options) { return this.#evaluate('evaluate', fn, arg, options, true); }
+  evaluateHandle(fn, arg, options) { return this.#evaluate('evaluateHandle', fn, arg, options, false); }
 
-  elementHandle({ timeout = this.page.options.timeout } = {}) {
+  elementHandle({ timeout = this.page.options.timeout, signal } = {}) {
     return this.#step('elementHandle', async step => {
       const { frameId, sessionId, ...object } = await this.#element('element', undefined, timeout, step);
       return createHandle(this.page, this.page.frameById(frameId), sessionId, object);
-    });
+    }, { signal });
   }
 
   #elements() {
@@ -2596,9 +2714,9 @@ export class Locator {
     });
   }
 
-  setInputFiles(files, { timeout = this.page.options.timeout } = {}) {
+  setInputFiles(files, { timeout = this.page.options.timeout, signal } = {}) {
     return this.#step('setInputFiles', step =>
-      setFiles(this.page, files, value => this.#element('file-input', value, timeout, step)));
+      setFiles(this.page, files, value => this.#element('file-input', value, timeout, step)), { signal });
   }
   fill(value, options) {
     return this.#step('fill', async step => {
@@ -2607,57 +2725,23 @@ export class Locator {
       if (state.assigned) return;
       if (value) await this.page.keyboard.insertText(value);
       else await this.page.press('Backspace');
-    });
+    }, options);
   }
 
-  type(text, options) {
-    return this.#step('type', async step => {
-      await this.#find('focus', undefined, options, step);
-      await this.page.keyboard.type(text);
-    });
+  type(text, options) { return this.#typing('type', options, signal => this.page.keyboard.type(text, { delay: options?.delay, signal })); }
+  pressSequentially(text, options) {
+    return this.#typing('pressSequentially', options, signal => this.page.keyboard.type(text, { delay: options?.delay, signal }));
   }
-
-  pressSequentially(text, { delay, timeout = this.page.options.timeout } = {}) {
-    return this.#step('pressSequentially', async step => {
-      const ms = operationTimeout(timeout);
-      const type = async signal => {
-        await this.#find('focus', undefined, { timeout: ms }, step);
-        signal?.throwIfAborted();
-        await this.page.keyboard.type(text, { delay, signal });
-        return true;
-      };
-      const scope = this.page.signal;
-      if (!ms) {
-        await type(scope);
-        return;
-      }
-      const controller = new AbortController();
-      const signal = scope ? AbortSignal.any([scope, controller.signal]) : controller.signal;
-      const deadline = performance.now() + ms;
-      try {
-        if (await within(type(signal), ms, scope) && performance.now() < deadline) return;
-        throw new Error('Timed out waiting for ' + step.label + (step.reason ? ': ' + step.reason : ''));
-      } finally {
-        controller.abort();
-      }
-    });
-  }
-
-  press(key, options) {
-    return this.#step('press', async step => {
-      await this.#find('focus', undefined, options, step);
-      await this.page.press(key);
-    });
-  }
+  press(key, options) { return this.#typing('press', options, signal => this.page.pressKey(key, { delay: options?.delay, signal })); }
 
   #check(checked, options) {
     return this.#step(checked ? 'check' : 'uncheck', async step => {
       await this.#click('check', checked, options, step);
-      if (options?.trial) return;
+      if (options?.trial && !options.force) return;
       if ((await this.#find('read', undefined, { ...options, readKey: 'checked' }, step)).checked !== checked) {
         throw new Error('Click did not change the checked state');
       }
-    });
+    }, options);
   }
   check(options) { return this.#check(true, options); }
   uncheck(options) { return this.#check(false, options); }
@@ -2676,10 +2760,10 @@ export class Locator {
         throw new TypeError('Invalid option selector');
       });
       return (await this.#find('selectOption', criteria, options, step)).values;
-    });
+    }, options);
   }
   #read(method, key, attribute, options) {
-    return this.#step(method, async step => (await this.#find('read', attribute, { ...options, readKey: key }, step))[key]);
+    return this.#step(method, async step => (await this.#find('read', attribute, { ...options, readKey: key }, step))[key], options);
   }
   textContent(options) { return this.#read('textContent', 'text', undefined, options); }
   innerText(options) { return this.#read('innerText', 'innerText', undefined, options); }
@@ -2694,16 +2778,16 @@ export class Locator {
   async all() { return Array.from({ length: await this.count() }, (_, index) => this.nth(index)); }
   allTextContents() { return this.inspect('texts'); }
   async isVisible() { return this.#unique(await this.inspect('state')).visible; }
-  async waitFor({ state = 'visible', timeout = this.page.options.timeout } = {}) {
+  async waitFor({ state = 'visible', timeout = this.page.options.timeout, signal } = {}) {
     const predicates = {
       attached: result => result.count === 1, detached: result => result.count === 0,
       visible: result => result.visible, hidden: result => !result.visible,
     };
     if (!Object.hasOwn(predicates, state)) throw new Error('Unknown locator state: ' + state);
-    await this.#step('waitFor', () => poll(
+    await this.#step('waitFor', step => poll(
       async () => predicates[state](this.#unique(await this.inspect('state'))) || undefined,
-      timeout, 'Timed out waiting for locator to be ' + state, this.page.signal,
-    ));
+      timeout, 'Timed out waiting for locator to be ' + state, step.signal,
+    ), { signal });
   }
 }
 

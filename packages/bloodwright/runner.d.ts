@@ -114,7 +114,15 @@ export interface WebSocketRoute extends AsyncDisposable {
   close(options?: { code?: number; reason?: string }): Promise<void>;
   connectToServer(): WebSocketRoute;
 }
-export interface Tracing {
+export interface RequestTracing {
+  start(options?: { name?: string; title?: string; screenshots?: boolean; snapshots?: boolean; sources?: boolean; live?: boolean }): Promise<AsyncDisposable>;
+  startChunk(options?: { name?: string; title?: string }): Promise<AsyncDisposable>;
+  stopChunk(options?: { path?: string }): Promise<void>;
+  stop(options?: { path?: string }): Promise<void>;
+  group(name: string, options?: { location?: { file: string; line?: number; column?: number } }): Promise<AsyncDisposable>;
+  groupEnd(): Promise<void>;
+}
+export interface Tracing extends RequestTracing {
   startHar(path: string, options?: {
     content?: 'omit' | 'embed' | 'attach'; mode?: 'full' | 'minimal'; urlFilter?: string | RegExp; resourcesDir?: string;
   }): Promise<AsyncDisposable>;
@@ -941,6 +949,7 @@ export interface APIResponse extends ResponseMetadata, AsyncDisposable {
   dispose(): Promise<void>;
 }
 export interface APIRequestContext extends AsyncDisposable, Pick<BrowserContext, 'cookies' | 'addCookies' | 'clearCookies'> {
+  readonly tracing: RequestTracing;
   get(url: string | URL, options?: APIRequestOptions): Promise<APIResponse>;
   post(url: string | URL, options?: APIRequestOptions): Promise<APIResponse>;
   put(url: string | URL, options?: APIRequestOptions): Promise<APIResponse>;
@@ -1069,6 +1078,8 @@ export interface Browser extends AsyncDisposable, EventSource<{ context: Browser
   isConnected(): boolean;
   version(): string;
   newBrowserCDPSession(): Promise<CDPSession>;
+  startTracing(page?: Page, options?: { path?: string; screenshots?: boolean; categories?: string[] }): Promise<void>;
+  stopTracing(): Promise<Buffer>;
   /** Shares a browser that the test launched, so that `chromium.connect()` can use it. */
   bind(title: string, options?: { host?: string; port?: number; wsPath?: string }): Promise<{ endpoint: string }>;
   unbind(): Promise<void>;

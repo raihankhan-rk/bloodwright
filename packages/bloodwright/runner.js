@@ -31,6 +31,7 @@ import { logProtocol, observeContext, observePage } from './runner-observe.js';
 import { contextProxyParams } from './runner-proxy.js';
 import { WebSocketRoutes, webSocketSource } from './runner-websocket.js';
 import { APIRequestContext, createRequestContext, request } from './runner-request.js';
+import { Tracing } from './runner-tracing.js';
 import { applyStorageState, saveStorageState } from './runner-storage.js';
 import { withLocation } from './runner-location.js';
 import { addGitInfo } from './runner-git-info.js';
@@ -734,6 +735,7 @@ async function createRunnerContext(client, browserValue, settings, activeDownloa
   let offline = settings.offline || undefined, primary, touched = false;
   let closing, closeReason;
   let requestContext;
+  let tracing;
   let opened = 0;
   const restoredOrigins = new Set();
   const storageOrigins = () => new Set([...restoredOrigins, ...[...pages].flatMap(page => page.sessionInfo().origins)]);
@@ -749,6 +751,7 @@ async function createRunnerContext(client, browserValue, settings, activeDownloa
     if (settings.slowMo || settings.logger) observePage(page);
     pages.add(page);
     page.context = () => context;
+    page.getTracing = () => tracing;
     page.enableDownloads = () => {
       if (settings.noDefaults) return;
       activeDownloads.add(downloads);
@@ -768,6 +771,7 @@ async function createRunnerContext(client, browserValue, settings, activeDownloa
     });
   }
   const applySettings = page => Promise.all([
+    tracing?.addPage(page),
     ...recordings?.addPage(page) ?? [],
     ...(settings.recordVideo ? [page.screencast.startVideo(settings.recordVideo)] : []),
     ...[...scripts].map(script => script.install(page)),
@@ -818,7 +822,7 @@ async function createRunnerContext(client, browserValue, settings, activeDownloa
         addCookies: cookies => context.addCookies(cookies),
         clearCookies: options => context.clearCookies(options),
         userAgent: async () => (await client.send('Browser.getVersion')).userAgent,
-      }, () => getScope()?.signal);
+      }, () => getScope()?.signal, () => tracing);
     },
     async newPage() {
       assertOpen();
@@ -919,9 +923,11 @@ async function createRunnerContext(client, browserValue, settings, activeDownloa
       else await routes.route(options.url ?? '**/*', await (await import('./runner-har-router.js')).harHandler(path, options));
     },
     recordHar: async (path, options, page) => (await loadRecordings()).update(path, options, page),
-    tracing: {
-      startHar: async (path, options) => { assertOpen(); touched = true; return (await loadRecordings()).startHar(path, options); },
-      stopHar: async () => (await loadRecordings()).stopHar(),
+    get tracing() {
+      return tracing ??= Object.assign(new Tracing({ pages: livePages, settings }, () => { assertOpen(); touched = true; }), {
+        startHar: async (path, options) => { assertOpen(); touched = true; return (await loadRecordings()).startHar(path, options); },
+        stopHar: async () => (await loadRecordings()).stopHar(),
+      });
     },
     async clearPermissions() {
       assertOpen();
@@ -985,6 +991,7 @@ async function createRunnerContext(client, browserValue, settings, activeDownloa
       if (existing && !existing.closing) return browserValue.close({ reason });
       return closing ??= (async () => {
         await requestContext?.dispose();
+        await tracing?.stop();
         let harError;
         if (!isDisconnected?.()) await recordings?.saveAll().catch(error => { harError = error; });
         const videoResults = await Promise.allSettled([...pages].map(page => page.closeRecordings()));
@@ -1058,7 +1065,7 @@ async function createRunnerContext(client, browserValue, settings, activeDownloa
   // A reused context has its page from the start, as in Playwright.
   if (slot?.reuse) await context.newPage();
   return { context, browserContextId, client, remote,
-    canReuse: () => !closing && canReuseOptions(settings) && livePages().length > 0,
+    canReuse: () => !closing && !tracing?.active && canReuseOptions(settings) && livePages().length > 0,
     /** Ends this context but keeps its first page, and returns that page reset for the next context. */
     reuse() {
       const origins = [...storageOrigins()];

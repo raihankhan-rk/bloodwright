@@ -1872,6 +1872,7 @@ export class Page extends DirectPage {
     return this.#screencast ??= new Screencast(this, (method, params) => super.send(method, params));
   }
   video() { return this.#screencast?.video ?? null; }
+  traceScreencast(onFrame) { return this.screencast.trace(onFrame); }
   closeRecordings() { return this.#screencast?.close(); }
   get signal() { return this.getScope()?.signal; }
 
@@ -1879,7 +1880,10 @@ export class Page extends DirectPage {
     const pending = this.getScope()?.pendingSteps;
     const step = { label };
     pending?.add(step);
-    try { return await action(step); }
+    try {
+      const tracing = this.getTracing?.();
+      return await (tracing ? tracing.action(label, this, () => action(step)) : action(step));
+    }
     finally { pending?.delete(step); }
   }
 
@@ -2246,7 +2250,11 @@ export class Page extends DirectPage {
     this.announce('close', this, { contextEvent: 'pageclose' });
   }
 
-  evaluate(expression, arg) { return this.mainFrame().evaluate(expression, arg); }
+  evaluate(expression, arg) {
+    const tracing = this.getTracing?.();
+    if (!tracing?.active) return this.mainFrame().evaluate(expression, arg);
+    return tracing.action('page.evaluate()', this, () => this.mainFrame().evaluate(expression, arg));
+  }
 
   /** Evaluates out of reach of the page's own overrides. */
   async evaluateIsolated(fn, arg) {

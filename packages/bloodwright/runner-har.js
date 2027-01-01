@@ -44,7 +44,7 @@ function parseCookie(text) {
   return cookie;
 }
 
-function zip(files) {
+export function zip(files) {
   const parts = [], directory = [];
   let offset = 0, directorySize = 0;
   for (const [name, content] of files) {

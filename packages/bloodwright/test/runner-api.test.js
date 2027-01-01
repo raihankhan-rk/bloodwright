@@ -142,7 +142,7 @@ test('frame locators find and act inside positioned and nested same-origin frame
     import { expect, test } from '@playwright/test';
     test('frame locators', async ({ page }) => {
       await page.setContent('<main><iframe id="outer" style="margin:80px 0 0 120px;border:10px solid;width:380px;height:280px"></iframe>'
-        + '<iframe id="other"></iframe></main><iframe id="opaque" sandbox></iframe>');
+        + '<iframe id="other"></iframe></main><iframe id="opaque"></iframe>');
       await page.evaluate(() => {
         const outer = document.querySelector('#outer').contentDocument;
         outer.body.innerHTML = '<label>Name <input placeholder="Name here"></label>'
@@ -161,7 +161,7 @@ test('frame locators find and act inside positioned and nested same-origin frame
       await page.evaluate(() => new Promise(resolve => {
         const frame = document.querySelector('#opaque');
         frame.onload = resolve;
-        frame.srcdoc = '<button>Opaque</button>';
+        frame.src = 'data:text/html,<button>Opaque</button>';
       }));
       const outer = page.frameLocator('#outer');
       const save = outer.getByRole('button', { name: 'Save' });

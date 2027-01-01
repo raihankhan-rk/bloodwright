@@ -72,7 +72,8 @@ export class StepLog {
     return step && !step.isOver ? step : this.#phases.at(-1);
   }
 
-  attach(attachment, step) { this.#send.attach({ stepId: step?.id ?? this.#current()?.id, attachment }); }
+  /** Without `step`, the attachment belongs to the open step; with null, to the test only. */
+  attach(attachment, step = this.#current()) { this.#send.attach({ stepId: step?.id, attachment }); }
 
   /** Runs `body` as a step. */
   async run(details, body) {

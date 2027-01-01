@@ -1677,7 +1677,7 @@ async function executeWorker(jobs, options, slot, shutdown, report, shared) {
     const path = info.outputPath('error-context.md');
     await mkdir(info.outputDir, { recursive: true });
     await writeFile(path, content);
-    info.addAttachment({ name: 'error-context', contentType: 'text/markdown', path });
+    info.addAttachment({ name: 'error-context', contentType: 'text/markdown', path }, null);
   }
   /** Ends the suites of `groups` that `isOver` selects, inner ones first. */
   async function endSuites(entry, info, isOver) {

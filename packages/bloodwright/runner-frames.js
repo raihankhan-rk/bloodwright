@@ -112,7 +112,7 @@ function splitFrameSegments(selectors) {
   let current = [];
   for (const selector of selectors) {
     if (selector.kind === 'frame') {
-      segments.push(current);
+      segments.push(Object.assign(current, { frameId: selector.id }));
       current = [];
     } else {
       current.push(selector);
@@ -195,10 +195,22 @@ export async function inspectAcrossFrames(page, args, { returnByValue = true, us
     return value;
   }
 
+  /** An array in the page that holds only the element of a known frame, as the 'elements' operation returns it. */
+  async function frameOwner({ sessionId }, frameId) {
+    const { backendNodeId } = await page.sendTo(sessionId, 'DOM.getFrameOwner', { frameId });
+    const { object } = await page.sendTo(sessionId, 'DOM.resolveNode', { backendNodeId });
+    try {
+      const { result } = await page.sendTo(sessionId, 'Runtime.callFunctionOn', {
+        objectId: object.objectId, functionDeclaration: 'function () { return [this]; }',
+      });
+      return result;
+    } finally { void page.release(object.objectId, sessionId); }
+  }
+
   async function stepIntoFrames(parentCtx, prefixSelectors, oopifs) {
     let arrayRes;
     try {
-      arrayRes = await evalInspect(parentCtx, { selectors: prefixSelectors, operation: 'elements' }, {
+      arrayRes = prefixSelectors.frameId ? await frameOwner(parentCtx, prefixSelectors.frameId) : await evalInspect(parentCtx, { selectors: prefixSelectors, operation: 'elements' }, {
         byValue: false, gesture: false,
       });
     } catch (error) {

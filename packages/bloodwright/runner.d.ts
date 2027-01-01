@@ -344,6 +344,34 @@ export class Frame {
   waitForFunction<Result, Arg = undefined>(
     fn: string | ((arg: Unboxed<Arg>) => Result), arg?: Arg, options?: Timed & { polling?: number | 'raf' }
   ): Promise<HandleFor<Result>>;
+  frameElement(): Promise<ElementHandle>;
+  title(): Promise<string>;
+  waitForTimeout(timeout: number): Promise<void>;
+  locator: Locator['locator'];
+  frameLocator: Locator['frameLocator'];
+  getByRole: Locator['getByRole'];
+  getByText: Locator['getByText'];
+  getByLabel: Locator['getByLabel'];
+  getByPlaceholder: Locator['getByPlaceholder'];
+  getByTestId: Locator['getByTestId'];
+  click(selector: string, options?: Parameters<Locator['click']>[0] & { strict?: boolean }): ReturnType<Locator['click']>;
+  dblclick(selector: string, options?: Parameters<Locator['dblclick']>[0] & { strict?: boolean }): ReturnType<Locator['dblclick']>;
+  hover(selector: string, options?: Parameters<Locator['hover']>[0] & { strict?: boolean }): ReturnType<Locator['hover']>;
+  focus(selector: string, options?: Parameters<Locator['focus']>[0] & { strict?: boolean }): ReturnType<Locator['focus']>;
+  check(selector: string, options?: Parameters<Locator['check']>[0] & { strict?: boolean }): ReturnType<Locator['check']>;
+  uncheck(selector: string, options?: Parameters<Locator['uncheck']>[0] & { strict?: boolean }): ReturnType<Locator['uncheck']>;
+  textContent(selector: string, options?: Parameters<Locator['textContent']>[0] & { strict?: boolean }): ReturnType<Locator['textContent']>;
+  innerText(selector: string, options?: Parameters<Locator['innerText']>[0] & { strict?: boolean }): ReturnType<Locator['innerText']>;
+  innerHTML(selector: string, options?: Parameters<Locator['innerHTML']>[0] & { strict?: boolean }): ReturnType<Locator['innerHTML']>;
+  inputValue(selector: string, options?: Parameters<Locator['inputValue']>[0] & { strict?: boolean }): ReturnType<Locator['inputValue']>;
+  fill(selector: string, value: string, options?: Parameters<Locator['fill']>[1] & { strict?: boolean }): ReturnType<Locator['fill']>;
+  type(selector: string, text: string, options?: Parameters<Locator['type']>[1] & { strict?: boolean }): ReturnType<Locator['type']>;
+  press(selector: string, key: string, options?: Parameters<Locator['press']>[1] & { strict?: boolean }): ReturnType<Locator['press']>;
+  selectOption(selector: string, values: SelectOption | readonly SelectOption[], options?: Parameters<Locator['selectOption']>[1] & { strict?: boolean }): ReturnType<Locator['selectOption']>;
+  setInputFiles(selector: string, files: Parameters<Locator['setInputFiles']>[0], options?: Parameters<Locator['setInputFiles']>[1] & { strict?: boolean }): ReturnType<Locator['setInputFiles']>;
+  getAttribute(selector: string, name: string, options?: Parameters<Locator['getAttribute']>[1] & { strict?: boolean }): ReturnType<Locator['getAttribute']>;
+  dispatchEvent(selector: string, type: string, eventInit?: Record<string, unknown>, options?: Parameters<Locator['dispatchEvent']>[2] & { strict?: boolean }): ReturnType<Locator['dispatchEvent']>;
+  isVisible(selector: string, options?: Timed & { strict?: boolean }): Promise<boolean>;
 }
 
 /** The type that a page function gets for an argument, in which each handle becomes its object. */

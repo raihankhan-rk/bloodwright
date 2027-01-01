@@ -118,7 +118,6 @@ The tests in Playwright's `tests/page` were bundled outside its repository. Of 2
 ## How each API was checked
 
 - **Supported** means every check passes, **partial** means some do, **missing** means none do.
-- **No check yet:** `ConnectOverCDPOptions.isLocal` counts as missing until someone finds an effect that a check can see.
 - **Signature only:** a few checks for interactive or rare APIs, such as `Debugger.next`, only prove that the method exists.
 - **Left out of the counts:** Android and Electron methods, plain data fields and the single device names.
 

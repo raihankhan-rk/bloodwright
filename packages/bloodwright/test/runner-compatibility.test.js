@@ -351,7 +351,7 @@ test('setTimeout replaces the active deadline and updates only the active test i
     });
     test('next', ({}, info) => expect(info.timeout).toBe(150));
   `, '', ['--timeout', '150']), error => {
-    assert.match(error.stderr, /Timed out after 20 ms/);
+    assert.match(error.stderr, /Test timeout of 20ms exceeded/);
     assert.match(error.stdout, /2 passed, 1 failed, 0 skipped/);
     return true;
   });

@@ -3,7 +3,7 @@ import { createReadStream, mkdirSync, mkdtempSync } from 'node:fs';
 import { copyFile, mkdir, readFile, rm, stat } from 'node:fs/promises';
 import inspector from 'node:inspector';
 import { tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { inspect as formatValue, isDeepStrictEqual } from 'node:util';
 import { DirectPage, modifierMask, navigationWaitUntil } from './direct-session.js';
@@ -11,6 +11,7 @@ import { operationTimeout } from './launcher.js';
 import { matchesAriaSnapshot, parseAriaSnapshot } from './runner-aria.js';
 import { debuggable, subtitle } from './runner-debugger.js';
 import { closedMessage, manageListeners, TimeoutError, waitForEvent } from './runner-events.js';
+import { mimeType } from './runner-mime.js';
 import { PageRoutes } from './runner-route.js';
 import { userAgentMetadata } from './runner-emulation.js';
 import { answerBinding, bindingChannel, disposable, installBinding } from './runner-bindings.js';
@@ -403,61 +404,6 @@ async function inspect({ selectors, operation, value, remaining, previous, motio
       || normalize(el.getAttribute('aria-label'));
   };
   const label = el => ariaLabel(el) || [...(el.labels ?? [])].map(labelText).join(' ');
-  const authorName = el => ariaLabel(el) || normalize(el.getAttribute('title'));
-  const authorNamedRoles = new Set([
-    'region', 'navigation', 'main', 'complementary', 'banner', 'contentinfo', 'form', 'search', 'dialog', 'alertdialog',
-  ]);
-  const accessibleName = (el, role) => {
-    if (authorNamedRoles.has(role)) return authorName(el);
-    if (role === 'group' && el.tagName === 'FIELDSET') {
-      const legend = el.querySelector(':scope > legend');
-      return ariaLabel(el) || (legend ? normalize(labelText(legend)) : '') || normalize(el.title);
-    }
-    const labeled = normalize(label(el));
-    if (labeled) return labeled;
-    if (el.matches('textarea,input:not([type=button],[type=submit],[type=reset],[type=image],[type=hidden])')) {
-      return normalize(el.title) || normalize(el.getAttribute('placeholder'));
-    }
-    return el.getAttribute('alt') || labelText(el) || el.title;
-  };
-  const roles = {
-    A: 'link', AREA: 'link', BUTTON: 'button', LI: 'listitem', UL: 'list', OL: 'list', DL: 'list',
-    DT: 'term', DD: 'definition', TEXTAREA: 'textbox', OPTION: 'option', OUTPUT: 'status',
-    TABLE: 'table', TR: 'row', TD: 'cell', TH: 'columnheader', IMG: 'img', NAV: 'navigation',
-    MAIN: 'main', ARTICLE: 'article', ASIDE: 'complementary', DIALOG: 'dialog', SEARCH: 'search', FIELDSET: 'group',
-    SUMMARY: 'button', PROGRESS: 'progressbar', METER: 'meter', HR: 'separator',
-  };
-  function role(el) {
-    const explicit = el.getAttribute('role')?.trim().split(/\s+/)[0];
-    if (explicit) return explicit;
-    if (/^H[1-6]$/.test(el.tagName)) return 'heading';
-    if (el.tagName === 'SECTION' || el.tagName === 'FORM') {
-      return authorName(el) ? (el.tagName === 'SECTION' ? 'region' : 'form') : 'generic';
-    }
-    if (el.tagName === 'FOOTER' || el.tagName === 'HEADER') {
-      return el.parentElement?.closest('article, aside, main, nav, section, [role="article"], [role="complementary"], [role="main"], [role="navigation"], [role="region"]')
-        ? 'generic' : el.tagName === 'FOOTER' ? 'contentinfo' : 'banner';
-    }
-    if (el.matches('a:not([href]),area:not([href])')) return;
-    if (el.tagName === 'SELECT') return el.multiple || el.size > 1 ? 'listbox' : 'combobox';
-    if (el.tagName === 'INPUT') {
-      if (['button', 'submit', 'reset', 'image'].includes(el.type)) return 'button';
-      if (['checkbox', 'radio'].includes(el.type)) return el.type;
-      if (el.type === 'range') return 'slider';
-      if (el.type === 'number') return 'spinbutton';
-      if (['text', 'email', 'tel', 'url', 'search'].includes(el.type)) {
-        return el.list ? 'combobox' : el.type === 'search' ? 'searchbox' : 'textbox';
-      }
-      return;
-    }
-    return roles[el.tagName];
-  }
-  function ariaLevel(el) {
-    const [, native] = /^H([1-6])$/.exec(el.tagName) ?? [];
-    if (native) return Number(native);
-    const level = ['heading', 'listitem', 'row', 'treeitem'].includes(role(el)) ? Number(el.getAttribute('aria-level')) : 0;
-    return Number.isInteger(level) && level > 0 ? level : 0;
-  }
   // Content that the browser skips, as in a closed details element, can still have a size and visible styles.
   const skipped = el => !Element.prototype.checkVisibility.call(el);
   function visible(el) {
@@ -466,17 +412,6 @@ async function inspect({ selectors, operation, value, remaining, previous, motio
       return styleOf(node).visibility === 'visible' && rect.width > 0 && rect.height > 0 && !skipped(node);
     };
     return (frame ? frame.visible : true) && visibleRect(el) && frameChain(el).every(visibleRect);
-  }
-  function ariaHidden(el) {
-    if (frame?.ariaHidden) return true;
-    for (const node of [el, ...frameChain(el)]) {
-      if (node.closest('[aria-hidden="true"]') || styleOf(node).visibility !== 'visible') return true;
-      for (let parent = node; parent; parent = parent.parentElement) {
-        if (styleOf(parent).display === 'none') return true;
-      }
-    }
-    // As in Playwright, options count even while their select shows only one. display: contents has no box to check.
-    return !el.matches('select *') && styleOf(el).display !== 'contents' && skipped(el);
   }
   const enabled = el => !el.matches(':disabled') && !el.closest('[aria-disabled="true"]');
   const checked = el => el.matches(':checked') || el.getAttribute('aria-checked') === 'true';
@@ -509,7 +444,8 @@ async function inspect({ selectors, operation, value, remaining, previous, motio
     el = controlOf(el);
     if (state === 'enabled') return enabled(el);
     if (state === 'disabled') return !enabled(el);
-    const elementRole = role(el);
+    // Of the elements below, only these two have an implicit role that the lists contain.
+    const elementRole = el.getAttribute('role')?.trim().split(/\s+/)[0] || { OPTION: 'option', TH: 'columnheader' }[el.tagName];
     if (state === 'checked') {
       if (el.matches('input:is([type=checkbox],[type=radio])')) return el.checked;
       if (!['checkbox', 'menuitemcheckbox', 'option', 'radio', 'switch', 'menuitemradio', 'treeitem'].includes(elementRole)) {
@@ -559,14 +495,13 @@ async function inspect({ selectors, operation, value, remaining, previous, motio
     }
     let nodes = [root];
     for (const selector of selectors) {
-      const { kind, query, index, name, includeHidden, level } = selector;
+      const { kind, query, index, negate = false } = selector;
       if (kind === 'element') {
         if (operation === 'state' && selectors.length > 1 && !element.isConnected) throw detached();
         if (selectors.length > 1 && !element.querySelectorAll) throw new Error('Node is not queryable.');
         nodes = [root = element];
-      }
-      else if (kind === 'or') {
-        nodes = [...new Set([...nodes, ...select(query)])].sort((a, b) => {
+      } else if (kind === 'or') {
+        nodes = [...new Set([...nodes, ...select(query, root)])].sort((a, b) => {
           if (a === b) return 0;
           if (a.ownerDocument !== b.ownerDocument) {
             const aPath = [...frameChain(a).reverse(), a], bPath = [...frameChain(b).reverse(), b];
@@ -577,13 +512,20 @@ async function inspect({ selectors, operation, value, remaining, previous, motio
           }
           return a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1;
         });
+      } else if (kind === 'and') {
+        const others = new Set(select(query, root));
+        nodes = nodes.filter(el => others.has(el));
+      } else if (kind === 'chain') {
+        nodes = [...new Set(nodes.flatMap(el => select(query, el)))];
+      } else if (kind === 'has') {
+        nodes = nodes.filter(el => select(query, el).length > 0 !== negate);
       } else if (kind === 'nth') {
         const node = nodes.at(index);
         nodes = node ? [node] : [];
       } else if (kind === 'visible') {
         nodes = nodes.filter(visible);
       } else if (kind === 'filter') {
-        nodes = nodes.filter(el => match(assertionText(el), query));
+        nodes = nodes.filter(el => match(assertionText(el), query) !== negate);
       } else if (kind === 'css') {
         nodes = queryCSS(selector, nodes, root);
       } else if (kind === 'engine') {
@@ -605,9 +547,6 @@ async function inspect({ selectors, operation, value, remaining, previous, motio
         });
       } else {
         nodes = [...new Set(nodes.flatMap(el => queryOpenRoots(el, '*')))].filter(el => {
-          if (kind === 'role') return role(el) === query && (includeHidden || !ariaHidden(el))
-            && (level === undefined || ariaLevel(el) === level)
-            && (!name || match(accessibleName(el, query), name));
           if (kind === 'label') return match(label(el), query) && (el.labels?.length
             || el.hasAttribute('aria-label') || el.hasAttribute('aria-labelledby'));
           if (kind === 'placeholder') return el.hasAttribute('placeholder') && match(el.getAttribute('placeholder'), query);
@@ -1236,11 +1175,13 @@ function selectorError(steps) {
     if (kind === 'invalid') return query;
     const unknown = names.find(name => !builtInEngines.has(name) && !customEngines.has(name));
     if (unknown !== undefined) return new Error('Unknown engine "' + unknown + '" while parsing selector ' + query);
-    const nested = kind === 'or' && selectorError(query);
+    if (!Array.isArray(query)) continue;
+    if (kind !== 'or' && query.some(step => step.kind === 'frame')) return new Error('Frame locators are not allowed inside composite locators');
+    const nested = selectorError(query);
     if (nested) return nested;
   }
 }
-const inMainWorld = steps => steps.some(({ kind, query, names = [] }) => kind === 'or' ? inMainWorld(query)
+const inMainWorld = steps => steps.some(({ query, names = [] }) => Array.isArray(query) ? inMainWorld(query)
   : names.some(name => customEngines.get(name)?.contentScript === false));
 
 /** Applies the locateOnlyVisible option: hidden elements are dropped before nth() and from the result. */
@@ -1274,6 +1215,19 @@ function compileSelector(selector) {
     const plain = part.body.length === 1 && simples.length === 1 && !simples[0].selector.functions.length;
     return { kind: 'css', query: part.source, capture, ...(!plain && { part, native: isNative(part.body) }) };
   });
+}
+
+const attributeValue = (value, exact) => {
+  if (typeof value === 'string') return '"' + value.replace(/["\\]/g, '\\$&') + '"' + (exact ? 's' : 'i');
+  return value.unicode || value.unicodeSets ? String(value)
+    : String(value).replace(/(^|[^\\])(\\\\)*(["'`])/g, '$1$2\\$3').replace(/>>/g, '\\>\\>');
+};
+
+function roleSelector(role, { exact, includeHidden, name, description, ...options } = {}) {
+  const text = value => value === undefined ? undefined : attributeValue(value, exact);
+  const attributes = { ...options, 'include-hidden': includeHidden, name: text(name), description: text(description) };
+  return 'internal:role=' + role + ['checked', 'disabled', 'selected', 'expanded', 'include-hidden', 'level', 'name', 'description', 'pressed']
+    .filter(key => attributes[key] !== undefined).map(key => '[' + key + '=' + attributes[key] + ']').join('');
 }
 
 const buttonBits = { left: 1, right: 2, middle: 4 };
@@ -1380,6 +1334,16 @@ async function setFiles(page, files, getElement, release = true) {
     const entries = await Promise.all(paths.map(path => stat(path)));
     directory = entries.some(entry => entry.isDirectory());
     if (directory && paths.length > 1) throw new Error('Expected a single directory path');
+    if (page.remoteFiles && !directory) {
+      if (entries.reduce((total, { size }) => total + size, 0) >= 50 * 1024 * 1024) {
+        throw new Error('Cannot transfer files larger than 50Mb to a browser not co-located with the server');
+      }
+      payloads = await Promise.all(paths.map(async (path, i) => ({
+        name: basename(path), mimeType: mimeType(path),
+        base64: await readFile(path, 'base64'), lastModified: entries[i].mtimeMs,
+      })));
+      paths = undefined;
+    }
   } else {
     payloads = items.map(item => {
       if (typeof item?.name !== 'string' || typeof item.mimeType !== 'string' || !Buffer.isBuffer(item.buffer)) {
@@ -1394,9 +1358,9 @@ async function setFiles(page, files, getElement, release = true) {
     if (paths) await page.sendTo(sessionId, 'DOM.setFileInputFiles', { files: paths, objectId });
     else await callElement(page, target, (input, payloads) => {
       const transfer = new DataTransfer();
-      for (const { name, mimeType, base64 } of payloads) {
+      for (const { name, mimeType, base64, lastModified } of payloads) {
         const bytes = Uint8Array.from(atob(base64), char => char.charCodeAt(0));
-        transfer.items.add(new File([bytes], name, { type: mimeType }));
+        transfer.items.add(new File([bytes], name, { type: mimeType, ...lastModified === undefined ? {} : { lastModified } }));
       }
       input.files = transfer.files;
       input.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
@@ -1541,6 +1505,7 @@ export class Page extends DirectPage {
   #isoWorld = '__bw_iso_' + randomBytes(5).toString('hex');
   #isoInstalled = false;
   #isoContextId;
+  #enginesContextId;
   #isoCreating;
   #frameContexts = new Map();
   #childFrames = new Map();
@@ -1884,9 +1849,10 @@ export class Page extends DirectPage {
     try {
       const viewport = options.viewport === undefined ? { width: 1280, height: 720 } : options.viewport;
       page.#viewport = viewport && { width: viewport.width, height: viewport.height };
-      const commands = [['Runtime.enable', {}], ['Network.enable', {}], ['Log.enable', {}], ['Emulation.setFocusEmulationEnabled', { enabled: true }]];
+      const commands = [['Runtime.enable', {}], ['Network.enable', {}], ['Log.enable', {}], ...options.noDefaults ? [] : [['Emulation.setFocusEmulationEnabled', { enabled: true }]]];
       if (viewport) commands.push(['Emulation.setDeviceMetricsOverride', page.metrics(viewport)]);
-      page.media = contextMedia(options);
+      page.remoteFiles = options.remoteFiles;
+      page.media = options.noDefaults ? {} : contextMedia(options);
       if (Object.keys(page.media).length) {
         commands.push(['Emulation.setEmulatedMedia', mediaParams(page.media)]);
       }
@@ -2270,6 +2236,12 @@ export class Page extends DirectPage {
     }
   }
 
+  #installIsoEngines(contextId) {
+    return this.send('Runtime.evaluate', {
+      contextId, expression: '(' + installEngines() + ').call(globalThis.__bwInspect)', returnByValue: true,
+    });
+  }
+
   async #inspect(args, { returnByValue = true, userGesture = true } = {}) {
     const payload = { ...args, engineCount: customEngines.size,
       ...(this.options.locateOnlyVisible && { selectors: onlyVisible(args.selectors) }),
@@ -2287,6 +2259,11 @@ export class Page extends DirectPage {
         if (contextId === undefined) {
           try { contextId = await this.#ensureIsoContext(); }
           catch { break; }
+        }
+        // Sent ahead of the query so that the first one in a document costs no extra round trips.
+        if (contextId !== this.#enginesContextId && args.selectors.some(({ kind }) => kind === 'engine')) {
+          this.#enginesContextId = contextId;
+          this.#installIsoEngines(contextId).catch(() => {});
         }
         let response;
         try {
@@ -2313,9 +2290,7 @@ export class Page extends DirectPage {
           continue;
         }
         if (val === needsEngines) {
-          const installed = await this.send('Runtime.evaluate', {
-            contextId, expression: '(' + installEngines() + ').call(globalThis.__bwInspect)', returnByValue: true,
-          });
+          const installed = await this.#installIsoEngines(contextId);
           if (installed.exceptionDetails) throw thrown(installed.exceptionDetails);
           attempt--;
           continue;
@@ -2823,20 +2798,28 @@ export class Locator {
   first() { return this.nth(0); }
   last() { return this.nth(-1); }
   nth(index) { return this.#add('nth', undefined, { index }); }
-  or(other) {
-    if (!(other instanceof Locator) || other.page !== this.page) throw new Error('Locator.or() requires locators on the same page');
-    return this.#add('or', other.selectors);
+  #steps(other, what) {
+    if (!(other instanceof Locator) || other.page !== this.page) throw new Error(what + ' must belong to the same frame.');
+    return other.selectors;
   }
-  filter({ hasText } = {}) { return hasText === undefined ? this : this.#add('filter', textQuery(hasText)); }
+  or(other) { return this.#add('or', this.#steps(other, 'Locators')); }
+  and(other) { return this.#add('and', this.#steps(other, 'Locators')); }
+  filter({ hasText, hasNotText, has, hasNot, visible } = {}) {
+    let located = this;
+    if (hasText) located = located.#add('filter', textQuery(hasText));
+    if (hasNotText) located = located.#add('filter', textQuery(hasNotText), { negate: true });
+    if (has) located = located.#add('has', this.#steps(has, 'Inner "has" locator'));
+    if (hasNot) located = located.#add('has', this.#steps(hasNot, 'Inner "hasNot" locator'), { negate: true });
+    return visible === undefined ? located : located.locator('visible=' + (visible ? 'true' : 'false'));
+  }
   locator(selector, options) {
-    const located = new Locator(this.page, [...this.selectors, ...compileSelector(selector)]);
-    return options === undefined ? located : located.filter(options);
+    const located = selector instanceof Locator ? this.#add('chain', this.#steps(selector, 'Locators'))
+      : new Locator(this.page, [...this.selectors, ...compileSelector(selector)]);
+    return options ? located.filter(options) : located;
   }
   frameLocator(selector) { return this.locator(selector).contentFrame(); }
   contentFrame() { return new FrameLocator(this.page, this.selectors); }
-  getByRole(role, { name, exact, includeHidden, level } = {}) {
-    return this.#add('role', role, { name: name === undefined ? undefined : textQuery(name, exact), includeHidden, level });
-  }
+  getByRole(role, options) { return this.locator(roleSelector(role, options)); }
   getByLabel(text, { exact } = {}) { return this.#add('label', textQuery(text, exact)); }
   getByText(text, { exact } = {}) { return this.#add('text', textQuery(text, exact)); }
   getByPlaceholder(text, { exact } = {}) { return this.#add('placeholder', textQuery(text, exact)); }

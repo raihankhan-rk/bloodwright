@@ -1,3 +1,4 @@
+import type { ChildProcess } from 'node:child_process';
 import type { EventEmitter } from 'node:events';
 import type { Readable } from 'node:stream';
 import type { LaunchOptions } from './direct.js';
@@ -11,10 +12,16 @@ type SelectOption = string | { value?: string; label?: string; index?: number };
 type SelectOptions = SelectOption | ElementHandle | readonly SelectOption[] | readonly ElementHandle[] | null;
 interface FilePayload { name: string; mimeType: string; buffer: Buffer }
 
+interface LocatorFilter { has?: Locator; hasNot?: Locator; hasText?: Text; hasNotText?: Text; visible?: boolean }
+interface RoleOptions extends TextOptions {
+  checked?: boolean; description?: Text; disabled?: boolean; expanded?: boolean; includeHidden?: boolean;
+  level?: number; name?: Text; pressed?: boolean; selected?: boolean;
+}
+
 interface Finders {
-  locator(selector: string, options?: { hasText?: Text }): Locator;
+  locator(selector: string | Locator, options?: LocatorFilter): Locator;
   frameLocator(selector: string): FrameLocator;
-  getByRole(role: string, options?: TextOptions & { name?: Text; includeHidden?: boolean; level?: number }): Locator;
+  getByRole(role: string, options?: RoleOptions): Locator;
   getByLabel(text: Text, options?: TextOptions): Locator;
   getByText(text: Text, options?: TextOptions): Locator;
   getByPlaceholder(text: Text, options?: TextOptions): Locator;
@@ -568,7 +575,8 @@ export class Locator implements Finders {
   last(): Locator;
   nth(index: number): Locator;
   or(other: Locator): Locator;
-  filter(options: { hasText: Text }): Locator;
+  filter(options?: LocatorFilter): Locator;
+  and(other: Locator): Locator;
   click(options?: LocatorPointerOptions & MouseOptions & { delay?: number }): Promise<void>;
   dblclick(options?: LocatorPointerOptions & { button?: MouseButton; delay?: number }): Promise<void>;
   dispatchEvent(type: string, eventInit?: Record<string, unknown>, options?: ActionOptions): Promise<void>;
@@ -912,6 +920,20 @@ export interface Coverage {
   startCSSCoverage(options?: { resetOnNavigation?: boolean }): Promise<void>;
   stopCSSCoverage(): Promise<{ url: string; text?: string; ranges: { start: number; end: number }[] }[]>;
 }
+export interface VirtualCredential {
+  id: string;
+  rpId: string;
+  userHandle: string;
+  privateKey: string;
+  publicKey: string;
+  signCount: number;
+}
+export interface Credentials {
+  install(): Promise<void>;
+  create(rpId: string, options?: Partial<Omit<VirtualCredential, 'rpId'>>): Promise<VirtualCredential>;
+  get(options?: { id?: string; rpId?: string }): Promise<VirtualCredential[]>;
+  delete(id: string): Promise<void>;
+}
 export interface Debugger {
   pausedDetails(): { location: { file: string; line?: number; column?: number }; title: string } | null;
   requestPause(): Promise<void>;
@@ -954,9 +976,21 @@ export interface Browser extends AsyncDisposable, EventSource<{ context: Browser
   isConnected(): boolean;
   version(): string;
   newBrowserCDPSession(): Promise<CDPSession>;
+  /** Shares a browser that the test launched, so that `chromium.connect()` can use it. */
+  bind(title: string, options?: { host?: string; port?: number; wsPath?: string }): Promise<{ endpoint: string }>;
+  unbind(): Promise<void>;
   close(options?: { reason?: string }): Promise<void>;
   newContext(options?: Omit<RunnerUseOptions, 'headless' | 'launchOptions' | 'channel'>): Promise<BrowserContext>;
   newPage(options?: Omit<RunnerUseOptions, 'headless' | 'launchOptions' | 'channel'>): Promise<Page>;
+}
+export type BrowserLaunchOptions = NonNullable<RunnerUseOptions['launchOptions']> & Pick<RunnerUseOptions, 'channel'>;
+export interface ConnectOptions { headers?: Record<string, string>; slowMo?: number; timeout?: number }
+export interface ConnectOverCDPOptions extends ConnectOptions { artifactsDir?: string; isLocal?: boolean; noDefaults?: boolean }
+export interface BrowserServer extends EventEmitter, AsyncDisposable {
+  process(): ChildProcess;
+  wsEndpoint(): string;
+  close(): Promise<void>;
+  kill(): Promise<void>;
 }
 export interface AttachedBrowser extends Browser {
   /** Closes owned contexts and detaches from the external browser. */
@@ -971,9 +1005,16 @@ export interface RunnerLaunchOptions extends Pick<LaunchOptions, 'headless' | 'e
 }
 export const chromium: BrowserType & {
   name(): 'chromium';
-  launch(options?: RunnerLaunchOptions): Promise<AttachedBrowser>;
+  launch(options?: RunnerLaunchOptions & BrowserLaunchOptions): Promise<AttachedBrowser>;
+  executablePath(): string;
+  launchPersistentContext(userDataDir: string, options?: RunnerLaunchOptions & BrowserLaunchOptions & Omit<RunnerUseOptions, 'launchOptions' | 'channel'>): Promise<BrowserContext>;
+  launchServer(options?: RunnerLaunchOptions & BrowserLaunchOptions & { host?: string; port?: number; wsPath?: string }): Promise<BrowserServer>;
+  /** Connects to a browser that `launchServer()` or `browser.bind()` shares. It cannot connect to a Playwright server. */
+  connect(endpoint: string, options?: ConnectOptions): Promise<Browser>;
+  connect(options: ConnectOptions & { wsEndpoint: string }): Promise<Browser>;
   /** Attaches to an explicit HTTP(S) discovery URL or browser-level WS(S) endpoint. */
-  connectOverCDP(endpoint: string, options?: { timeout?: number }): Promise<AttachedBrowser>;
+  connectOverCDP(endpoint: string, options?: ConnectOverCDPOptions): Promise<AttachedBrowser>;
+  connectOverCDP(options: ConnectOverCDPOptions & { endpointURL: string }): Promise<AttachedBrowser>;
 };
 /** The value of the `playwright` fixture. */
 export interface PlaywrightLibrary {
@@ -994,6 +1035,7 @@ export interface BrowserContext extends Bindings, Routing, AsyncDisposable, Even
   backgroundPages(): Page[];
   serviceWorkers(): Worker[];
   readonly debugger: Debugger;
+  readonly credentials: Credentials;
   newPage(): Promise<Page>;
   pages(): Page[];
   isClosed(): boolean;

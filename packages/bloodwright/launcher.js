@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { constants } from 'node:fs';
+import { accessSync, constants } from 'node:fs';
 import { access, mkdir, mkdtemp, readdir, readFile, realpath, rm, stat } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
@@ -168,6 +168,20 @@ export async function discoverBrowser({ engine = 'auto', executablePath, channel
         if (await isExecutable(local)) return { executablePath: local, engine: kind };
       }
     }
+  }
+  throw new Error('No supported browser found; install one or set BLOODWRIGHT_BROWSER_PATH');
+}
+
+/** The browser that a launch without a channel uses. Playwright's `executablePath()` is synchronous, so this search is too. */
+export function browserPath({ engine = 'auto', executablePath, env = {} } = {}) {
+  const searchEnv = { ...process.env, ...env };
+  const find = name => (isAbsolute(name) ? [name] : (searchEnv.PATH ?? searchEnv.Path ?? '').split(delimiter).map(directory => join(directory, name)))
+    .find(path => { try { accessSync(path, constants.X_OK); return true; } catch { return false; } });
+  const given = executablePath ?? searchEnv.BLOODWRIGHT_BROWSER_PATH;
+  const names = given !== undefined ? [given] : [...engine === 'chromium' ? [] : bloodNames, ...engine === 'blood' ? [] : chromiumNames];
+  for (const name of names) {
+    const path = find(name);
+    if (path) return path;
   }
   throw new Error('No supported browser found; install one or set BLOODWRIGHT_BROWSER_PATH');
 }
@@ -478,7 +492,7 @@ async function launchLocal(options, pipeTransport, signal) {
       await once(child, 'spawn');
       signal?.throwIfAborted();
       const [pipeIn, pipeOut] = pipes;
-      return { pid: child.pid, pipeIn, pipeOut, close, startupPage, persistentProfile, engine: browser.engine };
+      return { child, pid: child.pid, pipeIn, pipeOut, close, startupPage, persistentProfile, engine: browser.engine };
     }
     while (performance.now() < deadline) {
       signal?.throwIfAborted();
@@ -489,7 +503,7 @@ async function launchLocal(options, pipeTransport, signal) {
       const activePort = await readPort();
       const [port, path = ''] = activePort.trim().split(/\r?\n/);
       const endpoint = (activePort !== previousPort ? localEndpoint(port, path) : undefined) ?? advertised;
-      if (endpoint) return { endpoint, pid: child.pid, close, startupPage, persistentProfile, engine: browser.engine };
+      if (endpoint) return { endpoint, child, pid: child.pid, close, startupPage, persistentProfile, engine: browser.engine };
       const poll = new AbortController();
       await Promise.race([
         announced,

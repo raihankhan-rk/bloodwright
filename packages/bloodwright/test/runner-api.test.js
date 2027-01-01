@@ -217,7 +217,7 @@ test('page.waitForResponse matches by URL, glob, RegExp and predicate and reads 
       await page.goto('${origin}/');
       assert.equal((await firstResponse).status(), 200);
       await page.waitForTimeout(100);
-      assert.equal(getBodyCalls, 1);
+      assert.equal(getBodyCalls, 0);
 
       const byUrl = page.waitForResponse('${origin}/data');
       await page.evaluate(() => fetch('/data-other').then(r => r.text()));
@@ -228,9 +228,9 @@ test('page.waitForResponse matches by URL, glob, RegExp and predicate and reads 
       assert.equal(response.ok(), true);
       assert.equal(response.headers()['content-type'], 'application/json');
       assert.equal(await response.headerValue('Content-Type'), 'application/json');
-      assert.equal(getBodyCalls, 1);
+      assert.equal(getBodyCalls, 0);
       assert.deepEqual(await response.json(), { ok: true });
-      assert.equal(getBodyCalls, 2);
+      assert.equal(getBodyCalls, 1);
 
       const byGlob = page.waitForResponse('**/data-other');
       await page.evaluate(() => fetch('/data-other').then(r => r.text()));
@@ -1146,7 +1146,7 @@ test('runner clock controls real browser time, timers, and animation frames acro
     test('fixed and system times change Date without rearranging scheduled timers', async ({ page }) => {
       await page.clock.setFixedTime(epoch);
       await page.evaluate(() => setTimeout(() => { window.fixedResult = [Date.now(), +new Date(), performance.now()]; }, 15));
-      const result = await page.waitForFunction('window.fixedResult', undefined, { timeout: 2_000 });
+      const result = await (await page.waitForFunction('window.fixedResult', undefined, { timeout: 2_000 })).jsonValue();
       assert.deepEqual(result.slice(0, 2), [epoch, epoch]);
       assert.ok(result[2] >= 15);
 
@@ -1475,7 +1475,7 @@ test('runner page, keyboard, mouse, locator, and matcher APIs drive a real brows
         }
         setTimeout(() => { window.ready = 7; }, 100);
       });
-      expect(await page.waitForFunction(offset => window.ready && window.ready + offset, 1)).toBe(8);
+      expect(await (await page.waitForFunction(offset => window.ready && window.ready + offset, 1)).jsonValue()).toBe(8);
 
       const box = page.locator('#box');
       expect(await box.boundingBox()).toEqual({ x: 10, y: 20, width: 100, height: 50 });

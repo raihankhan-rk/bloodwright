@@ -1,3 +1,4 @@
+import type { Readable } from 'node:stream';
 import type { LaunchOptions } from './direct.js';
 
 interface Timed { timeout?: number }
@@ -104,30 +105,118 @@ export interface Download {
   path(): Promise<string>;
   failure(): Promise<string | null>;
   saveAs(path: string): Promise<void>;
+  createReadStream(): Promise<Readable>;
+  cancel(): Promise<void>;
+  delete(): Promise<void>;
+}
+export interface Dialog {
+  page(): Page;
+  type(): string;
+  message(): string;
+  defaultValue(): string;
+  accept(promptText?: string): Promise<void>;
+  dismiss(): Promise<void>;
+}
+export interface ConsoleMessage {
+  page(): Page;
+  worker(): Worker | null;
+  type(): string;
+  text(): string;
+  args(): JSHandle[];
+  location(): { url: string; line: number; column: number; lineNumber: number; columnNumber: number };
+  /** Milliseconds since the Unix epoch. */
+  timestamp(): number;
+}
+export interface WebError {
+  page(): Page;
+  error(): Error;
+  location(): { url: string; line: number; column: number };
+}
+export interface FileChooser {
+  page(): Page;
+  isMultiple(): boolean;
+  element(): ElementHandle;
+  setFiles(files: Parameters<Locator['setInputFiles']>[0]): Promise<void>;
+}
+export interface Request {
+  url(): string;
+  method(): string;
+  resourceType(): string;
+  headers(): Record<string, string>;
+  allHeaders(): Promise<Record<string, string>>;
+  headerValue(name: string): Promise<string | null>;
+  postData(): string | null;
+  postDataBuffer(): Buffer | null;
+  postDataJSON(): any;
+  isNavigationRequest(): boolean;
+  redirectedFrom(): Request | null;
+  redirectedTo(): Request | null;
+  failure(): { errorText: string } | null;
+  response(): Promise<Response | null>;
+  existingResponse(): Response | null;
+  frame(): Frame;
 }
 
-interface PageEvents {
+interface EventSource<Events> {
+  on<Event extends keyof Events>(event: Event, listener: (value: Events[Event]) => unknown): this;
+  once<Event extends keyof Events>(event: Event, listener: (value: Events[Event]) => unknown): this;
+  addListener<Event extends keyof Events>(event: Event, listener: (value: Events[Event]) => unknown): this;
+  prependListener<Event extends keyof Events>(event: Event, listener: (value: Events[Event]) => unknown): this;
+  off<Event extends keyof Events>(event: Event, listener: (value: Events[Event]) => unknown): this;
+  removeListener<Event extends keyof Events>(event: Event, listener: (value: Events[Event]) => unknown): this;
+  waitForEvent<Event extends keyof Events>(
+    event: Event, options?: EventPredicate<Events[Event]>
+      | (Timed & { predicate?: EventPredicate<Events[Event]>; signal?: AbortSignal })
+  ): Promise<Events[Event]>;
+}
+interface ListenerRemoval {
+  removeAllListeners(event?: string): this;
+  removeAllListeners(event: string | undefined, options: { behavior?: 'wait' | 'ignoreErrors' | 'default' }): Promise<void>;
+}
+
+export interface Worker extends EventSource<{ close: Worker; console: ConsoleMessage }> {
+  url(): string;
+  evaluate: Frame['evaluate'];
+  evaluateHandle: Frame['evaluateHandle'];
+}
+export interface WebSocket extends EventSource<{
+  close: WebSocket; socketerror: string;
+  framereceived: { payload: string | Buffer }; framesent: { payload: string | Buffer };
+}> {
+  url(): string;
+  isClosed(): boolean;
+}
+
+interface SharedEvents {
+  console: ConsoleMessage;
+  dialog: Dialog;
+  dialogclosed: Dialog;
+  download: Download;
+  frameattached: Frame;
+  framedetached: Frame;
+  framenavigated: Frame;
+  request: Request;
+  requestfailed: Request;
+  requestfinished: Request;
+  response: Response;
+  websocket: WebSocket;
+}
+interface PageEvents extends SharedEvents {
   close: Page;
   crash: Page;
   domcontentloaded: Page;
+  filechooser: FileChooser;
   load: Page;
-  framenavigated: { url(): string };
-  response: Response;
-  console: { type(): string; text(): string; page(): Page };
   pageerror: Error;
-  dialog: {
-    type(): string;
-    message(): string;
-    defaultValue(): string;
-    accept(promptText?: string): Promise<void>;
-    dismiss(): Promise<void>;
-  };
-  download: Download;
-  filechooser: {
-    page(): Page;
-    isMultiple(): boolean;
-    setFiles(files: Parameters<Locator['setInputFiles']>[0]): Promise<void>;
-  };
+  popup: Page;
+  worker: Worker;
+}
+interface ContextEvents extends SharedEvents {
+  close: BrowserContext;
+  page: Page;
+  pageclose: Page;
+  pageload: Page;
+  weberror: WebError;
 }
 
 type EventPredicate<Event> = (value: Event) => boolean | Promise<boolean>;
@@ -145,14 +234,25 @@ interface ResponseMetadata {
 export interface Response extends ResponseMetadata {
   allHeaders(): Promise<Record<string, string>>;
   headerValue(name: string): Promise<string | null>;
+  request(): Request;
+  frame(): Frame;
+  finished(): Promise<Error | null>;
 }
 
+export interface Page extends EventSource<PageEvents>, ListenerRemoval {}
 export class Page implements Finders, AsyncDisposable {
   private constructor();
   [Symbol.asyncDispose](): Promise<void>;
   setDefaultTimeout(timeout: number): void;
   setDefaultNavigationTimeout(timeout: number): void;
   setExtraHTTPHeaders(headers: Record<string, string>): Promise<void>;
+  opener(): Promise<Page | null>;
+  workers(): Worker[];
+  requests(): Promise<Request[]>;
+  consoleMessages(options?: { filter?: 'all' | 'since-navigation' }): Promise<ConsoleMessage[]>;
+  clearConsoleMessages(): Promise<void>;
+  pageErrors(options?: { filter?: 'all' | 'since-navigation' }): Promise<Error[]>;
+  clearPageErrors(): Promise<void>;
   readonly clock: Clock;
   readonly request: APIRequestContext;
   keyboard: {
@@ -178,13 +278,7 @@ export class Page implements Finders, AsyncDisposable {
     urlOrPredicate: string | RegExp | ((response: Response) => boolean | Promise<boolean>),
     options?: Timed
   ): Promise<Response>;
-  waitForEvent<Event extends keyof PageEvents>(
-    event: Event, options?: EventPredicate<PageEvents[Event]> | (Timed & { predicate?: EventPredicate<PageEvents[Event]>; signal?: AbortSignal })
-  ): Promise<PageEvents[Event]>;
-  /** Resolves with the first truthy value itself, not a JSHandle. */
-  waitForFunction<Result, Arg = undefined>(
-    fn: string | ((arg: Arg) => Result), arg?: Arg, options?: Timed
-  ): Promise<Awaited<Result>>;
+  waitForFunction: Frame['waitForFunction'];
   locator: Finders['locator'];
   frameLocator: Finders['frameLocator'];
   getByRole: Finders['getByRole'];
@@ -221,12 +315,11 @@ export class Page implements Finders, AsyncDisposable {
   content(): Promise<string>;
   mainFrame(): Frame;
   frames(): Frame[];
-  evaluateHandle<Result extends Node | null>(fn: () => Result | Promise<Result>): Promise<ElementHandle<NonNullable<Result>>>;
-  evaluateHandle<Result extends Node | null, Arg>(fn: (arg: Arg) => Result | Promise<Result>, arg: Arg): Promise<ElementHandle<NonNullable<Result>>>;
+  evaluateHandle: Frame['evaluateHandle'];
   addStyleTag(options: { url?: string; path?: string; content?: string }): Promise<ElementHandle<HTMLLinkElement | HTMLStyleElement>>;
   evaluate<Result = unknown>(expression: string): Promise<Result>;
   evaluate<Result>(fn: () => Result): Promise<Awaited<Result>>;
-  evaluate<Result, Arg>(fn: (arg: Arg) => Result, arg: Arg): Promise<Awaited<Result>>;
+  evaluate<Result, Arg>(fn: (arg: Unboxed<Arg>) => Result, arg: Arg): Promise<Awaited<Result>>;
   close(): Promise<void>;
 }
 
@@ -239,18 +332,39 @@ export class Frame {
   name(): string;
   isDetached(): boolean;
   evaluate: Page['evaluate'];
-  /** Supports functions that return a DOM node. */
-  evaluateHandle: Page['evaluateHandle'];
+  evaluateHandle<Result = any>(expression: string): Promise<HandleFor<Result>>;
+  evaluateHandle<Result>(fn: () => Result): Promise<HandleFor<Result>>;
+  evaluateHandle<Result, Arg>(fn: (arg: Unboxed<Arg>) => Result, arg: Arg): Promise<HandleFor<Result>>;
+  waitForFunction<Result, Arg = undefined>(
+    fn: string | ((arg: Unboxed<Arg>) => Result), arg?: Arg, options?: Timed & { polling?: number | 'raf' }
+  ): Promise<HandleFor<Result>>;
 }
 
-export class ElementHandle<Element = any> {
-  private constructor();
-  asElement(): this;
+/** The type that a page function gets for an argument, in which each handle becomes its object. */
+type Unboxed<Arg> = Arg extends JSHandle<infer Value> ? Value
+  : Arg extends Date | RegExp | URL | Error | ArrayBufferView | ArrayBuffer | ((...args: any[]) => unknown) ? Arg
+  : Arg extends object ? { [Key in keyof Arg]: Unboxed<Arg[Key]> } : Arg;
+type HandleFor<Result> = Awaited<Result> extends Node ? ElementHandle<Awaited<Result>> : JSHandle<Awaited<Result>>;
+
+export class JSHandle<Value = any> {
+  protected constructor();
+  asElement(): Value extends Node ? ElementHandle<Value> : ElementHandle | null;
+  evaluate<Result>(fn: string | ((value: Value) => Result)): Promise<Awaited<Result>>;
+  evaluate<Result, Arg>(fn: string | ((value: Value, arg: Unboxed<Arg>) => Result), arg: Arg): Promise<Awaited<Result>>;
+  evaluateHandle<Result>(fn: string | ((value: Value) => Result)): Promise<HandleFor<Result>>;
+  evaluateHandle<Result, Arg>(fn: string | ((value: Value, arg: Unboxed<Arg>) => Result), arg: Arg): Promise<HandleFor<Result>>;
+  jsonValue(): Promise<Value>;
+  getProperty(name: string): Promise<JSHandle>;
+  getProperties(): Promise<Map<string, JSHandle>>;
+  dispose(): Promise<void>;
+  [Symbol.asyncDispose](): Promise<void>;
+  toString(): string;
+}
+
+export class ElementHandle<Element = any> extends JSHandle<Element> {
+  asElement(): Element extends Node ? ElementHandle<Element> : ElementHandle | null;
   /** The frame inside an iframe element, or null for another element. */
   contentFrame(): Promise<Frame | null>;
-  evaluate<Result>(fn: (element: Element) => Result): Promise<Awaited<Result>>;
-  evaluate<Result, Arg>(fn: (element: Element, arg: Arg) => Result, arg: Arg): Promise<Awaited<Result>>;
-  dispose(): Promise<void>;
 }
 
 export class Locator implements Finders {
@@ -279,6 +393,12 @@ export class Locator implements Finders {
   evaluate<Result, Arg, Element = any>(
     fn: (element: Element, arg: Arg) => Result, arg: Arg, options?: Timed
   ): Promise<Awaited<Result>>;
+  evaluateHandle<Result, Element = any>(fn: (element: Element) => Result): Promise<HandleFor<Result>>;
+  evaluateHandle<Result, Arg, Element = any>(
+    fn: (element: Element, arg: Unboxed<Arg>) => Result, arg: Arg, options?: Timed
+  ): Promise<HandleFor<Result>>;
+  elementHandle(options?: Timed): Promise<ElementHandle>;
+  elementHandles(): Promise<ElementHandle[]>;
   evaluateAll<Result, Element = any>(fn: (elements: Element[]) => Result): Promise<Awaited<Result>>;
   evaluateAll<Result, Arg, Element = any>(fn: (elements: Element[], arg: Arg) => Result, arg: Arg): Promise<Awaited<Result>>;
   fill(value: string, options?: Timed): Promise<void>;
@@ -458,7 +578,6 @@ export interface HTTPCredentials {
   origin?: string;
   send?: 'unauthorized' | 'always';
 }
-interface ContextEvents { close: BrowserContext }
 interface APIRequestPolicy extends Timed {
   failOnStatusCode?: boolean;
   ignoreHTTPSErrors?: boolean;
@@ -539,19 +658,12 @@ export const chromium: {
   /** Attaches to an explicit HTTP(S) discovery URL or browser-level WS(S) endpoint. */
   connectOverCDP(endpoint: string, options?: { timeout?: number }): Promise<AttachedBrowser>;
 };
-export interface BrowserContext extends Routing, AsyncDisposable {
+export interface BrowserContext extends Routing, AsyncDisposable, EventSource<ContextEvents>, ListenerRemoval {
   readonly request: APIRequestContext;
   browser(): Browser;
   newPage(): Promise<Page>;
   pages(): Page[];
   isClosed(): boolean;
-  on<Event extends keyof ContextEvents>(event: Event, listener: (value: ContextEvents[Event]) => unknown): this;
-  once<Event extends keyof ContextEvents>(event: Event, listener: (value: ContextEvents[Event]) => unknown): this;
-  off<Event extends keyof ContextEvents>(event: Event, listener: (value: ContextEvents[Event]) => unknown): this;
-  waitForEvent<Event extends keyof ContextEvents>(
-    event: Event, options?: EventPredicate<ContextEvents[Event]>
-      | (Timed & { predicate?: EventPredicate<ContextEvents[Event]>; signal?: AbortSignal })
-  ): Promise<ContextEvents[Event]>;
   setDefaultTimeout(timeout: number): void;
   setDefaultNavigationTimeout(timeout: number): void;
   setExtraHTTPHeaders(headers: Record<string, string>): Promise<void>;

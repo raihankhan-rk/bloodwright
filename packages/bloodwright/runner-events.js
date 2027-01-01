@@ -56,3 +56,36 @@ export function waitForEvent(emitter, event, { predicate, timeout, signal, scope
   void promise.catch(() => {});
   return { promise, fail };
 }
+
+const internalEvents = new Set(['newListener', 'removeListener', 'protocol', 'frameprotocol', 'workerprotocol']);
+
+/** Gives an emitter Playwright's `removeAllListeners()`, which can wait for listeners that still run. */
+export function manageListeners(emitter) {
+  const running = new Map();
+  const ignored = new WeakSet();
+  const { emit, removeAllListeners } = emitter;
+  emitter.emit = (event, ...args) => {
+    if (internalEvents.has(event)) return emit.call(emitter, event, ...args);
+    const listeners = emitter.rawListeners(event);
+    for (const listener of listeners) {
+      const result = Reflect.apply(listener, emitter, args);
+      if (typeof result?.then !== 'function') continue;
+      if (!running.has(event)) running.set(event, new Set());
+      const pending = running.get(event);
+      const promise = Promise.resolve(result);
+      pending.add(promise);
+      void promise.catch(error => { if (!ignored.has(promise)) throw error; }).finally(() => pending.delete(promise));
+    }
+    return listeners.length > 0;
+  };
+  emitter.removeAllListeners = (event, options) => {
+    for (const name of event === undefined ? emitter.eventNames() : [event]) {
+      if (!internalEvents.has(name)) removeAllListeners.call(emitter, name);
+    }
+    if (!options) return emitter;
+    const pending = event === undefined ? [...running.values()].flatMap(set => [...set]) : [...running.get(event) ?? []];
+    if (options.behavior === 'wait' || options.behavior === 'ignoreErrors') for (const promise of pending) ignored.add(promise);
+    return options.behavior === 'wait' ? Promise.all(pending).then(() => {}) : Promise.resolve();
+  };
+  return emitter;
+}

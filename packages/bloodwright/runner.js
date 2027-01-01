@@ -12,7 +12,10 @@ import { launchDirect } from './direct.js';
 import { shareBrowser, sharedBrowserClient } from './shared-browser.js';
 import { operationTimeout } from './launcher.js';
 import { filterCookies, fromProtocolCookie, toProtocolCookie } from './runner-cookies.js';
-import { closedMessage, manageListeners, waitForEvent } from './runner-events.js';
+import { browserBase, connected } from './runner-browser.js';
+import { CDPSession } from './runner-cdp-session.js';
+import { closedMessage, manageListeners, TimeoutError, waitForEvent } from './runner-events.js';
+import { Frame } from './runner-handles.js';
 import { setExpectScope } from './runner-expect.js';
 import { checkHeaders, DownloadStore, initScriptSource, Page } from './runner-page.js';
 import { Routes } from './runner-route.js';
@@ -28,6 +31,7 @@ export { expect, mergeExpects } from './runner-expect.js';
 export { defineConfig } from './runner-config.js';
 export { devices } from './runner-devices.js';
 export { request };
+export const errors = { TimeoutError };
 
 const hookNames = ['beforeEach', 'afterEach', 'beforeAll', 'afterAll'];
 const permissionTypes = new Map([
@@ -655,6 +659,13 @@ async function createRunnerContext(client, browserValue, settings, activeDownloa
       context.emit('page', page);
       return page;
     },
+    async newCDPSession(target) {
+      if (!(target instanceof Page) && !(target instanceof Frame)) throw new Error('browserContext.newCDPSession: page: expected Page or Frame');
+      assertOpen();
+      touched = true;
+      return CDPSession.attach(client, target instanceof Page ? target.targetId : await target.ownTargetId());
+    },
+    backgroundPages: () => [],
     async setOffline(value) {
       assertOpen();
       offline = Boolean(value);
@@ -796,8 +807,14 @@ async function createRunnerContext(client, browserValue, settings, activeDownloa
       && Boolean(primary?.isRecyclable()) && primary.routing.errors.length === 0 };
 }
 
-function createBrowser(createContext) {
-  return {
+function createBrowser(open, connection) {
+  const browser = browserBase({ browserType: () => chromium, ...connection });
+  const createContext = async (...args) => {
+    const context = await open(...args);
+    browser.contextOpened(context);
+    return context;
+  };
+  return Object.assign(browser, {
     async newContext(pageOptions) {
       checkContextOptions(pageOptions);
       return createContext(pageOptions, false);
@@ -811,12 +828,13 @@ function createBrowser(createContext) {
         throw error;
       }
     },
-  };
+  });
 }
 
 const attachments = new AsyncLocalStorage();
 
 export const chromium = {
+  name: () => 'chromium',
   async connectOverCDP(endpoint, options = {}) {
     if (typeof endpoint !== 'string' || !endpoint.trim()) throw new TypeError('Expected a CDP endpoint URL string');
     if (options === null || typeof options !== 'object' || Array.isArray(options)
@@ -849,21 +867,21 @@ export const chromium = {
     } finally {
       signal.removeEventListener('abort', abort);
     }
-    return attachedBrowser(client, baseTimeout, worker?.browsers);
+    return await attachedBrowser(client, baseTimeout, worker?.browsers);
   },
 };
 
-function attachedBrowser(client, timeout, workerBrowsers) {
+async function attachedBrowser(client, timeout, workerBrowsers) {
   const contexts = new Set();
   const downloads = new Set();
-  let disconnected = false;
+  const state = {};
   let closing;
   const browser = createBrowser(async (pageOptions, ownsPage) => {
     if (closing) throw new Error('CDP browser connection is closed');
     const { context } = await createRunnerContext(client, browser, {
       timeout, ...runtime.getStore()?.pageOptions, ...pageOptions,
     }, downloads, {
-      ownsPage, onClosed: context => contexts.delete(context), isDisconnected: () => disconnected,
+      ownsPage, onClosed: context => contexts.delete(context), isDisconnected: () => state.disconnected,
     });
     if (closing) {
       await context.close().catch(() => {});
@@ -871,7 +889,7 @@ function attachedBrowser(client, timeout, workerBrowsers) {
     }
     contexts.add(context);
     return context;
-  });
+  }, { getClient: () => client, state });
   browser.close = () => closing ??= (async () => {
     try {
       const results = await Promise.allSettled([...contexts].map(context => context.close()));
@@ -881,8 +899,8 @@ function attachedBrowser(client, timeout, workerBrowsers) {
       workerBrowsers?.delete(browser);
     }
   })();
+  await connected(browser, state, client);
   client.once('disconnect', () => {
-    disconnected = true;
     void browser.close().catch(() => {});
   });
   workerBrowsers?.add(browser);
@@ -923,7 +941,15 @@ async function executeWorker(units, options, workerIndex, shutdown, report, shar
       const createContext = (pageOptions, ownsPage) => newContext(browser, headless, {
         ...options.use, ...runtime.getStore()?.pageOptions, ...pageOptions,
       }, { ownsPage }).then(result => result.context);
-      const browser = createBrowser(createContext);
+      const state = {};
+      const browser = createBrowser(createContext, { getClient: () => getBrowser(headless), state });
+      browser.opened = () => state.opening ??= getBrowser(headless).then(client => connected(browser, state, client));
+      browser.close = async options => {
+        await Promise.allSettled(browser.contexts().map(context => context.close(options)));
+        await disposeRecycled(recycled);
+        recycled = null;
+        await (await getBrowser(headless)).close();
+      };
       browserFixtures.set(headless, browser);
     }
     return browserFixtures.get(headless);
@@ -984,12 +1010,14 @@ async function executeWorker(units, options, workerIndex, shutdown, report, shar
           if (slot && slot.headless === headless && sameEmulationOptions(slot.pageOptions, pageOptions)) {
             try {
               managedContext = await newContext(defaultBrowser, headless, pageOptions, { slot });
+              defaultBrowser.contextOpened(managedContext.context);
               return context = managedContext.context;
             } catch {
               await disposeRecycled(slot);
             }
           } else if (slot) void disposeRecycled(slot);
           managedContext = await newContext(defaultBrowser, headless, pageOptions);
+          defaultBrowser.contextOpened(managedContext.context);
           return context = managedContext.context;
         }
         return context = await browserFixture.newContext(pageOptions);
@@ -1011,7 +1039,7 @@ async function executeWorker(units, options, workerIndex, shutdown, report, shar
           return { instance: value, value };
         }
         if (name === 'browser') {
-          await runtime.getStore().withoutDeadline(() => runtime.exit(() => getBrowser(headless)));
+          await runtime.getStore().withoutDeadline(() => runtime.exit(() => browserFor(headless).opened()));
           const browserValue = browserFor(headless);
           return { instance: browserValue, value: browserValue };
         }
@@ -1100,6 +1128,7 @@ async function executeWorker(units, options, workerIndex, shutdown, report, shar
           const primary = managedContext.getPrimary();
           const desc = primary.recycleDescriptor();
           primary.dispose();
+          defaultBrowser.contextReleased(managedContext.context);
           const ready = Page.resetForRecycle(
             managedContext.client, managedContext.browserContextId,
             desc.targetId, desc.sessionId, desc.frameId, desc.origins,

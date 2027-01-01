@@ -16,6 +16,8 @@ import { Clock } from './runner-clock.js';
 import { PageMessages } from './runner-messages.js';
 import { PageNetwork } from './runner-network.js';
 import { Worker } from './runner-worker.js';
+import { Coverage } from './runner-coverage.js';
+import { WebStorage } from './runner-web-storage.js';
 import { watchTargets } from './runner-targets.js';
 import { hasFrameSelector, inspectAcrossFrames } from './runner-frames.js';
 import { createHandle, elementHandles, Frame, thrown } from './runner-handles.js';
@@ -1470,6 +1472,7 @@ export class Page extends DirectPage {
   #networkIdle = false;
   #extraHeaders;
   #opener;
+  #coverage;
 
   constructor(client, targetId, options, getScope, contextRoutes) {
     super(client, targetId);
@@ -1959,6 +1962,14 @@ export class Page extends DirectPage {
 
   setOpener(page) { this.#opener = page; }
   async opener() { return this.#opener && !this.#opener.isClosed() ? this.#opener : null; }
+
+  get coverage() {
+    this.#tainted = true;
+    return this.#coverage ??= new Coverage(this);
+  }
+  get localStorage() { return new WebStorage(this, 'localStorage'); }
+  get sessionStorage() { return new WebStorage(this, 'sessionStorage'); }
+  async requestGC() { await this.send('HeapProfiler.collectGarbage'); }
 
   async clearCache() { await this.send('Network.clearBrowserCache'); }
 
@@ -2498,7 +2509,7 @@ export class Locator {
     if (operation === 'click' && hold === 0 && clickCount === 1) {
       await mouse.downUp({ button, modifiers: mask });
     } else {
-      const timedOut = () => new Error('Timed out waiting for ' + step.label);
+      const timedOut = () => new TimeoutError('Timed out waiting for ' + step.label);
       for (let count = 1; count <= clickCount; count++) {
         if (performance.now() >= deadline) throw timedOut();
         await mouse.down({ button, clickCount: count, modifiers: mask });
@@ -2669,7 +2680,7 @@ export class Locator {
       const deadline = performance.now() + ms;
       try {
         if (await within(type(signal), ms, scope) && performance.now() < deadline) return;
-        throw new Error('Timed out waiting for ' + step.label + (step.reason ? ': ' + step.reason : ''));
+        throw new TimeoutError('Timed out waiting for ' + step.label + (step.reason ? ': ' + step.reason : ''));
       } finally {
         controller.abort();
       }

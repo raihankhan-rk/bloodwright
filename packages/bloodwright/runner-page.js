@@ -1450,7 +1450,7 @@ export class Page extends DirectPage {
   #bindings = new Map();
   #documentScripts = new Set();
   #locatorHandlers = new Set();
-  #locatorHandlerRunning = false;
+  #locatorHandlerRun;
 
   constructor(client, targetId, options, getScope, contextRoutes) {
     super(client, targetId);
@@ -2410,28 +2410,34 @@ export class Page extends DirectPage {
     }
   }
 
-  get hasLocatorHandlers() { return this.#locatorHandlers.size > 0 && !this.#locatorHandlerRunning; }
+  get hasLocatorHandlers() {
+    return this.#locatorHandlers.size > 0 && !(performance.now() < this.#locatorHandlerRun?.until);
+  }
 
   async runLocatorHandlers(remaining = Infinity) {
-    const started = performance.now();
-    for (const entry of this.#locatorHandlers) {
-      if (!await entry.locator.isVisible()) continue;
-      this.#locatorHandlerRunning = true;
+    const deadline = performance.now() + remaining;
+    for (const entry of [...this.#locatorHandlers]) {
+      if (!await entry.locator.isVisible() || !this.#locatorHandlers.has(entry)) continue;
+      // The action has ended, so its last attempt must not run a handler.
+      if (performance.now() >= deadline) return;
+      const run = this.#locatorHandlerRun = { until: Infinity };
+      let hidden = true;
       try {
         if (entry.times !== undefined) entry.times--;
         if (entry.times === 0) this.#locatorHandlers.delete(entry);
         // As in Playwright, the action continues and the error fails the test.
         try { await entry.handler(entry.locator); }
         catch (error) { void Promise.reject(error); }
-        const left = remaining - (performance.now() - started);
         if (!entry.noWaitAfter) {
-          const limit = Number.isFinite(left) ? Math.max(1, Math.floor(left)) : 0;
-          const hidden = poll(async () => !await entry.locator.first().isVisible() || undefined, limit, 'Timed out', this.signal)
+          // The action can end a moment before its deadline. The next one can then run the handler again.
+          run.until = deadline - 2;
+          hidden = await poll(async () => !await entry.locator.first().isVisible() || undefined,
+            remaining === Infinity ? 0 : Math.max(1, Math.ceil(deadline - performance.now())), 'Timed out', this.signal)
             .catch(error => { if (!(error instanceof TimeoutError)) throw error; });
-          // This ends before the action's own time limit, so a later action can run the handler again.
-          await (limit ? within(hidden, limit - 2, this.signal) : hidden);
         }
-      } finally { this.#locatorHandlerRunning = false; }
+      } finally { if (this.#locatorHandlerRun === run) this.#locatorHandlerRun = undefined; }
+      // The action has no time left to continue, and must not run the handler again.
+      if (!hidden) return void await delay(Math.max(1, deadline - performance.now() + 5), undefined, { signal: this.signal });
     }
   }
 

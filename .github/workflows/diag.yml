@@ -3,7 +3,7 @@ on: { push: { branches: ['devin/*-profile-diag-4'] } }
 permissions: { contents: read }
 jobs:
   diag:
-    strategy: { fail-fast: false, matrix: { a: [1, 2, 3, 4, 5, 6, 7, 8], b: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16] } }
+    strategy: { fail-fast: false, matrix: { a: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16], b: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16] } }
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env: { BLOODWRIGHT_TEST_CHROME: google-chrome }
@@ -17,12 +17,13 @@ jobs:
       - name: CLI test on a fresh machine
         working-directory: packages/bloodwright
         run: |
-          [ ${{ matrix.a }} -le 2 ] && v=main || v=second
-          cp ../../timed/$v.js direct.js
-          for k in first 2; do
-            rm -f /tmp/steps.log
-            node --test --test-reporter=tap --test-name-pattern='persists a CLI profile' test/daemon-cli.test.js > o.log 2>&1 || true
-            if grep -qE "^ *ok .*persists a CLI" o.log; then r=pass; else r=FAIL; fi
-            echo "CLI $v $k $r $(grep -m1 duration_ms o.log | tr -d ' ') $(cat /tmp/steps.log)"
-            [ $r = pass ] || grep -A25 "not ok.*persists" o.log || tail -20 o.log
-          done
+          [ $(( ${{ matrix.b }} % 2 )) = 0 ] && v=new || v=old
+          cp ../../pair/$v.js direct.js
+          bash ../../pair/sample.sh > /tmp/s.log 2>&1 & sp=$!
+          node --test --test-reporter=tap --test-name-pattern='persists a CLI profile' test/daemon-cli.test.js > o.log 2>&1 || true
+          kill $sp
+          if grep -qE "^ *ok .*persists a CLI" o.log; then r=pass; else r=FAIL; fi
+          d=$(grep -m1 duration_ms o.log | tr -d ' ')
+          echo "PAIR $v $r $d"
+          [ $r = pass ] || grep -A25 "not ok.*persists" o.log || tail -20 o.log
+          ms=${d#*:}; if [ "${ms%.*}" -gt 15000 ]; then echo SAMPLES; cat /tmp/s.log; fi

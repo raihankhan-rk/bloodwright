@@ -20,6 +20,7 @@ import { APIRequestContext, createRequestContext, request } from './runner-reque
 import { applyStorageState, saveStorageState } from './runner-storage.js';
 import { withLocation } from './runner-location.js';
 import { currentTestInfo, modifierAnnotation, recorded, serializeError, setCurrentTestInfo, SkipTest, TestInfo, TestTimeout } from './runner-test-info.js';
+import { checkContextOptions, launchSettings, canIgnoreUse } from './runner-options.js';
 import { assertions, decodeConfig, encodeConfig, fullConfig, loadConfig, projectOptions, startWebServers, workerCount } from './runner-config.js';
 
 export { ElementHandle, Frame, FrameLocator, Locator, Page } from './runner-page.js';
@@ -227,8 +228,11 @@ function createTest(fixtures = new Map()) {
       const optionKey = fixtures.get(key)?.optionKey;
       const isBuiltIn = ['viewport', 'baseURL', 'colorScheme', 'reducedMotion', 'storageState', 'extraHTTPHeaders',
         'headless', 'timezoneId', 'isMobile', 'javaScriptEnabled', 'defaultBrowserType', 'ignoreHTTPSErrors',
-        'geolocation', 'permissions', 'userAgent'].includes(key);
-      if (!isBuiltIn && !optionKey) {
+        'geolocation', 'permissions', 'userAgent', 'locale', 'offline', 'deviceScaleFactor', 'hasTouch', 'screen',
+        'httpCredentials', 'navigationTimeout'].includes(key);
+      const ignorable = optionKey ? undefined : canIgnoreUse(key, value);
+      if (ignorable && !isBuiltIn) continue;
+      if (ignorable === false || !isBuiltIn && !optionKey) {
         throw new Error('Unsupported lightweight runner fixture option: ' + key);
       }
       if (isBuiltIn) builtIn.push([key, value]);
@@ -614,9 +618,10 @@ async function withSignalCleanup(run, worker = false) {
 
 const closeErrorText = error => error?.message ?? String(error);
 
-function browserOptions({ timeout, shareBrowser: _, expectTimeout: _expect, retries: _retries, use: _use, cliHeadless: _headless,
+function browserOptions({ timeout, shareBrowser: _, expectTimeout: _expect, retries: _retries, use, cliHeadless: _headless,
   config: _config, projectIndex: _project, ...options }) {
-  return { ...options, timeout: timeout && Math.max(timeout, 30_000) };
+  const given = Object.fromEntries(Object.entries(options).filter(([, value]) => value !== undefined));
+  return { timeout: timeout && Math.max(timeout, 30_000), ...launchSettings(use), ...given };
 }
 
 function checkGeolocation(value) {
@@ -634,14 +639,17 @@ function checkGeolocation(value) {
 }
 
 // A recycled page keeps its emulation, so a context with one of these gets a page of its own.
-const ownPageOptions = ['storageState', 'extraHTTPHeaders', 'geolocation', 'permissions'];
-const canRecycleOptions = options => ownPageOptions.every(key => options[key] === undefined) && options.javaScriptEnabled !== false;
+const ownPageOptions = ['storageState', 'extraHTTPHeaders', 'geolocation', 'permissions', 'locale', 'httpCredentials', 'navigationTimeout'];
+const canRecycleOptions = options => ownPageOptions.every(key => options[key] === undefined) && options.javaScriptEnabled !== false
+  && !options.ignoreHTTPSErrors && !options.offline;
 
 function sameEmulationOptions(a = {}, b = {}) {
   const va = a.viewport, vb = b.viewport;
   const sameVp = (va === vb) || (Boolean(va && vb) && va.width === vb.width && va.height === vb.height);
   return sameVp && a.colorScheme === b.colorScheme && a.reducedMotion === b.reducedMotion && a.timezoneId === b.timezoneId
-    && a.userAgent === b.userAgent && Boolean(a.isMobile) === Boolean(b.isMobile);
+    && a.userAgent === b.userAgent && Boolean(a.isMobile) === Boolean(b.isMobile) && Boolean(a.hasTouch) === Boolean(b.hasTouch)
+    && (a.deviceScaleFactor ?? 1) === (b.deviceScaleFactor ?? 1)
+    && a.screen?.width === b.screen?.width && a.screen?.height === b.screen?.height;
 }
 
 async function createRunnerContext(client, browserValue, settings, activeDownloads, {
@@ -658,7 +666,7 @@ async function createRunnerContext(client, browserValue, settings, activeDownloa
   const scripts = [];
   const grantedPermissions = new Map();
   let granting = Promise.resolve();
-  let offline, primary, touched = false;
+  let offline = settings.offline || undefined, primary, touched = false;
   let closing, closeReason;
   let requestContext;
   let opened = 0;
@@ -857,8 +865,12 @@ async function createRunnerContext(client, browserValue, settings, activeDownloa
 
 function createBrowser(createContext) {
   return {
-    newContext: pageOptions => createContext(pageOptions, false),
+    async newContext(pageOptions) {
+      checkContextOptions(pageOptions);
+      return createContext(pageOptions, false);
+    },
     async newPage(pageOptions) {
+      checkContextOptions(pageOptions);
       const context = await createContext(pageOptions, true);
       try { return await context.newPage(); }
       catch (error) {
@@ -1074,8 +1086,8 @@ async function executeWorker(units, options, workerIndex, shutdown, report, shar
           if (worker) throw new Error('Worker fixture cannot depend on test fixture: ' + name);
           let instance = cache.get('request');
           if (!instance) {
-            const { baseURL, extraHTTPHeaders, storageState, userAgent } = pageOptions;
-            const value = createRequestContext({ baseURL, extraHTTPHeaders, storageState, userAgent }, () => runtime.getStore()?.signal);
+            const { baseURL, extraHTTPHeaders, storageState, userAgent, ignoreHTTPSErrors, httpCredentials } = pageOptions;
+            const value = createRequestContext({ baseURL, extraHTTPHeaders, storageState, userAgent, ignoreHTTPSErrors, httpCredentials }, () => runtime.getStore()?.signal);
             instance = { value, close: async () => (await value.catch(() => {}))?.dispose() };
             cache.set('request', instance);
             instances.push(instance);
@@ -1591,7 +1603,8 @@ async function run(paths, { config: configPath, project: selected, workers: cliW
     for (const { project, active, units } of runs) {
       const { use, retries, expect } = project;
       if (workers > 1) checkTransferable(use);
-      const execution = { ...options, use, retries, cliHeadless, config: resolved, projectIndex: project.index, headless: cliHeadless ?? use.headless,
+      const execution = { ...options, use, retries, cliHeadless, config: resolved, projectIndex: project.index,
+        headless: cliHeadless ?? use.headless ?? use.launchOptions?.headless,
         timeout: operationTimeout(cliTimeout ?? project.timeout),
         expectTimeout: expect?.timeout === undefined ? undefined : operationTimeout(expect.timeout) };
       reports.push(...await runProject(active, units, files, workers, execution, shutdown, project.name, booted));

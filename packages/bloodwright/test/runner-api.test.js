@@ -323,6 +323,25 @@ test('locator selector parsing preserves quoted attributes, text semantics, comb
   assert.match((await run(path, '--executable-path', executablePath)).stdout, /1 passed, 0 failed, 0 skipped/);
 });
 
+test('getByRole filters by level', live, async t => {
+  const path = await spec(t, `
+    import assert from 'node:assert/strict';
+    import { expect, test } from '@playwright/test';
+    test('levels', async ({ page }) => {
+      await page.setContent('<h1>One</h1><h2>Two</h2><h2 aria-level="1">Still two</h2>'
+        + '<div role="heading" aria-level="2">Also two</div><div role="heading">None</div>'
+        + '<ul role="tree"><li role="treeitem" aria-level="3">Leaf</li></ul>');
+      await expect(page.getByRole('heading', { level: 1 })).toHaveText('One');
+      await expect(page.getByRole('heading', { level: 2 })).toHaveText(['Two', 'Still two', 'Also two']);
+      await expect(page.getByRole('heading', { level: 2, name: 'Also' })).toHaveCount(1);
+      await expect(page.getByRole('heading', { level: 3 })).toHaveCount(0);
+      await expect(page.getByRole('treeitem', { level: 3 })).toHaveText('Leaf');
+      await expect(page.getByRole('heading')).toHaveCount(5);
+    });
+  `);
+  assert.match((await run(path, '--executable-path', executablePath)).stdout, /1 passed, 0 failed, 0 skipped/);
+});
+
 test('implicit contentinfo and banner roles only apply outside sectioning landmarks', live, async t => {
   const path = await spec(t, `
     import { expect, test } from '@playwright/test';

@@ -104,6 +104,8 @@
     "runner-cookies.js",
     "runner-events.js",
     "runner-frames.js",
+    "runner-handles.js",
+    "runner-serialize.js",
     "runner-page.js",
     "runner-route.js",
     "runner-request.js",

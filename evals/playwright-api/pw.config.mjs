@@ -1,1 +1,0 @@
-export default { testDir: "./lib", timeout: 15000, workers: 4, retries: 0, outputDir: '/tmp/pwout', reporter: [['json', { outputFile: 'pw.json' }], ['dot']], use: { launchOptions: { args: ['--enable-features=WebMCP'], executablePath: '/home/ubuntu/.local/bin/google-chrome' } } };

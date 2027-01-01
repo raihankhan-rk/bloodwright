@@ -133,8 +133,8 @@ function splitFrameSegments(selectors) {
   return segments;
 }
 
-export async function inspectAcrossFrames(page, args, { returnByValue = true, userGesture = true }, helpers) {
-  const { inspectSource, decode, thrown } = helpers;
+export async function inspectAcrossFrames(page, args, { returnByValue = true, userGesture = true, mainWorld = false }, helpers) {
+  const { inspectSource, decode, thrown, needsEngines, installEngines } = helpers;
   const toRelease = [];
 
   async function resolveContextId(frameCtx, wantMainWorld) {
@@ -167,27 +167,19 @@ export async function inspectAcrossFrames(page, args, { returnByValue = true, us
       }
       if (frameMeta) frameMeta = { ...frameMeta, offsetX, offsetY };
     }
-    const payload = frameMeta ? { ...frameArgs, frame: frameMeta } : frameArgs;
+    const payload = { ...frameArgs, engineCount: args.engineCount, ...(frameMeta && { frame: frameMeta }) };
     const [root] = payload.selectors;
-    if (root?.kind === 'element') {
-      const response = await page.sendTo(root.sessionId, 'Runtime.callFunctionOn', {
-        objectId: root.objectId, functionDeclaration: 'function (args) { return ' + inspectSource + '(args, this); }',
-        arguments: [{ value: payload }], awaitPromise: true, returnByValue: byValue, userGesture: gesture,
-      });
-      return inspected(response, frameCtx, byValue);
-    }
-    const contextId = await resolveContextId(frameCtx, !byValue);
-    const params = {
-      expression: inspectSource + '(' + JSON.stringify(payload) + ')',
-      awaitPromise: true,
-      returnByValue: byValue,
-      userGesture: gesture,
+    const element = root?.kind === 'element' ? root : undefined;
+    const contextId = element ? undefined : await resolveContextId(frameCtx, mainWorld || !byValue);
+    const call = prepare => {
+      const options = { awaitPromise: true, returnByValue: byValue, userGesture: gesture };
+      const source = '{ const inspect = ' + inspectSource + ';' + prepare + 'return inspect(' + JSON.stringify(payload) + ', this); }';
+      return element
+        ? page.sendTo(element.sessionId, 'Runtime.callFunctionOn', { ...options, objectId: element.objectId, functionDeclaration: 'function () ' + source })
+        : page.sendTo(frameCtx.sessionId, 'Runtime.evaluate', { ...options, expression: '(() => ' + source + ')()', ...(contextId !== undefined && { contextId }) });
     };
-    if (contextId !== undefined) params.contextId = contextId;
-    return inspected(await page.sendTo(frameCtx.sessionId, 'Runtime.evaluate', params), frameCtx, byValue);
-  }
-
-  async function inspected(response, frameCtx, byValue) {
+    let response = await call('');
+    if (response.result.value === needsEngines) response = await call('(' + installEngines() + ').call(inspect);');
     if (response.exceptionDetails) throw thrown(response.exceptionDetails);
     if (!byValue) return { ...response.result, sessionId: frameCtx.sessionId, frameId: frameCtx.frameId };
     const value = decode(response.result);

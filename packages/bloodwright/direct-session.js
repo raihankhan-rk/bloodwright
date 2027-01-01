@@ -6,6 +6,18 @@ import { operationTimeout } from './launcher.js';
 
 const typingBatch = 64;
 const rejectedNavigation = /^net::ERR_(?:NAME_NOT_RESOLVED|CONNECTION_REFUSED|ADDRESS_UNREACHABLE|INTERNET_DISCONNECTED|INVALID_URL|BLOCKED_BY_CLIENT|(?:CERT|SSL)_[A-Z0-9_]+)$/;
+const lifecycleEvents = new Map([
+  ['domcontentloaded', 'DOMContentLoaded'],
+  ['load', 'load'],
+  ['networkidle', 'networkIdle'],
+]);
+
+export function navigationWaitUntil(waitUntil = 'load') {
+  if (waitUntil !== 'commit' && !lifecycleEvents.has(waitUntil)) {
+    throw new Error('waitUntil: expected one of (load|domcontentloaded|networkidle|commit)');
+  }
+  return waitUntil;
+}
 
 function deadline(timeout) {
   const milliseconds = operationTimeout(timeout);
@@ -471,13 +483,17 @@ export class DirectPage extends EventEmitter {
 
   title() { return this.evaluate('document.title'); }
 
-  async #navigate(action, timeout, lifecycle = 'load') {
+  /** Resolves to the loader ID of the new document, undefined within the same document, or null when there is nowhere to go. */
+  async #navigate(action, timeout, waitUntil = 'load') {
+    waitUntil = navigationWaitUntil(waitUntil);
+    const lifecycleEvent = lifecycleEvents.get(waitUntil);
     const milliseconds = operationTimeout(timeout);
     await this.attach();
     const signal = milliseconds
       ? AbortSignal.any([this.#lifetime.signal, AbortSignal.timeout(milliseconds)])
       : this.#lifetime.signal;
     let matches = () => false;
+    const commits = [];
     const events = [];
     const { promise, resolve, reject } = Promise.withResolvers();
     void promise.catch(() => {});
@@ -485,12 +501,16 @@ export class DirectPage extends EventEmitter {
     void cancelled.promise.catch(() => {});
     const onProtocol = (method, params) => {
       if ((params?.frameId ?? params?.frame?.id) !== this.#frameId) return;
+      if (method === 'Page.frameNavigated') commits.push(params.frame.loaderId);
       if (method !== 'Page.navigatedWithinDocument'
-          && !(method === 'Page.lifecycleEvent' && params.name === lifecycle)
-          && !(method === 'Page.frameNavigated' && (lifecycle === 'commit' || params.type === 'BackForwardCacheRestore'))) return;
-      if (matches(method, params)) resolve();
+          && !(method === 'Page.lifecycleEvent' && params.name === lifecycleEvent)
+          && !(method === 'Page.frameNavigated'
+            && (waitUntil === 'commit' || params.type === 'BackForwardCacheRestore'))) return;
+      if (matches(method, params)) resolve(method);
       else events.push([method, params]);
     };
+    // What came before the command belongs to an earlier navigation.
+    const forget = () => { commits.length = events.length = 0; };
     const onAbort = () => {
       const reason = this.isClosed() ? signal.reason
         : Object.assign(new Error('Timeout ' + milliseconds + 'ms exceeded'), { name: 'TimeoutError' });
@@ -501,43 +521,64 @@ export class DirectPage extends EventEmitter {
     signal.addEventListener('abort', onAbort, { once: true });
     try {
       signal.throwIfAborted();
-      const navigation = await Promise.race([action(), cancelled.promise]);
+      const navigation = await Promise.race([action(signal, forget), cancelled.promise]);
       if (navigation?.errorText) throw new Error(navigation.errorText);
       if (navigation?.isDownload) throw new Error('Navigation started a download');
-      matches = navigation === undefined
-        ? () => true
-        : (method, params) => navigation.loaderId
-          ? (params.loaderId ?? params.frame?.loaderId) === navigation.loaderId
-          : method === 'Page.navigatedWithinDocument';
-      if (!events.some(args => matches(...args))) await promise;
+      if (!navigation) return null;
+      const { loaderId, sameDocument } = navigation;
+      // The page that is replaced can still send events, and the new one can redirect before it gets to the state.
+      matches = (method, params) => {
+        if (method === 'Page.navigatedWithinDocument') return Boolean(sameDocument?.(params.url));
+        const first = loaderId ? commits.indexOf(loaderId) : 0;
+        return first >= 0 && commits.includes(params.loaderId ?? params.frame.loaderId, first);
+      };
+      const [method] = events.find(args => matches(...args)) ?? [await promise];
+      return method === 'Page.navigatedWithinDocument' ? undefined : loaderId ?? commits[0];
     } finally {
       signal.removeEventListener('abort', onAbort);
       this.off('protocol', onProtocol);
     }
   }
 
-  goto(url, { timeout, referer, lifecycle, onDispatch, onRejected } = {}) {
+  // Chrome refuses these commands for a moment while a committed page takes over from the last one.
+  async #sendToActive(signal, forget, method, params, onDispatch) {
+    for (let attempt = 1; ; attempt++) {
+      forget();
+      try { return await this.send(method, params, onDispatch); }
+      catch (error) {
+        if (attempt === 50 || !error.message.includes('Not attached to an active page')) throw error;
+        await delay(20, undefined, { signal });
+      }
+    }
+  }
+
+  goto(url, { timeout, waitUntil, referer, onDispatch, onRejected } = {}) {
     return this.#navigate(async () => {
       const navigation = await this.send('Page.navigate', referer === undefined ? { url } : { url, referrer: referer, referrerPolicy: 'unsafeUrl' }, onDispatch);
       if (!navigation.isDownload && rejectedNavigation.test(navigation.errorText)) onRejected?.();
-      return navigation;
-    }, timeout, lifecycle);
+      return navigation.loaderId ? navigation : { ...navigation, sameDocument: () => true };
+    }, timeout, waitUntil);
   }
 
-  reload({ timeout, lifecycle, onDispatch } = {}) {
-    return this.#navigate(async () => { await this.send('Page.reload', undefined, onDispatch); }, timeout, lifecycle);
+  reload({ timeout, waitUntil, onDispatch } = {}) {
+    return this.#navigate(async (signal, forget) => {
+      await this.#sendToActive(signal, forget, 'Page.reload', undefined, onDispatch);
+      return {};
+    }, timeout, waitUntil);
   }
 
-  async #history(offset, timeout, onDispatch) {
-    const { currentIndex, entries } = await this.send('Page.getNavigationHistory');
-    const entry = entries[currentIndex + offset];
-    if (entry) await this.#navigate(async () => {
-      await this.send('Page.navigateToHistoryEntry', { entryId: entry.id }, onDispatch);
-    }, timeout);
+  async #history(offset, { timeout, waitUntil, onDispatch } = {}) {
+    return this.#navigate(async (signal, forget) => {
+      const { currentIndex, entries } = await this.#sendToActive(signal, forget, 'Page.getNavigationHistory');
+      const entry = entries[currentIndex + offset];
+      if (!entry) return;
+      await this.#sendToActive(signal, forget, 'Page.navigateToHistoryEntry', { entryId: entry.id }, onDispatch);
+      return { sameDocument: url => url === entry.url };
+    }, timeout, waitUntil);
   }
 
-  goBack({ timeout, onDispatch } = {}) { return this.#history(-1, timeout, onDispatch); }
-  goForward({ timeout, onDispatch } = {}) { return this.#history(1, timeout, onDispatch); }
+  goBack(options) { return this.#history(-1, options); }
+  goForward(options) { return this.#history(1, options); }
 
   setViewportSize({ width, height }) {
     return this.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });

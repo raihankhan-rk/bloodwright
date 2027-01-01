@@ -65,6 +65,19 @@ test('waitForNavigation times out and checks its options', async ({ page, url })
   expect(await message(page.waitForNavigation({ waitUntil: 'never' }))).toContain('waitUntil: expected one of (load|domcontentloaded|networkidle|commit)');
 });
 
+test('goBack and goForward return the response, or null when there is none', async ({ page, url }) => {
+  await page.goto(url + '/a');
+  await page.goto(url + '/b');
+  const back = await page.goBack();
+  expect([back.url(), back.status()]).toEqual([url + '/a', 200]);
+  const forward = await page.goForward({ waitUntil: 'commit' });
+  expect([forward.url(), forward.status()]).toEqual([url + '/b', 200]);
+  expect(await page.goForward()).toBe(null);
+  await page.goto(url + '/b#x');
+  expect(await page.goBack()).toBe(null);
+  expect(await message(page.goBack({ waitUntil: 'never' }))).toContain('waitUntil: expected one of (load|domcontentloaded|networkidle|commit)');
+});
+
 test('goto waits until the asked state', async ({ page, url }) => {
   await page.route('**/with-slow-image', route => route.fulfill({ contentType: 'text/html', body: '<h1>x</h1><img src="/slow?ms=1500">' }));
   for (const waitUntil of ['commit', 'domcontentloaded']) {

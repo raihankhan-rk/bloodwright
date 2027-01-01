@@ -2,6 +2,8 @@ import type { Readable } from 'node:stream';
 import type { LaunchOptions } from './direct.js';
 
 interface Timed { timeout?: number }
+type WaitUntil = 'commit' | 'load' | 'domcontentloaded' | 'networkidle';
+interface NavigationOptions extends Timed { waitUntil?: WaitUntil }
 interface TextOptions { exact?: boolean }
 type Text = string | RegExp;
 type SelectOption = string | { value?: string; label?: string; index?: number };
@@ -239,7 +241,6 @@ export interface Response extends ResponseMetadata {
   finished(): Promise<Error | null>;
 }
 
-type WaitUntil = 'commit' | 'load' | 'domcontentloaded' | 'networkidle';
 /** A call that can be undone. */
 export interface Disposable {
   dispose(): Promise<void>;
@@ -259,7 +260,7 @@ export class Page implements Finders, AsyncDisposable, Bindings {
   addLocatorHandler(locator: Locator, handler: (locator: Locator) => Promise<any>, options?: { times?: number; noWaitAfter?: boolean }): Promise<void>;
   removeLocatorHandler(locator: Locator): Promise<void>;
   addScriptTag(options?: { url?: string; path?: string; content?: string; type?: string }): Promise<ElementHandle<HTMLScriptElement>>;
-  waitForNavigation(options?: Timed & { url?: string | RegExp | ((url: URL) => boolean); waitUntil?: WaitUntil; signal?: AbortSignal }): Promise<Response | null>;
+  waitForNavigation(options?: NavigationOptions & { url?: string | RegExp | ((url: URL) => boolean); signal?: AbortSignal }): Promise<Response | null>;
   waitForSelector<Selector extends string>(selector: Selector, options?: Timed & { state?: 'attached' | 'visible'; strict?: boolean }): Promise<ElementHandle<ElementFor<Selector>>>;
   waitForSelector<Selector extends string>(selector: Selector, options: Timed & { state?: 'attached' | 'detached' | 'visible' | 'hidden'; strict?: boolean }): Promise<ElementHandle<ElementFor<Selector>> | null>;
   waitForRequest(
@@ -329,11 +330,12 @@ export class Page implements Finders, AsyncDisposable, Bindings {
   getAttribute: SelectorAction<Locator['getAttribute']>;
   isVisible(selector: string, options?: Timed & { strict?: boolean }): Promise<boolean>;
   setContent(html: string, options?: Timed): Promise<void>;
-  goto(url: string, options?: Timed & { waitUntil?: WaitUntil; referer?: string }): Promise<Response | null>;
-  reload(options?: Timed & { waitUntil?: WaitUntil }): Promise<Response | null>;
+  goto(url: string, options?: NavigationOptions & { referer?: string }): Promise<Response | null>;
+  reload(options?: NavigationOptions): Promise<Response | null>;
+  goBack(options?: NavigationOptions): Promise<Response | null>;
+  goForward(options?: NavigationOptions): Promise<Response | null>;
   waitForLoadState(state?: 'load' | 'domcontentloaded' | 'networkidle', options?: Timed): Promise<void>;
-  waitForURL(url: string | RegExp | ((url: URL) => boolean),
-    options?: Timed & { waitUntil?: WaitUntil }): Promise<void>;
+  waitForURL(url: string | RegExp | ((url: URL) => boolean), options?: NavigationOptions): Promise<void>;
   send<Result = Record<string, unknown>>(method: string, params?: Record<string, unknown>): Promise<Result>;
   title(): Promise<string>;
   url(): string;

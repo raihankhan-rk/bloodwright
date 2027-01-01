@@ -1,12 +1,11 @@
 import { randomBytes } from 'node:crypto';
 import { createReadStream, mkdtempSync } from 'node:fs';
 import { copyFile, mkdir, readFile, rm, stat } from 'node:fs/promises';
-import { STATUS_CODES } from 'node:http';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { inspect as formatValue, isDeepStrictEqual } from 'node:util';
-import { DirectPage, modifierMask } from './direct-session.js';
+import { DirectPage, modifierMask, navigationWaitUntil } from './direct-session.js';
 import { operationTimeout } from './launcher.js';
 import { matchesAriaSnapshot, parseAriaSnapshot } from './runner-aria.js';
 import { closedMessage, manageListeners, TimeoutError, waitForEvent } from './runner-events.js';
@@ -1473,13 +1472,6 @@ export class DownloadStore {
   }
 }
 
-// The lifecycle event of the browser for each load state. The runner tracks an idle network itself.
-const lifecycleEvents = { load: 'load', domcontentloaded: 'DOMContentLoaded', networkidle: 'load', commit: 'commit' };
-
-function checkWaitUntil(waitUntil) {
-  if (!Object.hasOwn(lifecycleEvents, waitUntil)) throw new Error('waitUntil: expected one of (load|domcontentloaded|networkidle|commit)');
-}
-
 export class Page extends DirectPage {
   get request() { return this.context().request; }
 
@@ -2410,13 +2402,13 @@ export class Page extends DirectPage {
   /** Waits for the main frame to navigate, and returns the response of the new document. */
   waitForNavigation({ url, waitUntil = 'load', timeout = this.navigationTimeout, signal } = {}) {
     const promise = this.trackStep('page.waitForNavigation()', () => {
-      checkWaitUntil(waitUntil);
+      navigationWaitUntil(waitUntil);
       const matches = urlMatcher(url, this.options.baseURL);
       const ms = operationTimeout(timeout), started = performance.now();
       let latest;
       const onRequest = request => { if (request.isNavigationRequest() && request.frame() === this.mainFrame()) latest = request; };
       this.on('request', onRequest);
-      return this.#navigationResponse(async () => {
+      return this.#navigationResponse(async committed => {
         try {
           await this.waitForEvent('framenavigated', {
             timeout: ms, signal,
@@ -2424,7 +2416,9 @@ export class Page extends DirectPage {
             failures: [[this, 'requestfailed', request => request === latest ? new Error(request.failure().errorText) : undefined]],
           });
         } finally { this.off('request', onRequest); }
+        const loaderId = committed();
         if (waitUntil !== 'commit') await this.waitForLoadState(waitUntil, { timeout: ms && Math.max(1, Math.floor(ms - (performance.now() - started))) });
+        return loaderId;
       });
     });
     void promise.catch(() => {});
@@ -2544,33 +2538,33 @@ export class Page extends DirectPage {
     }
   }
 
+  /** Within the same document no state is reached again, so this waits only when the document is not there yet. */
+  async #reached(navigate, { timeout, waitUntil }) {
+    const ms = operationTimeout(timeout);
+    const started = performance.now();
+    const loaderId = await navigate({ timeout, waitUntil });
+    if (loaderId === undefined && waitUntil !== 'commit') {
+      await this.waitForLoadState(waitUntil, { timeout: ms ? Math.max(1, Math.floor(ms - (performance.now() - started))) : 0 });
+    }
+    return loaderId;
+  }
+
+  /** `navigate` resolves to the loader ID of the document that it opened. It can ask for the last one that the browser committed. */
   async #navigationResponse(navigate) {
     await this.#ensureNetwork();
     const requests = new Map();
-    let loaderId;
+    let committed;
     const onProtocol = (method, params) => {
       if (method === 'Network.requestWillBeSent' && params.requestId === params.loaderId) {
         requests.set(params.loaderId, this.#traffic.request(params.requestId));
-      } else if (method === 'Page.frameNavigated' && !params.frame.parentId) loaderId = params.frame.loaderId;
+      } else if (method === 'Page.frameNavigated' && !params.frame.parentId) committed = params.frame.loaderId;
     };
     this.on('protocol', onProtocol);
     try {
-      await navigate();
-      return requests.get(loaderId)?.existingResponse() ?? null;
+      return requests.get(await navigate(() => committed))?.existingResponse() ?? null;
     } finally {
       this.off('protocol', onProtocol);
     }
-  }
-
-  /** Navigates until a load state. `navigate` gets the time limit and the browser's name for the state. */
-  async #navigateUntil(waitUntil, timeout, navigate) {
-    checkWaitUntil(waitUntil);
-    const ms = operationTimeout(timeout), started = performance.now();
-    const response = await this.#navigationResponse(() => navigate({ timeout: ms, lifecycle: lifecycleEvents[waitUntil] }));
-    if (waitUntil === 'networkidle') {
-      await this.waitForLoadState('networkidle', { timeout: ms && Math.max(1, Math.floor(ms - (performance.now() - started))) });
-    }
-    return response;
   }
 
   goto(url, { timeout = this.navigationTimeout, waitUntil = 'load', referer } = {}) {
@@ -2581,16 +2575,21 @@ export class Page extends DirectPage {
       }
       await this.#ensureMotionTracker().catch(() => {});
       const target = this.options.baseURL ? new URL(url, this.options.baseURL).href : url;
-      return this.#navigateUntil(waitUntil, timeout, options => super.goto(target, { ...options, referer: referer ?? header }));
+      return this.#navigationResponse(() => this.#reached(
+        options => super.goto(target, { ...options, referer: referer ?? header }), { timeout, waitUntil }));
     });
   }
 
   reload({ timeout = this.navigationTimeout, waitUntil = 'load' } = {}) {
-    return this.trackStep('page.reload()', () => this.#navigateUntil(waitUntil, timeout, options => super.reload(options)));
+    return this.trackStep('page.reload()', () => this.#navigationResponse(() => super.reload({ timeout, waitUntil })));
   }
 
-  goBack({ timeout = this.navigationTimeout } = {}) { return super.goBack({ timeout }); }
-  goForward({ timeout = this.navigationTimeout } = {}) { return super.goForward({ timeout }); }
+  goBack({ timeout = this.navigationTimeout, waitUntil = 'load' } = {}) {
+    return this.#navigationResponse(() => this.#reached(options => super.goBack(options), { timeout, waitUntil }));
+  }
+  goForward({ timeout = this.navigationTimeout, waitUntil = 'load' } = {}) {
+    return this.#navigationResponse(() => this.#reached(options => super.goForward(options), { timeout, waitUntil }));
+  }
 
   content() {
     return this.evaluate(() => (document.doctype ? new XMLSerializer().serializeToString(document.doctype) : '')

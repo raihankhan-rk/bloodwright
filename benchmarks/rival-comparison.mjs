@@ -279,10 +279,10 @@ await writeFile(config, `export default { testDir: '.', fullyParallel: false, re
 const runnerFlags = ['test', '--workers', '4', '--executable-path', browser, '.'];
 const playwrightCli = join(packageDir, 'node_modules/@playwright/test/cli.js');
 const runnerArms = [
-  { name: 'bloodwright', args: [cli, ...runnerFlags], passed: /40 passed, 0 failed, 0 skipped/ },
-  { name: 'bloodwright --share-browser', args: [cli, ...runnerFlags, '--share-browser'], passed: /40 passed, 0 failed, 0 skipped/ },
+  { name: 'bloodwright', args: [cli, ...runnerFlags], passed: /\b40 passed/ },
+  { name: 'bloodwright --share-browser', args: [cli, ...runnerFlags, '--share-browser'], passed: /\b40 passed/ },
   { name: 'playwright test', args: [playwrightCli, 'test', '--workers=4', '--config', config], passed: /\b40 passed/ },
-  ...values.baseline ? [{ name: 'baseline', args: [resolve(values.baseline), ...runnerFlags], passed: /40 passed, 0 failed, 0 skipped/ }] : [],
+  ...values.baseline ? [{ name: 'baseline', args: [resolve(values.baseline), ...runnerFlags], passed: /\b40 passed/ }] : [],
 ];
 
 /** @param {typeof runnerArms[number]} arm */

@@ -29,7 +29,7 @@ async function listen(t, server) {
 }
 
 async function run(root, endpoint, workers = 1, ...args) {
-  return exec(process.execPath, [cli, 'test', '.', '--workers', String(workers),
+  return exec(process.execPath, [cli, 'test', '--reporter', 'summary', '.', '--workers', String(workers),
     '--executable-path', join(root, 'must-not-launch'), ...args], {
     cwd: root,
     env: { ...process.env, TEST_CDP: endpoint },
@@ -235,7 +235,7 @@ test('interrupting a worker run releases external CDP resources', {
       await new Promise(() => {});
     });
   `);
-  const child = spawn(process.execPath, [cli, 'test', '.', '--workers', '2', '--executable-path', join(root, 'must-not-launch')], {
+  const child = spawn(process.execPath, [cli, 'test', '--reporter', 'summary', '.', '--workers', '2', '--executable-path', join(root, 'must-not-launch')], {
     cwd: root, env: { ...process.env, TEST_CDP: endpoint }, stdio: ['ignore', 'pipe', 'pipe'],
   });
   const done = once(child, 'close');

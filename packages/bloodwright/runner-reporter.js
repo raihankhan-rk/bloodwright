@@ -140,8 +140,10 @@ const builtIn = {
 };
 const loadListMode = () => import('./reporters/list-mode.js').then(module => module.ListModeReporter);
 const terminal = ['dot', 'failures', 'line', 'list'];
+/** Bloodwright's own reporter: failures, and one line with the number of tests that passed, failed and were skipped. */
+const summaryReporter = 'summary';
 /** The names that are not paths of custom reporters. */
-export const reporterNames = [...Object.keys(builtIn), ...missingReporters];
+export const reporterNames = [...Object.keys(builtIn), summaryReporter, ...missingReporters];
 
 function extraReporter() {
   const name = process.env.PW_TEST_REPORTER;
@@ -174,24 +176,24 @@ export async function createMergeReporters(configDir, names, load) {
   const add = createFactory({ configDir, mode: 'merge', load });
   const reporters = [];
   for (const [name, options] of [...names, ...extraReporter()]) {
-    if (missingReporters.includes(name)) throw new Error('bloodwright does not have the "' + name + '" reporter');
+    if ([summaryReporter, ...missingReporters].includes(name)) throw new Error('bloodwright cannot merge reports with the "' + name + '" reporter');
     reporters.push(await add(name, options));
   }
   return new MergeReporters(undefined, reporters);
 }
 
 /**
- * The reporters that the config, the command line or PW_TEST_REPORTER asks for. Without one, or with `durations`, Bloodwright
- * prints its own summary in place of the terminal reporters. `isReported` tells whether any needs events.
+ * The reporters that the config, the command line or PW_TEST_REPORTER asks for. With `durations`, the summary replaces the
+ * terminal reporters. `isReported` tells whether any needs events.
  */
-export async function createReporters({ config, projects, configDir, hasReporter }, { durations, list, load, selection }) {
-  const names = [...hasReporter ? config.reporter : [], ...extraReporter()];
-  const usesSummary = !names.length || durations;
+export async function createReporters({ config, projects, configDir }, { durations, list, load, selection }) {
+  const names = [...config.reporter, ...extraReporter()];
+  const usesSummary = durations || names.some(([name]) => name === summaryReporter);
   for (const { id, project } of projects) project.__projectId = id;
   const reporters = [];
   const add = createFactory({ configDir, mode: list ? 'list' : 'test', load, commandHash: await hashCommand(selection, config.tags) });
   for (const [name, options] of names) {
-    if (!missingReporters.includes(name) && !(usesSummary && terminal.includes(name))) reporters.push(await add(name, options));
+    if (name !== summaryReporter && !missingReporters.includes(name) && !(usesSummary && terminal.includes(name))) reporters.push(await add(name, options));
   }
   const isPrinting = reporters.some(printsToStdio);
   if (!usesSummary && !isPrinting) reporters.unshift(await add(process.env.CI ? 'dot' : 'line'));

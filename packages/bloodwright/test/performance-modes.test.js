@@ -169,7 +169,7 @@ test('--share-browser runs parallel workers on one browser with isolated context
         expect(await page.evaluate(() => { window.seen = (window.seen ?? 0) + 1; return window.seen; })).toBe(1);
       });`);
   }
-  const run = (...flags) => exec(process.execPath, [cliPath, 'test', browser.directory, '--workers', '3',
+  const run = (...flags) => exec(process.execPath, [cliPath, 'test', '--reporter', 'summary', browser.directory, '--workers', '3',
     '--executable-path', browser.wrapper, ...flags], { timeout: 45_000 });
   assert.match((await run('--share-browser')).stdout, /6 passed, 0 failed/);
   assert.equal(await browser.launches(), 1);

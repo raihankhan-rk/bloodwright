@@ -21,7 +21,7 @@ async function run(t, source) {
   t.after(() => rm(dir, { recursive: true, force: true }));
   const path = join(dir, 'route.spec.mjs');
   await writeFile(path, "import { test, expect } from '@playwright/test';\n" + source);
-  return exec(process.execPath, [cli, 'test', path, '--timeout', '5000', '--executable-path', chrome], { timeout: 30_000 });
+  return exec(process.execPath, [cli, 'test', '--reporter', 'summary', path, '--timeout', '5000', '--executable-path', chrome], { timeout: 30_000 });
 }
 
 test('a stale interception retires the route without hiding other failures', async () => {

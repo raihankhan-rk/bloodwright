@@ -1,6 +1,4 @@
 #!/usr/bin/env node
-import { spawn } from 'node:child_process';
-import { once } from 'node:events';
 import { release } from 'node:os';
 import { resolve } from 'node:path';
 import { parseArgs } from 'node:util';
@@ -271,26 +269,10 @@ function supportsNativeBundle() {
 }
 
 async function testCommand(args) {
-  const { legacyTypeScriptArgs, runSuite } = await import('./runner.js');
+  const { runSuite } = await import('./runner.js');
   const { testArguments } = await import('./cli-test.js');
   const { help: wantsHelp, paths, options } = testArguments(args);
   if (wantsHelp) return void process.stdout.write(help + '\n');
-  const typescriptArgs = legacyTypeScriptArgs().filter(flag => !process.execArgv.includes(flag));
-  if (typescriptArgs.length && process.features.typescript !== 'transform') {
-    const child = spawn(process.execPath, [...process.execArgv, ...typescriptArgs, ...process.argv.slice(1)], { stdio: 'inherit' });
-    const interrupt = () => child.kill('SIGINT');
-    const terminate = () => child.kill('SIGTERM');
-    process.on('SIGINT', interrupt);
-    process.on('SIGTERM', terminate);
-    try {
-      const [code, signal] = await once(child, 'exit');
-      process.exitCode = code ?? (signal === 'SIGINT' ? 130 : signal === 'SIGTERM' ? 143 : 1);
-    } finally {
-      process.off('SIGINT', interrupt);
-      process.off('SIGTERM', terminate);
-    }
-    return;
-  }
   const { status } = await runSuite(paths, options);
   process.exitCode ||= status === 'passed' ? 0 : 1;
 }

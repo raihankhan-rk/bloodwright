@@ -25,6 +25,9 @@ const config = reporter => `{ retries: 1, projects: [{ name: 'one' }], reporter:
 const check = (title, reporter, options) => parity(title, files, { code: 1, prints: true, config: config(reporter), ...options });
 const errorContext = 'test-results/a-group-fails-one/error-context.md';
 
+check('no reporter setting', undefined, { outputs: [errorContext], env: { CI: undefined } });
+check('no reporter setting on CI', undefined, { outputs: [errorContext], env: { CI: '1' } });
+check('--list without a reporter setting', undefined, { code: 0, args: ['--list'], mayBeEmpty: true });
 for (const name of ['list', 'line', 'dot', 'failures', 'github', 'null', 'json', 'junit']) check('the ' + name + ' reporter', name, { outputs: [errorContext] });
 check('list prints steps and failures inline', [['list', { printSteps: true, printFailuresInline: true }]]);
 check('json and junit write files', [['json', { outputFile: 'out/report.json' }], ['junit', { outputFile: 'out/report.xml', includeRetries: true }]],
@@ -37,4 +40,4 @@ check('--add-reporter adds to them', 'dot', { args: ['--add-reporter', 'json'] }
 check('--list prints the tests', 'list', { code: 0, args: ['--list'], mayBeEmpty: true });
 check('--quiet hides output', 'list', { args: ['--quiet'] });
 parity('reportSlowTests names the slow files', `test('a', async () => { log('ran'); await new Promise(resolve => setTimeout(resolve, 50)); });`,
-  { prints: true, config: `{ reporter: 'list', reportSlowTests: { max: 1, threshold: 1 } }`, log: ['ran'] });
+  { prints: true, config: `{ reportSlowTests: { max: 1, threshold: 1 } }`, log: ['ran'] });

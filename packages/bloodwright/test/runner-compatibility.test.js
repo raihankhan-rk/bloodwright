@@ -67,7 +67,7 @@ async function spec(t, source, baseURL = '', args = []) {
   t.after(() => rm(dir, { recursive: true, force: true }));
   const file = join(dir, 'compat.spec.mjs');
   await writeFile(file, source.replaceAll('TEST_SERVER_URL', baseURL));
-  return exec(process.execPath, [cli, 'test', file, '--workers', '1',
+  return exec(process.execPath, [cli, 'test', '--reporter', 'summary', file, '--workers', '1',
     ...(chrome ? ['--executable-path', chrome] : []), ...args], { timeout: 30_000 });
 }
 

@@ -24,7 +24,7 @@ async function fixture(t, files) {
   return dir;
 }
 
-const run = (cwd, ...args) => exec(process.execPath, [cli, 'test', ...args], { cwd, timeout: 60_000 });
+const run = (cwd, ...args) => exec(process.execPath, [cli, 'test', '--reporter', 'summary', ...args], { cwd, timeout: 60_000 });
 
 test('test.use({ launchOptions }) starts the browser with those options', live,
   t => passesOnBothTools(t, `

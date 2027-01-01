@@ -27,7 +27,7 @@ async function spec(t, source, name = 'feature.spec.ts') {
 }
 
 function run(path, ...args) {
-  return exec(process.execPath, [cli, 'test', path, ...args], { timeout: 20_000 });
+  return exec(process.execPath, [cli, 'test', '--reporter', 'summary', path, ...args], { timeout: 20_000 });
 }
 
 test('runner synchronous matchers and negation', () => {
@@ -1474,7 +1474,7 @@ test('runner signals clean up active browsers, profiles, and forked workers', {
   for (const workers of [1, 2]) {
     for (const [signal, code] of [['SIGINT', 130], ['SIGTERM', 143]]) {
       const profiles = await mkdtemp(join(root, 'profiles-'));
-      const child = spawn(process.execPath, [cli, 'test', path, '--workers', String(workers),
+      const child = spawn(process.execPath, [cli, 'test', '--reporter', 'summary', path, '--workers', String(workers),
         '--executable-path', executablePath], { env: { ...process.env, TMPDIR: profiles } });
       t.after(() => child.kill('SIGKILL'));
       const timeout = AbortSignal.timeout(8_000);
@@ -1518,7 +1518,7 @@ test('runner force-kills a blocked worker after the IPC shutdown grace period', 
       Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0);
     });
   `);
-  const child = spawn(process.execPath, [cli, 'test', path, '--workers', '2']);
+  const child = spawn(process.execPath, [cli, 'test', '--reporter', 'summary', path, '--workers', '2']);
   t.after(() => child.kill('SIGKILL'));
   const timeout = AbortSignal.timeout(7_000);
   const exited = once(child, 'exit', { signal: timeout });
@@ -1559,7 +1559,7 @@ test('runner can be interrupted while waiting for browser startup with no deadli
 require('node:fs').writeFileSync(process.env.BROWSER_PID_FILE, String(process.pid));
 setInterval(() => {}, 1000);
 `, { mode: 0o700 });
-  const child = spawn(process.execPath, [cli, 'test', path, '--timeout', '0', '--executable-path', wrapper], {
+  const child = spawn(process.execPath, [cli, 'test', '--reporter', 'summary', path, '--timeout', '0', '--executable-path', wrapper], {
     env: { ...process.env, TMPDIR: root, BROWSER_PID_FILE: marker }, stdio: 'ignore',
   });
   t.after(() => child.kill('SIGKILL'));

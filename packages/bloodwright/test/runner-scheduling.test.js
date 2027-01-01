@@ -71,5 +71,25 @@ parity('preserveOutput keeps only the output of failed tests', `
   test('b', () => log(existsSync(first)));
 `, { config: `{ preserveOutput: 'failures-only' }`, log: ['false'] });
 parity('a config with functions and classes reaches the workers', `
-  test('a', ({}, info) => log(typeof (info.project.metadata as any).read, info.config.metadata));
-`, { config: `{ workers: 2, metadata: { build: 7 }, projects: [{ metadata: { read: () => 1 } }] }`, log: ['function {"build":7,"actualWorkers":1}'] });
+  test('a', ({}, info) => log(typeof (info.project.metadata as any).read, info.config.metadata.build, info.config.metadata.actualWorkers));
+`, { config: `{ workers: 2, metadata: { build: 7 }, projects: [{ metadata: { read: () => 1 } }] }`, log: ['function 7 1'] });
+
+// The config makes the folder a git repository with one commit and an uncommitted change.
+const repository = settings => `(() => {
+  const { execSync } = process.getBuiltinModule('child_process'), { existsSync, appendFileSync } = process.getBuiltinModule('fs');
+  if (!existsSync('.git')) {
+    execSync('git init -q && git add a.spec.ts && git -c user.name=Ann -c user.email=a@b.c commit -qm first');
+    appendFileSync('a.spec.ts', '// changed');
+  }
+  return ${settings};
+})()`;
+const metadata = `test('a', ({}, { config }) => {
+  const { ci, gitCommit, gitDiff } = config.metadata as any;
+  log(ci?.buildHref ?? 'none', gitCommit?.subject ?? 'none', gitCommit?.author.name ?? 'none', gitDiff?.includes('// changed') ?? 'none');
+});`;
+const noCI = { GITHUB_ACTIONS: '', GITLAB_CI: '', JENKINS_URL: '' };
+parity('captureGitInfo is off by default', metadata, { env: noCI, config: repository('{}'), log: ['none none none none'] });
+parity('captureGitInfo adds the commit and the diff', metadata, { env: noCI,
+  config: repository('{ captureGitInfo: { commit: true, diff: true } }'), log: ['none first Ann true'] });
+parity('CI adds its links and the commit', metadata, { env: { ...noCI, GITLAB_CI: '1', CI_JOB_URL: 'https://ci.test/1' },
+  config: repository('{}'), log: ['https://ci.test/1 first Ann none'] });

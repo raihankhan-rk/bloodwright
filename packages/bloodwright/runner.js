@@ -20,6 +20,7 @@ import { Routes } from './runner-route.js';
 import { APIRequestContext, createRequestContext, request } from './runner-request.js';
 import { applyStorageState, saveStorageState } from './runner-storage.js';
 import { withLocation } from './runner-location.js';
+import { addGitInfo } from './runner-git-info.js';
 import { runStep } from './runner-steps.js';
 import { currentTestInfo, Interruption, modifierAnnotation, recorded, serializeError, setCurrentTestInfo, SkipTest, TestInfo, TestTimeout } from './runner-test-info.js';
 import { canIgnoreUse, checkChoices, checkContextOptions, checkSettings, contextTimeouts, defined, launchSettings, mergeUse } from './runner-options.js';
@@ -1911,6 +1912,7 @@ async function run(paths, { config: configPath, list = false, lastFailed, lastFa
     const files = await findFiles(projects, filters, paths, loaded.configured);
     if (!list) {
       await removeOutput(projects, resolved.configDir);
+      await step(() => addGitInfo(config.metadata, resolved.captureGitInfo, resolved.configDir));
       const count = Math.max(...[...files.values()].map(({ length }) => length), 0);
       if (resolved.webServers.length && config.workers > 1) booted.push(...Array.from({ length: Math.min(config.workers, count) }, forkWorker));
       teardowns.push(await step(() => startWebServers(resolved.webServers, resolved.configDir, shutdown)));

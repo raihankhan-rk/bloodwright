@@ -118,6 +118,7 @@
     "runner-storage.js",
     "runner-config.js",
     "runner-dispatcher.js",
+    "runner-git-info.js",
     "runner-glob.js",
     "runner-projects.js",
     "runner-reporter.js",

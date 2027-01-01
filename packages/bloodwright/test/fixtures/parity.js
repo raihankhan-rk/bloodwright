@@ -25,7 +25,7 @@ const header = `
     typeof value === 'string' ? value : JSON.stringify(value)).join(' ') + '\\n');
 `;
 
-async function runProject(t, tool, files, config, args) {
+async function runProject(t, tool, files, config, args, env) {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'bloodwright-parity-')));
   t.after(() => rm(root, { recursive: true, force: true }));
   await symlink(join(packageRoot, 'node_modules'), join(root, 'node_modules'));
@@ -43,17 +43,17 @@ async function runProject(t, tool, files, config, args) {
   const path = join(root, 'log.txt');
   await writeFile(path, '');
   const { code, output } = await new Promise(resolve => {
-    execFile(process.execPath, [...tools[tool], ...args], { cwd: root, timeout: 60_000, env: { ...process.env, LOG: path, BLOODWRIGHT_TEST_EXECUTABLE: executable, CI: '1', FORCE_COLOR: '0' } },
+    execFile(process.execPath, [...tools[tool], ...args], { cwd: root, timeout: 60_000, env: { ...process.env, LOG: path, BLOODWRIGHT_TEST_EXECUTABLE: executable, CI: '1', FORCE_COLOR: '0', ...env } },
       (error, stdout, stderr) => resolve({ code: error ? error.code : 0, output: stdout + stderr }));
   });
   return { code, output, log: (await readFile(path, 'utf8')).replaceAll(root, '<root>').replaceAll(/\\u001b\[\d+m|\x1b\[\d+m/g, '').split('\n').slice(0, -1) };
 }
 
 /** Runs `files`, a spec source or sources by name, on both tools and checks the exit code and, when given, the log lines. */
-export function parity(title, files, { code = 0, log, config = '{}', args = [], mayBeEmpty = false }) {
+export function parity(title, files, { code = 0, log, config = '{}', args = [], env = {}, mayBeEmpty = false }) {
   test('same as Playwright: ' + title, options, async t => {
     const named = typeof files === 'string' ? { 'a.spec.ts': files } : files;
-    const [playwright, bloodwright] = await Promise.all(Object.keys(tools).map(tool => runProject(t, tool, named, config, args)));
+    const [playwright, bloodwright] = await Promise.all(Object.keys(tools).map(tool => runProject(t, tool, named, config, args, env)));
     if (log) assert.deepEqual(playwright.log, log);
     assert.ok(mayBeEmpty || playwright.log.length, playwright.output);
     assert.deepEqual(bloodwright.log, playwright.log);

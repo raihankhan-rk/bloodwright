@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { setTimeout as delay } from 'node:timers/promises';
-import { Frame, Locator } from './runner-page.js';
+import { Frame } from './runner-handles.js';
+import { Locator } from './runner-page.js';
 
 // The slowMo and logger options. Nothing is wrapped until a context asks for one of them.
 const paced = new Set(['blur', 'check', 'clear', 'click', 'dblclick', 'dispatchEvent', 'down', 'dragAndDrop', 'dragTo', 'drop', 'fill',

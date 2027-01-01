@@ -18,7 +18,6 @@ import { closedMessage, manageListeners, TimeoutError, waitForEvent } from './ru
 import { expect, setExpectScope } from './runner-expect.js';
 import { checkHeaders, DownloadStore, initScriptSource, Page, selectors } from './runner-page.js';
 import { Routes } from './runner-route.js';
-import { certificateProxy, loadCertificates } from './runner-certificates.js';
 import { logProtocol, observeContext, observePage } from './runner-observe.js';
 import { contextProxyParams } from './runner-proxy.js';
 import { APIRequestContext, createRequestContext, request } from './runner-request.js';
@@ -719,7 +718,9 @@ async function createRunnerContext(client, browserValue, settings, activeDownloa
 } = {}) {
   let geolocation = checkGeolocation(settings.geolocation);
   const { frameId } = slot ? await slot.ready : {};
-  const certificates = settings.certificates = await loadCertificates(settings.clientCertificates);
+  // Loaded on demand, because few suites use certificates and every worker would pay for the import.
+  const { certificateProxy, loadCertificates } = settings.clientCertificates ? await import('./runner-certificates.js') : {};
+  const certificates = settings.certificates = await loadCertificates?.(settings.clientCertificates);
   const tunnel = certificates && await certificateProxy({ contexts: certificates, ignoreHTTPSErrors: settings.ignoreHTTPSErrors, proxy: settings.proxy });
   const { browserContextId } = slot ?? await client.send('Target.createBrowserContext',
     { disposeOnDetach: true, ...tunnel?.params ?? contextProxyParams(settings.proxy) }).catch(error => { tunnel?.close(); throw error; });

@@ -36,10 +36,3 @@ export function toProtocolCookie({ name, value, url, domain, path, expires, http
   return { name, value, url, domain, path, expires, httpOnly, secure, sameSite,
     ...(partitionKey && { partitionKey: { topLevelSite: partitionKey, hasCrossSiteAncestor: _crHasCrossSiteAncestor ?? true } }) };
 }
-
-/** Matches cookies by exact or regular expression filters. */
-export function cookieFilter({ name, domain, path } = {}) {
-  const matches = (filter, value) => filter === undefined
-    || (filter instanceof RegExp ? new RegExp(filter).test(value) : filter === value);
-  return cookie => matches(name, cookie.name) && matches(domain, cookie.domain) && matches(path, cookie.path);
-}

@@ -2,8 +2,6 @@ import type { Readable } from 'node:stream';
 import type { LaunchOptions } from './direct.js';
 
 interface Timed { timeout?: number }
-type WaitUntil = 'commit' | 'load' | 'domcontentloaded' | 'networkidle';
-interface NavigationOptions extends Timed { waitUntil?: WaitUntil }
 interface TextOptions { exact?: boolean }
 type Text = string | RegExp;
 type SelectOption = string | { value?: string; label?: string; index?: number };
@@ -16,7 +14,7 @@ interface Finders {
   getByLabel(text: Text, options?: TextOptions): Locator;
   getByText(text: Text, options?: TextOptions): Locator;
   getByPlaceholder(text: Text, options?: TextOptions): Locator;
-  getByTestId(id: Text): Locator;
+  getByTestId(id: string): Locator;
 }
 
 type MouseButton = 'left' | 'right' | 'middle';
@@ -38,11 +36,20 @@ type ColorScheme = 'light' | 'dark' | 'no-preference' | null;
 type ReducedMotion = 'reduce' | 'no-preference' | null;
 
 export type RouteURL = string | RegExp | ((url: URL) => boolean);
+export interface Request {
+  url(): string;
+  method(): string;
+  headers(): Record<string, string>;
+  postData(): string | null;
+  postDataJSON(): unknown;
+  resourceType(): string;
+  isNavigationRequest(): boolean;
+}
 export interface RouteOverrides {
   url?: string;
   method?: string;
   headers?: Record<string, string | undefined>;
-  postData?: APIRequestOptions['data'] | Uint8Array;
+  postData?: string | Uint8Array;
 }
 export interface RouteFetchOptions extends Timed {
   url?: string;
@@ -137,7 +144,6 @@ export interface Request {
   resourceType(): string;
   headers(): Record<string, string>;
   allHeaders(): Promise<Record<string, string>>;
-  headersArray(): Promise<HeaderEntry[]>;
   headerValue(name: string): Promise<string | null>;
   postData(): string | null;
   postDataBuffer(): Buffer | null;
@@ -149,17 +155,7 @@ export interface Request {
   response(): Promise<Response | null>;
   existingResponse(): Response | null;
   frame(): Frame;
-  serviceWorker(): Worker | null;
-  sizes(): Promise<{ requestBodySize: number; requestHeadersSize: number; responseBodySize: number; responseHeadersSize: number }>;
-  timing(): ResourceTiming;
 }
-interface HeaderEntry { name: string; value: string }
-/** Milliseconds from `startTime`, or -1 when a phase did not happen. `startTime` counts from the Unix epoch. */
-interface ResourceTiming {
-  startTime: number; domainLookupStart: number; domainLookupEnd: number; connectStart: number; secureConnectionStart: number;
-  connectEnd: number; requestStart: number; responseStart: number; responseEnd: number;
-}
-interface SecurityDetails { issuer?: string; protocol?: string; subjectName?: string; validFrom?: number; validTo?: number }
 
 interface EventSource<Events> {
   on<Event extends keyof Events>(event: Event, listener: (value: Events[Event]) => unknown): this;
@@ -237,43 +233,14 @@ interface ResponseMetadata {
 }
 export interface Response extends ResponseMetadata {
   allHeaders(): Promise<Record<string, string>>;
-  headersArray(): Promise<HeaderEntry[]>;
   headerValue(name: string): Promise<string | null>;
-  headerValues(name: string): Promise<string[]>;
-  fromServiceWorker(): boolean;
-  httpVersion(): Promise<string>;
-  securityDetails(): Promise<SecurityDetails | null>;
-  serverAddr(): Promise<{ ipAddress: string; port: number } | null>;
   request(): Request;
   frame(): Frame;
   finished(): Promise<Error | null>;
 }
 
-/** A call that can be undone. */
-export interface Disposable {
-  dispose(): Promise<void>;
-  [Symbol.asyncDispose](): Promise<void>;
-}
-interface BindingSource { context: BrowserContext; page: Page; frame: Frame }
-interface Bindings {
-  exposeFunction(name: string, callback: Function): Promise<Disposable>;
-  exposeBinding(name: string, callback: (source: BindingSource, ...args: any[]) => any): Promise<Disposable>;
-}
-type ElementFor<Selector extends string> = Selector extends keyof HTMLElementTagNameMap ? HTMLElementTagNameMap[Selector] : HTMLElement | SVGElement;
-
 export interface Page extends EventSource<PageEvents>, ListenerRemoval {}
-export class Page implements Finders, AsyncDisposable, Bindings {
-  exposeFunction: Bindings['exposeFunction'];
-  exposeBinding: Bindings['exposeBinding'];
-  addLocatorHandler(locator: Locator, handler: (locator: Locator) => Promise<any>, options?: { times?: number; noWaitAfter?: boolean }): Promise<void>;
-  removeLocatorHandler(locator: Locator): Promise<void>;
-  addScriptTag(options?: { url?: string; path?: string; content?: string; type?: string }): Promise<ElementHandle<HTMLScriptElement>>;
-  waitForNavigation(options?: NavigationOptions & { url?: string | RegExp | ((url: URL) => boolean); signal?: AbortSignal }): Promise<Response | null>;
-  waitForSelector<Selector extends string>(selector: Selector, options?: Timed & { state?: 'attached' | 'visible'; strict?: boolean }): Promise<ElementHandle<ElementFor<Selector>>>;
-  waitForSelector<Selector extends string>(selector: Selector, options: Timed & { state?: 'attached' | 'detached' | 'visible' | 'hidden'; strict?: boolean }): Promise<ElementHandle<ElementFor<Selector>> | null>;
-  waitForRequest(
-    urlOrPredicate: string | RegExp | ((request: Request) => boolean | Promise<boolean>), options?: Timed & { signal?: AbortSignal }
-  ): Promise<Request>;
+export class Page implements Finders, AsyncDisposable {
   private constructor();
   [Symbol.asyncDispose](): Promise<void>;
   setDefaultTimeout(timeout: number): void;
@@ -302,15 +269,14 @@ export class Page implements Finders, AsyncDisposable, Bindings {
   unrouteAll: Routing['unrouteAll'];
   emulateMedia(options?: {
     media?: 'screen' | 'print' | null; colorScheme?: ColorScheme; reducedMotion?: ReducedMotion;
-    forcedColors?: 'active' | 'none' | null; contrast?: 'no-preference' | 'more' | null;
   }): Promise<void>;
   viewportSize(): { width: number; height: number } | null;
   setViewportSize(size: { width: number; height: number }): Promise<void>;
-  addInitScript<Arg>(script: InitScript<Arg>, arg?: Arg): Promise<Disposable>;
+  addInitScript<Arg>(script: InitScript<Arg>, arg?: Arg): Promise<void>;
   waitForTimeout(timeout: number): Promise<void>;
   waitForResponse(
     urlOrPredicate: string | RegExp | ((response: Response) => boolean | Promise<boolean>),
-    options?: Timed & { signal?: AbortSignal }
+    options?: Timed
   ): Promise<Response>;
   waitForFunction: Frame['waitForFunction'];
   locator: Finders['locator'];
@@ -338,12 +304,11 @@ export class Page implements Finders, AsyncDisposable, Bindings {
   getAttribute: SelectorAction<Locator['getAttribute']>;
   isVisible(selector: string, options?: Timed & { strict?: boolean }): Promise<boolean>;
   setContent(html: string, options?: Timed): Promise<void>;
-  goto(url: string, options?: NavigationOptions & { referer?: string }): Promise<Response | null>;
-  reload(options?: NavigationOptions): Promise<Response | null>;
-  goBack(options?: NavigationOptions): Promise<Response | null>;
-  goForward(options?: NavigationOptions): Promise<Response | null>;
+  goto(url: string, options?: Timed): Promise<Response | null>;
+  reload(options?: Timed): Promise<Response | null>;
   waitForLoadState(state?: 'load' | 'domcontentloaded' | 'networkidle', options?: Timed): Promise<void>;
-  waitForURL(url: string | RegExp | ((url: URL) => boolean), options?: NavigationOptions): Promise<void>;
+  waitForURL(url: string | RegExp | ((url: URL) => boolean),
+    options?: Timed & { waitUntil?: 'commit' | 'load' | 'domcontentloaded' | 'networkidle' }): Promise<void>;
   send<Result = Record<string, unknown>>(method: string, params?: Record<string, unknown>): Promise<Result>;
   title(): Promise<string>;
   url(): string;
@@ -655,39 +620,26 @@ type ParametersRecord = Record<string, string | number | boolean>;
 export interface APIRequestOptions extends APIRequestPolicy {
   headers?: Record<string, string>;
   maxRetries?: number;
-  signal?: AbortSignal;
   params?: ParametersRecord | URLSearchParams | string;
   data?: string | Buffer | object | number | boolean | null;
-  form?: ParametersRecord | URLSearchParams | FormData | string;
-  multipart?: Record<string, string | number | boolean | Blob | FilePayload | Readable> | FormData;
+  form?: ParametersRecord | URLSearchParams | string;
+  multipart?: Record<string, string | number | boolean | Blob | FilePayload> | FormData;
 }
-export interface APIResponse extends ResponseMetadata, AsyncDisposable {
-  headersArray(): HeaderEntry[];
-  timing(): ResourceTiming;
-  serverAddr(): Promise<{ ipAddress: string; port: number } | null>;
-  securityDetails(): Promise<SecurityDetails | null>;
+export interface APIResponse extends ResponseMetadata {
+  headersArray(): { name: string; value: string }[];
   dispose(): Promise<void>;
 }
-export interface APIRequestContext extends AsyncDisposable, Pick<BrowserContext, 'cookies' | 'addCookies' | 'clearCookies'> {
+export interface APIRequestContext {
   get(url: string | URL, options?: APIRequestOptions): Promise<APIResponse>;
   post(url: string | URL, options?: APIRequestOptions): Promise<APIResponse>;
   put(url: string | URL, options?: APIRequestOptions): Promise<APIResponse>;
   patch(url: string | URL, options?: APIRequestOptions): Promise<APIResponse>;
   delete(url: string | URL, options?: APIRequestOptions): Promise<APIResponse>;
   head(url: string | URL, options?: APIRequestOptions): Promise<APIResponse>;
-  fetch(urlOrRequest: string | URL | Request, options?: APIRequestOptions & { method?: string }): Promise<APIResponse>;
+  fetch(url: string | URL, options?: APIRequestOptions & { method?: string }): Promise<APIResponse>;
   storageState(options?: { path?: string }): Promise<StorageState>;
-  dispose(options?: { reason?: string }): Promise<void>;
+  dispose(): Promise<void>;
 }
-interface SelectorEngine {
-  query(root: Document | Element | ShadowRoot, selector: string): Element | null | undefined;
-  queryAll(root: Document | Element | ShadowRoot, selector: string): Element[];
-}
-export const selectors: {
-  register(name: string, script: string | (() => Pick<SelectorEngine, 'queryAll'>) | { path?: string; content?: string },
-    options?: { contentScript?: boolean }): Promise<void>;
-  setTestIdAttribute(attributeName: string): void;
-};
 export const request: { newContext(options?: APIRequestContextOptions): Promise<APIRequestContext> };
 
 export interface Geolocation { latitude: number; longitude: number; accuracy?: number }
@@ -716,8 +668,6 @@ export interface RunnerUseOptions {
   navigationTimeout?: number;
   /** Makes selector-based page methods throw when more than one element matches. */
   strictSelectors?: boolean;
-  /** The attribute that `getByTestId` reads. Separate several names with commas. */
-  testIdAttribute?: string;
 }
 export interface Browser {
   newContext(options?: Omit<RunnerUseOptions, 'headless'>): Promise<BrowserContext>;
@@ -731,7 +681,7 @@ export const chromium: {
   /** Attaches to an explicit HTTP(S) discovery URL or browser-level WS(S) endpoint. */
   connectOverCDP(endpoint: string, options?: { timeout?: number }): Promise<AttachedBrowser>;
 };
-export interface BrowserContext extends Bindings, Routing, AsyncDisposable, EventSource<ContextEvents>, ListenerRemoval {
+export interface BrowserContext extends Routing, AsyncDisposable, EventSource<ContextEvents>, ListenerRemoval {
   readonly request: APIRequestContext;
   browser(): Browser;
   newPage(): Promise<Page>;
@@ -748,7 +698,7 @@ export interface BrowserContext extends Bindings, Routing, AsyncDisposable, Even
   setOffline(offline: boolean): Promise<void>;
   setGeolocation(geolocation: Geolocation | null): Promise<void>;
   grantPermissions(permissions: readonly string[], options?: { origin?: string }): Promise<void>;
-  addInitScript<Arg>(script: InitScript<Arg>, arg?: Arg): Promise<Disposable>;
+  addInitScript<Arg>(script: InitScript<Arg>, arg?: Arg): Promise<void>;
   storageState(options?: { path?: string; indexedDB?: boolean; opfs?: boolean }): Promise<StorageState>;
   clearCookies(options?: { name?: Text; domain?: Text; path?: Text }): Promise<void>;
   close(options?: { reason?: string }): Promise<void>;

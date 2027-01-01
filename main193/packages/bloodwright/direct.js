@@ -2,7 +2,6 @@ import { EventEmitter } from 'node:events';
 import { setTimeout as delay } from 'node:timers/promises';
 import { openRawWebSocketTransport, pipeTransport, webSocketTransport } from './cdp-transport.js';
 import { launchBrowser, launchBrowserPipe, operationTimeout } from './launcher.js';
-import { processAlive } from './profile-reaper.js';
 
 const maxDiscoveryBytes = 65_536;
 
@@ -244,16 +243,13 @@ export class CDPClient extends EventEmitter {
     return combine(promises);
   }
 
-  // Chrome holds localStorage writes for up to 5 seconds and can quit without saving them. It saves a page's writes once
-  // its storage process sees that the page's process is gone, and reports neither that nor the save.
+  // Chrome holds localStorage writes for up to 5 seconds and can quit without saving them. Closing a page queues its
+  // writes, and the storage process answers a later command only after saving them.
   async #savePages() {
     await this.send('Target.setDiscoverTargets', { discover: true });
     const pages = new Set((await this.send('Target.getTargets')).targetInfos
       .filter(({ type }) => type === 'page').map(({ targetId }) => targetId));
     if (!pages.size) return;
-    const renderers = async () => (await this.send('SystemInfo.getProcessInfo')).processInfo
-      .filter(({ type }) => type === 'renderer').map(({ id }) => id);
-    const before = await renderers();
     let forget;
     const closed = new Promise(resolve => {
       forget = targetId => { if (pages.delete(targetId) && !pages.size) resolve(); };
@@ -264,18 +260,9 @@ export class CDPClient extends EventEmitter {
     const { sessionId } = await this.send('Target.attachToTarget', { targetId, flatten: true });
     await Promise.all([...pages].map(id => this.send('Target.closeTarget', { targetId: id }).catch(() => forget(id))));
     await closed;
-    // Chrome reports a page closed before its process has exited.
-    const kept = new Set(await renderers());
-    const exiting = before.filter(pid => !kept.has(pid));
-    globalThis.D={before,kept:[...kept],exiting,aliveBefore:before.filter(processAlive)};
-    while (!this.#finished && exiting.some(processAlive)) await delay(2);
-    // The first command can overtake the exit notice. The second is only read after it, so its answer follows the save.
-    for (let i = 0; i < 2; i++) {
-      await this.send('Storage.clearDataForOrigin', {
-        origin: 'https://bloodwright.invalid', storageTypes: 'local_storage',
-      }, sessionId);
-    }
-    globalThis.D.aliveAfter=before.filter(processAlive);
+    await this.send('Storage.clearDataForOrigin', {
+      origin: 'https://bloodwright.invalid', storageTypes: 'local_storage',
+    }, sessionId);
   }
 
   async close() {

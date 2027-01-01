@@ -107,8 +107,7 @@ function decode(value, handles) {
 
 const compact = source => String(source).replace(/\n\s+/g, '\n');
 const pageDecode = compact(decode);
-/** Source of the page's encoder. */
-export const pageEncode = compact(`(value => (${encode})(value, item => {
+const pageEncode = compact(`(value => (${encode})(value, item => {
   if (!item || typeof item !== 'object') return;
   const { Window, Document, Node } = globalThis;
   if (typeof Window === 'function' && item instanceof Window) return { value: 'ref: <Window>' };

@@ -20,6 +20,8 @@ jobs:
       - name: both versions
         if: always()
         run: |
-          ln -s $PWD/packages/bloodwright/node_modules exitv/packages/bloodwright/node_modules
-          for a in "0 400 30" "400 20 30" "0 0 20"; do node heavyd.mjs $PWD/exitv $a; node heavy.mjs $PWD $a; done 2>&1 | tee h.log
-          [ "$(grep -c '^bloodwright.*unsavedWhenQuitting: 0, lost: 0' h.log)" = 3 ]
+          ln -s $PWD/packages/bloodwright/node_modules main193/packages/bloodwright/node_modules
+          google-chrome --version
+          for r in $PWD $PWD/main193; do for p in 0 400; do node reopen.mjs $r $p 25; done; done 2>&1 | tee h.log
+          for p in 0 400; do node reopen.mjs $PWD $p 25 --disable-features=DomStorageSqliteNewDatabases,DomStorageSqliteMigration,DomStorageSqlite; done 2>&1 | tee -a h.log
+          ! grep LOST h.log

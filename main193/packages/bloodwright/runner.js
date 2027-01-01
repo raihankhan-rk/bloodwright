@@ -12,19 +12,18 @@ import { launchDirect } from './direct.js';
 import { shareBrowser, sharedBrowserClient } from './shared-browser.js';
 import { operationTimeout } from './launcher.js';
 import { filterCookies, fromProtocolCookie, toProtocolCookie } from './runner-cookies.js';
-import { disposable, installBinding } from './runner-bindings.js';
 import { closedMessage, manageListeners, waitForEvent } from './runner-events.js';
 import { setExpectScope } from './runner-expect.js';
-import { checkHeaders, DownloadStore, initScriptSource, Page, selectors } from './runner-page.js';
+import { checkHeaders, DownloadStore, initScriptSource, Page } from './runner-page.js';
 import { Routes } from './runner-route.js';
 import { APIRequestContext, createRequestContext, request } from './runner-request.js';
 import { applyStorageState, saveStorageState } from './runner-storage.js';
-import { canIgnoreUse, checkChoices, checkContextOptions, contextTimeouts, launchSettings, mergeUse } from './runner-options.js';
+import { checkContextOptions, launchSettings, canIgnoreUse } from './runner-options.js';
 import { watchTargets } from './runner-targets.js';
 import { assertions, loadConfig, projectOptions, startWebServers, workerCount } from './runner-config.js';
 
 export { ElementHandle, Frame, JSHandle } from './runner-handles.js';
-export { FrameLocator, Locator, Page, selectors } from './runner-page.js';
+export { FrameLocator, Locator, Page } from './runner-page.js';
 export { expect, mergeExpects } from './runner-expect.js';
 export { defineConfig } from './runner-config.js';
 export { devices } from './runner-devices.js';
@@ -146,7 +145,7 @@ function createTest(fixtures = new Map()) {
     if (timeout !== undefined) configuration.timeout = operationTimeout(timeout);
   };
   test.use = options => {
-    const { viewport, baseURL, timezoneId } = options;
+    const { viewport, baseURL, colorScheme, reducedMotion, timezoneId } = options;
     const builtIn = [];
     const overrides = [];
     for (const [key, value] of Object.entries(options)) {
@@ -154,8 +153,7 @@ function createTest(fixtures = new Map()) {
       const isBuiltIn = ['viewport', 'baseURL', 'colorScheme', 'reducedMotion', 'storageState', 'extraHTTPHeaders',
         'headless', 'timezoneId', 'isMobile', 'javaScriptEnabled', 'defaultBrowserType', 'ignoreHTTPSErrors',
         'geolocation', 'permissions', 'userAgent', 'locale', 'offline', 'deviceScaleFactor', 'hasTouch', 'screen',
-        'httpCredentials', 'navigationTimeout', 'actionTimeout', 'acceptDownloads', 'bypassCSP', 'contrast', 'forcedColors',
-        'locateOnlyVisible', 'serviceWorkers', 'reuseContext', 'contextOptions', 'testIdAttribute'].includes(key);
+        'httpCredentials', 'navigationTimeout'].includes(key);
       const ignorable = optionKey ? undefined : canIgnoreUse(key, value);
       if (ignorable && !isBuiltIn) continue;
       if (ignorable === false || !isBuiltIn && !optionKey) {
@@ -164,8 +162,12 @@ function createTest(fixtures = new Map()) {
       if (isBuiltIn) builtIn.push([key, value]);
       if (optionKey) overrides.push([optionKey, { value }]);
     }
-    checkChoices(options);
-    checkContextOptions(options.contextOptions);
+    if (![undefined, null, 'light', 'dark', 'no-preference'].includes(colorScheme)) {
+      throw new TypeError('colorScheme must be light, dark, no-preference, or null');
+    }
+    if (![undefined, null, 'reduce', 'no-preference'].includes(reducedMotion)) {
+      throw new TypeError('reducedMotion must be reduce, no-preference, or null');
+    }
     if (viewport !== undefined && viewport !== null
         && !['width', 'height'].every(key => Number.isInteger(viewport[key]) && viewport[key] > 0)) {
       throw new TypeError('viewport must contain positive integer width and height, or be null');
@@ -548,13 +550,12 @@ function checkGeolocation(value) {
 // A recycled page keeps its emulation, so a context with one of these gets a page of its own.
 const ownPageOptions = ['storageState', 'extraHTTPHeaders', 'geolocation', 'permissions', 'locale', 'httpCredentials'];
 const canRecycleOptions = options => ownPageOptions.every(key => options[key] === undefined) && options.javaScriptEnabled !== false
-  && !options.ignoreHTTPSErrors && !options.offline && !options.bypassCSP && options.serviceWorkers !== 'block';
+  && !options.ignoreHTTPSErrors && !options.offline;
 
 function sameEmulationOptions(a = {}, b = {}) {
   const va = a.viewport, vb = b.viewport;
   const sameVp = (va === vb) || (Boolean(va && vb) && va.width === vb.width && va.height === vb.height);
   return sameVp && a.colorScheme === b.colorScheme && a.reducedMotion === b.reducedMotion && a.timezoneId === b.timezoneId
-    && a.contrast === b.contrast && a.forcedColors === b.forcedColors
     && a.userAgent === b.userAgent && Boolean(a.isMobile) === Boolean(b.isMobile) && Boolean(a.hasTouch) === Boolean(b.hasTouch)
     && (a.deviceScaleFactor ?? 1) === (b.deviceScaleFactor ?? 1)
     && a.screen?.width === b.screen?.width && a.screen?.height === b.screen?.height;
@@ -570,15 +571,15 @@ async function createRunnerContext(client, browserValue, settings, activeDownloa
   const pages = new Set();
   const livePages = () => [...pages].filter(page => !page.isClosed());
   const routes = new Routes(settings.baseURL, () => Promise.all(livePages().map(page => page.routing.update())));
-  const downloads = new DownloadStore(client, browserContextId, livePages, settings.acceptDownloads);
-  const scripts = new Set();
-  const bindings = new Map();
+  const downloads = new DownloadStore(client, browserContextId, livePages);
+  const scripts = [];
   const grantedPermissions = new Map();
   let granting = Promise.resolve();
   let offline = settings.offline || undefined, primary, touched = false;
   let closing, closeReason;
   let requestContext;
   let opened = 0;
+  settings.navigationTimeout ??= settings.timeout;
   const restoredOrigins = new Set();
   const storageOrigins = () => new Set([...restoredOrigins, ...[...pages].flatMap(page => page.sessionInfo().origins)]);
   // Reading and restoring storage needs scripts.
@@ -592,20 +593,8 @@ async function createRunnerContext(client, browserValue, settings, activeDownloa
       return downloads.enable();
     };
   }
-  /** Installs a script in each page now and later. `install` returns a function that removes it from the page. */
-  async function addScript(install) {
-    assertOpen();
-    const removals = [];
-    const script = { install: async page => { removals.push(await install(page)); } };
-    scripts.add(script);
-    await Promise.all(livePages().map(script.install));
-    return disposable(async () => {
-      scripts.delete(script);
-      await Promise.all(removals.map(remove => remove()));
-    });
-  }
   const applySettings = page => Promise.all([
-    ...[...scripts].map(script => script.install(page)),
+    ...scripts.map(source => page.addInitScript(source)),
     ...(offline === undefined ? [] : [page.setOffline(offline)]),
     ...(geolocation ? [page.setGeolocation(geolocation)] : []),
     page.routing.update(),
@@ -693,21 +682,10 @@ async function createRunnerContext(client, browserValue, settings, activeDownloa
     },
     async addInitScript(script, arg) {
       const source = await initScriptSource(script, arg);
-      return addScript(page => page.installScript(source));
+      assertOpen();
+      scripts.push(source);
+      await Promise.all(livePages().map(page => page.addInitScript(source)));
     },
-    bindings,
-    async exposeBinding(name, callback) {
-      if (bindings.has(name)) throw new Error('Function "' + name + '" has been already registered');
-      if (livePages().some(page => page.hasBinding(name))) throw new Error('Function "' + name + '" has been already registered in one of the pages');
-      bindings.set(name, callback);
-      const { dispose } = await addScript(page => installBinding(page, name));
-      return disposable(async () => {
-        if (bindings.get(name) !== callback) return;
-        bindings.delete(name);
-        await dispose();
-      });
-    },
-    exposeFunction: (name, callback) => context.exposeBinding(name, (source, ...args) => callback(...args)),
     route: (...args) => { touched = true; return routes.route(...args); },
     unroute: (...args) => { touched = true; return routes.unroute(...args); },
     unrouteAll: () => { touched = true; return routes.unrouteAll(); },
@@ -814,7 +792,7 @@ async function createRunnerContext(client, browserValue, settings, activeDownloa
     }
   }
   return { context, browserContextId, client, getPrimary: () => primary,
-    canRecycle: () => !closing && canRecycleOptions(settings) && !geolocation && opened === 1 && !requestContext && !touched && !scripts.size && !grantedPermissions.size && offline === undefined
+    canRecycle: () => !closing && canRecycleOptions(settings) && !geolocation && opened === 1 && !requestContext && !touched && !scripts.length && !grantedPermissions.size && offline === undefined
       && Boolean(primary?.isRecyclable()) && primary.routing.errors.length === 0 };
 }
 
@@ -882,8 +860,9 @@ function attachedBrowser(client, timeout, workerBrowsers) {
   let closing;
   const browser = createBrowser(async (pageOptions, ownsPage) => {
     if (closing) throw new Error('CDP browser connection is closed');
-    const settings = { timeout, ...runtime.getStore()?.pageOptions, ...pageOptions };
-    const { context } = await createRunnerContext(client, browser, { ...settings, ...contextTimeouts(settings) }, downloads, {
+    const { context } = await createRunnerContext(client, browser, {
+      timeout, ...runtime.getStore()?.pageOptions, ...pageOptions,
+    }, downloads, {
       ownsPage, onClosed: context => contexts.delete(context), isDisconnected: () => disconnected,
     });
     if (closing) {
@@ -942,7 +921,7 @@ async function executeWorker(units, options, workerIndex, shutdown, report, shar
   function browserFor(headless) {
     if (!browserFixtures.has(headless)) {
       const createContext = (pageOptions, ownsPage) => newContext(browser, headless, {
-        ...(runtime.getStore()?.pageOptions ?? mergeUse(options.use)), ...pageOptions,
+        ...options.use, ...runtime.getStore()?.pageOptions, ...pageOptions,
       }, { ownsPage }).then(result => result.context);
       const browser = createBrowser(createContext);
       browserFixtures.set(headless, browser);
@@ -951,8 +930,7 @@ async function executeWorker(units, options, workerIndex, shutdown, report, shar
   }
   async function newContext(browser, headless, pageOptions, contextOptions) {
     const client = await getBrowser(headless);
-    const settings = { engine: options.engine, executablePath: options.executablePath, ...pageOptions,
-      ...contextTimeouts({ timeout, ...pageOptions }) };
+    const settings = { timeout, engine: options.engine, executablePath: options.executablePath, ...pageOptions };
     return { ...await createRunnerContext(client, browser, settings, activeDownloads, contextOptions), headless };
   }
   let closeError;
@@ -992,9 +970,8 @@ async function executeWorker(units, options, workerIndex, shutdown, report, shar
     let context, opening, page;
     let managedContext = null;
 
-    const pageOptions = { timeout: info.timeout, ...mergeUse(options.use, entry.groups.map(group => group.options)) };
+    const pageOptions = Object.assign({ timeout: info.timeout }, options.use, ...entry.groups.map(group => group.options));
     const fixtureOptions = new Map(entry.groups.flatMap(group => [...group.fixtureOptions]));
-    selectors.setTestIdAttribute(pageOptions.testIdAttribute || 'data-testid');
     const headless = options.cliHeadless ?? pageOptions.headless ?? options.headless ?? true;
     const defaultBrowser = browserFor(headless);
     function getContext(browserFixture) {

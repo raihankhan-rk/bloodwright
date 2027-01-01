@@ -1,4 +1,5 @@
 import { EventEmitter } from 'node:events';
+import { setTimeout as delay } from 'node:timers/promises';
 import { openRawWebSocketTransport, pipeTransport, webSocketTransport } from './cdp-transport.js';
 import { launchBrowser, launchBrowserPipe, operationTimeout } from './launcher.js';
 
@@ -242,10 +243,41 @@ export class CDPClient extends EventEmitter {
     return combine(promises);
   }
 
+  // Chrome holds localStorage writes for up to 5 seconds and can quit without saving them. Closing a page queues its
+  // writes, and the storage process answers a later command only after saving them.
+  async #savePages() {
+    await this.send('Target.setDiscoverTargets', { discover: true });
+    const pages = new Set((await this.send('Target.getTargets')).targetInfos
+      .filter(({ type }) => type === 'page').map(({ targetId }) => targetId));
+    if (!pages.size) return;
+    let forget;
+    const closed = new Promise(resolve => {
+      forget = targetId => { if (pages.delete(targetId) && !pages.size) resolve(); };
+    });
+    this.on('event', ({ method, params }) => { if (method === 'Target.targetDestroyed') forget(params.targetId); });
+    // A headed browser quits with its last page, and storage commands need one.
+    const { targetId } = await this.send('Target.createTarget', { url: 'about:blank', background: true });
+    const { sessionId } = await this.send('Target.attachToTarget', { targetId, flatten: true });
+    await Promise.all([...pages].map(id => this.send('Target.closeTarget', { targetId: id }).catch(() => forget(id))));
+    await closed;
+    await this.send('Storage.clearDataForOrigin', {
+      origin: 'https://bloodwright.invalid', storageTypes: 'local_storage',
+    }, sessionId);
+  }
+
   async close() {
     if (this.#closing) return this.#closing;
     if (this.#local?.persistentProfile && !this.#finished) {
       this.#closing = Promise.resolve().then(async () => {
+        const limit = new AbortController();
+        const ended = () => limit.abort();
+        this.once('disconnect', ended);
+        await Promise.race([
+          this.#savePages().catch(() => {}),
+          delay(4000, undefined, { signal: limit.signal }).catch(() => {}),
+        ]);
+        this.off('disconnect', ended);
+        limit.abort();
         const requested = this.send('Browser.close').catch(() => {});
         try {
           await this.#local.close(true);

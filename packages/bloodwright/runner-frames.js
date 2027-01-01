@@ -132,8 +132,8 @@ function splitFrameSegments(selectors) {
   return segments;
 }
 
-export async function inspectAcrossFrames(page, args, { returnByValue = true, userGesture = true }, helpers) {
-  const { inspectSource, decode, thrown } = helpers;
+export async function inspectAcrossFrames(page, args, { returnByValue = true, userGesture = true, mainWorld = false }, helpers) {
+  const { inspectSource, decode, thrown, needsEngines, installEngines } = helpers;
   const toRelease = [];
 
   async function resolveContextId(frameCtx, wantMainWorld) {
@@ -166,8 +166,8 @@ export async function inspectAcrossFrames(page, args, { returnByValue = true, us
       }
       if (frameMeta) frameMeta = { ...frameMeta, offsetX, offsetY };
     }
-    const payload = frameMeta ? { ...frameArgs, frame: frameMeta } : frameArgs;
-    const contextId = await resolveContextId(frameCtx, !byValue);
+    const payload = { ...frameArgs, engineCount: args.engineCount, ...(frameMeta && { frame: frameMeta }) };
+    const contextId = await resolveContextId(frameCtx, mainWorld || !byValue);
     const params = {
       expression: inspectSource + '(' + JSON.stringify(payload) + ')',
       awaitPromise: true,
@@ -175,7 +175,12 @@ export async function inspectAcrossFrames(page, args, { returnByValue = true, us
       userGesture: gesture,
     };
     if (contextId !== undefined) params.contextId = contextId;
-    const response = await page.sendTo(frameCtx.sessionId, 'Runtime.evaluate', params);
+    let response = await page.sendTo(frameCtx.sessionId, 'Runtime.evaluate', params);
+    if (response.result.value === needsEngines) {
+      params.expression = '(() => { const inspect = ' + inspectSource + '; (' + installEngines() + ').call(inspect);'
+        + 'return inspect(' + JSON.stringify(payload) + '); })()';
+      response = await page.sendTo(frameCtx.sessionId, 'Runtime.evaluate', params);
+    }
     if (response.exceptionDetails) throw thrown(response.exceptionDetails);
     if (!byValue) return { ...response.result, sessionId: frameCtx.sessionId, frameId: frameCtx.frameId };
     const value = decode(response.result);

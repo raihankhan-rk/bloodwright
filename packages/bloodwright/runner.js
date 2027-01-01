@@ -153,17 +153,19 @@ function parentsOf(group) {
 
 const activeTestInfo = () => runtime.getStore()?.info ?? currentTestInfo();
 
+/** Options that choose the browser. They hold for a whole file, because each value needs another browser. */
+const newBrowserOptions = ['launchOptions', 'channel', 'connectOptions'];
 const builtInOptions = new Set(['viewport', 'testIdAttribute', 'baseURL', 'colorScheme', 'reducedMotion', 'storageState', 'extraHTTPHeaders', 'headless',
   'timezoneId', 'isMobile', 'javaScriptEnabled', 'defaultBrowserType', 'ignoreHTTPSErrors', 'geolocation', 'permissions', 'userAgent',
   'locale', 'offline', 'deviceScaleFactor', 'hasTouch', 'screen', 'httpCredentials', 'navigationTimeout',
   'actionTimeout', 'acceptDownloads', 'bypassCSP', 'contrast', 'forcedColors', 'locateOnlyVisible', 'serviceWorkers', 'reuseContext',
-  'contextOptions', 'proxy', 'clientCertificates', 'launchOptions', 'channel']);
+  'contextOptions', 'proxy', 'clientCertificates', ...newBrowserOptions]);
 const optionDefaults = { viewport: { width: 1280, height: 720 }, colorScheme: 'light', isMobile: false, javaScriptEnabled: true,
   defaultBrowserType: 'chromium', ignoreHTTPSErrors: false, locale: 'en-US', offline: false, hasTouch: false,
   testIdAttribute: 'data-testid', actionTimeout: 0, navigationTimeout: 0, acceptDownloads: true, bypassCSP: false,
   serviceWorkers: 'allow', contextOptions: {}, launchOptions: {} };
 /** The fixtures that exist once per worker without a definition in the suite. */
-const workerBuiltIns = new Set(['browser', 'browserName', 'playwright', 'headless', 'defaultBrowserType', 'launchOptions', 'channel']);
+const workerBuiltIns = new Set(['browser', 'browserName', 'playwright', 'headless', 'defaultBrowserType', ...newBrowserOptions]);
 
 function createTest(fixtures = new Map()) {
   const definer = options => withLocation((location, ...args) => define(fixtures, options, location, ...args));
@@ -257,9 +259,9 @@ function createTest(fixtures = new Map()) {
       [key, Array.isArray(value) && value.length === 2 && value[1]?.option === true ? value[0] : value]));
     const { viewport, baseURL, timezoneId, launchOptions } = options;
     const group = activeSuite();
-    // launchOptions and channel force a new browser, so Playwright rejects them inside a describe group.
+    // These force a new browser, so Playwright rejects them inside a describe group.
     if (!group.isRoot) {
-      for (const key of ['launchOptions', 'channel']) {
+      for (const key of newBrowserOptions) {
         if (options[key] !== undefined) {
           throw new Error('Cannot use({ ' + key + ' }) in a describe group, because it forces a new worker.\n'
             + 'Make it top-level in the test file or put in the configuration file.');
@@ -301,7 +303,7 @@ function createTest(fixtures = new Map()) {
   test.extend = definitions => {
     const extended = new Map(fixtures);
     for (const [name, value] of Object.entries(definitions)) {
-      if (['launchOptions', 'channel'].includes(name)) throw new Error('bloodwright test cannot override ' + name + ' in test.extend(). Set it in test.use() or the config.');
+      if (newBrowserOptions.includes(name)) throw new Error('bloodwright test cannot override ' + name + ' in test.extend(). Set it in test.use() or the config.');
       const inherited = fixtures.get(name);
       const options = Array.isArray(value) && value[1];
       const isTuple = Array.isArray(value) && value.length === 2 && options
@@ -1317,12 +1319,12 @@ async function executeWorker(units, options, workerIndex, shutdown, report, shar
   const activeDownloads = new Set();
   let recycled = null;
   const targets = [];
-  /** The browser that these options launch. Tests with equal launch options share one. */
-  function targetFor({ headless, channel, launchOptions = {} }) {
+  /** The browser that these options launch or connect to. Tests with equal options share one. */
+  function targetFor({ headless, channel, launchOptions = {}, connectOptions }) {
     const known = targets.find(target => target.headless === headless && target.channel === channel
-      && isDeepStrictEqual(target.launchOptions, launchOptions));
+      && isDeepStrictEqual(target.launchOptions, launchOptions) && isDeepStrictEqual(target.connectOptions, connectOptions));
     if (known) return known;
-    const target = { headless, channel, launchOptions };
+    const target = { headless, channel, launchOptions, connectOptions };
     targets.push(target);
     return target;
   }
@@ -1346,6 +1348,14 @@ async function executeWorker(units, options, workerIndex, shutdown, report, shar
     const client = await browsers.get(slot.target)?.catch(() => {});
     await client?.send('Target.disposeBrowserContext', { browserContextId: slot.browserContextId }).catch(() => {});
   };
+  /** Opens the browser of the `browser` fixture. */
+  async function openBrowser(target) {
+    const { headless, channel, launchOptions, connectOptions } = target;
+    if (connectOptions) return target.connection ??= chromium.connect({ ...connectOptions, launchOptions: defined({ ...launchOptions, headless, channel }) });
+    const browser = browserFor(target);
+    await browser.opened();
+    return browser;
+  }
   function browserFor(target) {
     if (!browserFixtures.has(target)) {
       const createContext = (pageOptions, ownsPage) => newContext(browser, target, {
@@ -1455,8 +1465,7 @@ async function executeWorker(units, options, workerIndex, shutdown, report, shar
           return { instance: value, value };
         }
         if (name === 'browser') {
-          await runtime.getStore().withoutDeadline(() => runtime.exit(() => browserFor(target).opened()));
-          const browserValue = browserFor(target);
+          const browserValue = await runtime.getStore().withoutDeadline(() => runtime.exit(() => openBrowser(target)));
           return { instance: browserValue, value: browserValue };
         }
         if (name === 'request' || name === 'context') {

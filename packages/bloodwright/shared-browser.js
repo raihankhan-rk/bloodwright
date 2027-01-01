@@ -20,6 +20,8 @@ export function shareBrowser(options, signal) {
       const { method, params, sessionId } = message;
       if (sessions.has(sessionId)) {
         if (method === 'Page.frameNavigated' && !params.frame.parentId) frames.set(sessionId, params.frame.id);
+        if (method === 'Target.attachedToTarget') sessions.add(params.sessionId);
+        else if (method === 'Target.detachedFromTarget') sessions.delete(params.sessionId);
         reply(message);
       } else if (method === 'Browser.downloadWillBegin') {
         if (![...frames.values()].includes(params.frameId)) return;
@@ -50,7 +52,7 @@ export function shareBrowser(options, signal) {
           }
         }
         const result = await client.send(method, params, sessionId);
-        if (method === 'Target.attachToTarget') sessions.add(result.sessionId);
+        if (method === 'Target.attachToTarget' || method === 'Target.attachToBrowserTarget') sessions.add(result.sessionId);
         if (method === 'Page.getFrameTree' && sessions.has(sessionId)) frames.set(sessionId, result.frameTree.frame.id);
         if (method === 'Target.createBrowserContext') contexts.add(result.browserContextId);
         if (method === 'Target.disposeBrowserContext') contexts.delete(params.browserContextId);

@@ -15,3 +15,27 @@ for (const n of [1, 2, 3]) {
     await context.newPage();
   });
 }
+
+let target;
+const attach = async (context, page) => {
+  const session = await context.newCDPSession(page);
+  const { targetInfo } = await session.send('Target.getTargetInfo');
+  assert.equal(targetInfo.targetId, target ??= targetInfo.targetId);
+  return session;
+};
+const userAgent = page => page.evaluate(() => navigator.userAgent);
+test('opens and detaches a CDP session', async ({ context, page }) => {
+  const session = await attach(context, page);
+  await session.send('Emulation.setUserAgentOverride', { userAgent: 'detached' });
+  await session.detach();
+});
+test('keeps the page after a CDP session', async ({ context, page, url }) => {
+  await page.goto(url + '/a');
+  assert.notEqual(await userAgent(page), 'detached');
+  await (await attach(context, page)).send('Emulation.setUserAgentOverride', { userAgent: 'left' });
+});
+test('keeps what an open CDP session changed', async ({ context, page, url }) => {
+  await page.goto(url + '/a');
+  assert.equal(await userAgent(page), 'left');
+  await attach(context, page);
+});

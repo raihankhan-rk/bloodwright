@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { createReadStream, mkdirSync, mkdtempSync } from 'node:fs';
 import { copyFile, mkdir, readFile, rm, stat } from 'node:fs/promises';
+import inspector from 'node:inspector';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -8,8 +9,9 @@ import { inspect as formatValue, isDeepStrictEqual } from 'node:util';
 import { DirectPage, modifierMask, navigationWaitUntil } from './direct-session.js';
 import { operationTimeout } from './launcher.js';
 import { matchesAriaSnapshot, parseAriaSnapshot } from './runner-aria.js';
+import { debuggable, subtitle } from './runner-debugger.js';
 import { closedMessage, manageListeners, TimeoutError, waitForEvent } from './runner-events.js';
-import { globUrlMatcher, PageRoutes } from './runner-route.js';
+import { PageRoutes } from './runner-route.js';
 import { userAgentMetadata } from './runner-emulation.js';
 import { answerBinding, bindingChannel, disposable, installBinding } from './runner-bindings.js';
 import { Clock } from './runner-clock.js';
@@ -18,9 +20,14 @@ import { PageMessages } from './runner-messages.js';
 import { PageNetwork } from './runner-network.js';
 import { PageWebSockets } from './runner-websocket.js';
 import { Worker } from './runner-worker.js';
+import { Coverage } from './runner-coverage.js';
+import { WebMCP } from './runner-webmcp.js';
+import { WebStorage } from './runner-web-storage.js';
 import { watchTargets } from './runner-targets.js';
 import { hasFrameSelector, inspectAcrossFrames } from './runner-frames.js';
-import { createHandle, elementHandles, Frame, thrown } from './runner-handles.js';
+import { elementScreenshot } from './runner-screenshot.js';
+import { insertScriptTag, urlMatcher } from './runner-navigation.js';
+import { createHandle, ElementHandle, elementHandles, Frame, thrown } from './runner-handles.js';
 import { argumentSource, decodeResult, encodeArgument, functionSource, remoteValue, resultSource } from './runner-serialize.js';
 
 function buildMotionTrackerSource(ev) {
@@ -337,7 +344,7 @@ export async function poll(probe, timeout, message, signal, strict = false) {
   throw new TimeoutError(typeof message === 'function' ? message() : message);
 }
 
-async function inspect({ selectors, operation, value, remaining, previous, motionEv, readKey, position, frame, engineCount, force, scroll }) {
+async function inspect({ selectors, operation, value, remaining, previous, motionEv, readKey, position, frame, engineCount, force, scroll }, element) {
   const normalize = text => String(text ?? '').replace(/\s+/g, ' ').trim();
   const match = (text, query) => {
     text = normalize(text);
@@ -389,61 +396,6 @@ async function inspect({ selectors, operation, value, remaining, previous, motio
       || normalize(el.getAttribute('aria-label'));
   };
   const label = el => ariaLabel(el) || [...(el.labels ?? [])].map(labelText).join(' ');
-  const authorName = el => ariaLabel(el) || normalize(el.getAttribute('title'));
-  const authorNamedRoles = new Set([
-    'region', 'navigation', 'main', 'complementary', 'banner', 'contentinfo', 'form', 'search', 'dialog', 'alertdialog',
-  ]);
-  const accessibleName = (el, role) => {
-    if (authorNamedRoles.has(role)) return authorName(el);
-    if (role === 'group' && el.tagName === 'FIELDSET') {
-      const legend = el.querySelector(':scope > legend');
-      return ariaLabel(el) || (legend ? normalize(labelText(legend)) : '') || normalize(el.title);
-    }
-    const labeled = normalize(label(el));
-    if (labeled) return labeled;
-    if (el.matches('textarea,input:not([type=button],[type=submit],[type=reset],[type=image],[type=hidden])')) {
-      return normalize(el.title) || normalize(el.getAttribute('placeholder'));
-    }
-    return el.getAttribute('alt') || labelText(el) || el.title;
-  };
-  const roles = {
-    A: 'link', AREA: 'link', BUTTON: 'button', LI: 'listitem', UL: 'list', OL: 'list', DL: 'list',
-    DT: 'term', DD: 'definition', TEXTAREA: 'textbox', OPTION: 'option', OUTPUT: 'status',
-    TABLE: 'table', TR: 'row', TD: 'cell', TH: 'columnheader', IMG: 'img', NAV: 'navigation',
-    MAIN: 'main', ARTICLE: 'article', ASIDE: 'complementary', DIALOG: 'dialog', SEARCH: 'search', FIELDSET: 'group',
-    SUMMARY: 'button', PROGRESS: 'progressbar', METER: 'meter', HR: 'separator',
-  };
-  function role(el) {
-    const explicit = el.getAttribute('role')?.trim().split(/\s+/)[0];
-    if (explicit) return explicit;
-    if (/^H[1-6]$/.test(el.tagName)) return 'heading';
-    if (el.tagName === 'SECTION' || el.tagName === 'FORM') {
-      return authorName(el) ? (el.tagName === 'SECTION' ? 'region' : 'form') : 'generic';
-    }
-    if (el.tagName === 'FOOTER' || el.tagName === 'HEADER') {
-      return el.parentElement?.closest('article, aside, main, nav, section, [role="article"], [role="complementary"], [role="main"], [role="navigation"], [role="region"]')
-        ? 'generic' : el.tagName === 'FOOTER' ? 'contentinfo' : 'banner';
-    }
-    if (el.matches('a:not([href]),area:not([href])')) return;
-    if (el.tagName === 'SELECT') return el.multiple || el.size > 1 ? 'listbox' : 'combobox';
-    if (el.tagName === 'INPUT') {
-      if (['button', 'submit', 'reset', 'image'].includes(el.type)) return 'button';
-      if (['checkbox', 'radio'].includes(el.type)) return el.type;
-      if (el.type === 'range') return 'slider';
-      if (el.type === 'number') return 'spinbutton';
-      if (['text', 'email', 'tel', 'url', 'search'].includes(el.type)) {
-        return el.list ? 'combobox' : el.type === 'search' ? 'searchbox' : 'textbox';
-      }
-      return;
-    }
-    return roles[el.tagName];
-  }
-  function ariaLevel(el) {
-    const [, native] = /^H([1-6])$/.exec(el.tagName) ?? [];
-    if (native) return Number(native);
-    const level = ['heading', 'listitem', 'row', 'treeitem'].includes(role(el)) ? Number(el.getAttribute('aria-level')) : 0;
-    return Number.isInteger(level) && level > 0 ? level : 0;
-  }
   // Content that the browser skips, as in a closed details element, can still have a size and visible styles.
   const skipped = el => !Element.prototype.checkVisibility.call(el);
   function visible(el) {
@@ -453,20 +405,52 @@ async function inspect({ selectors, operation, value, remaining, previous, motio
     };
     return (frame ? frame.visible : true) && visibleRect(el) && frameChain(el).every(visibleRect);
   }
-  function ariaHidden(el) {
-    if (frame?.ariaHidden) return true;
-    for (const node of [el, ...frameChain(el)]) {
-      if (node.closest('[aria-hidden="true"]') || styleOf(node).visibility !== 'visible') return true;
-      for (let parent = node; parent; parent = parent.parentElement) {
-        if (styleOf(parent).display === 'none') return true;
-      }
-    }
-    // As in Playwright, options count even while their select shows only one. display: contents has no box to check.
-    return !el.matches('select *') && styleOf(el).display !== 'contents' && skipped(el);
-  }
   const enabled = el => !el.matches(':disabled') && !el.closest('[aria-disabled="true"]');
   const checked = el => el.matches(':checked') || el.getAttribute('aria-checked') === 'true';
   const shadowParent = el => el.parentElement ?? el.getRootNode().host;
+  /** The control that a label or the content of a button stands for. */
+  function controlOf(el) {
+    const own = node => node.matches('input,textarea,select') || node.isContentEditable;
+    if (own(el)) return el;
+    const target = el.closest('button,[role=button],[role=checkbox],[role=radio]') ?? el;
+    return own(target) || target.matches('a,button,[role=link],[role=button],[role=checkbox],[role=radio]')
+      ? target : target.closest('label')?.control ?? target;
+  }
+  async function elementState(el, state) {
+    if (!el.isConnected) {
+      if (state === 'hidden' || state === 'stable') return true;
+      throw detached();
+    }
+    if (state === 'visible') return visible(el);
+    if (state === 'hidden') return !visible(el);
+    if (state === 'stable') {
+      const { setTimeout, requestAnimationFrame } = globalThis[Symbol.for('bloodwright.clock')]?.native ?? globalThis;
+      const target = el.nodeType === Node.ELEMENT_NODE ? el : el.parentElement;
+      const rect = () => JSON.stringify(target.getBoundingClientRect());
+      // A page that renders no frames would never answer.
+      const frame = () => new Promise(resolve => { requestAnimationFrame(() => resolve(true)); setTimeout(resolve, 500); });
+      if (!await frame()) return false;
+      const before = rect();
+      return Boolean(await frame()) && rect() === before;
+    }
+    el = controlOf(el);
+    if (state === 'enabled') return enabled(el);
+    if (state === 'disabled') return !enabled(el);
+    // Of the elements below, only these two have an implicit role that the lists contain.
+    const elementRole = el.getAttribute('role')?.trim().split(/\s+/)[0] || { OPTION: 'option', TH: 'columnheader' }[el.tagName];
+    if (state === 'checked') {
+      if (el.matches('input:is([type=checkbox],[type=radio])')) return el.checked;
+      if (!['checkbox', 'menuitemcheckbox', 'option', 'radio', 'switch', 'menuitemradio', 'treeitem'].includes(elementRole)) {
+        throw new Error('Not a checkbox or radio button');
+      }
+      return el.getAttribute('aria-checked') === 'true';
+    }
+    if (el.matches('input,textarea,select')) return enabled(el) && !el.hasAttribute('readonly');
+    if (['checkbox', 'combobox', 'grid', 'gridcell', 'listbox', 'radiogroup', 'slider', 'spinbutton', 'textbox', 'columnheader', 'rowheader',
+      'searchbox', 'switch', 'treegrid'].includes(elementRole)) return enabled(el) && el.getAttribute('aria-readonly') !== 'true';
+    if (el.isContentEditable) return enabled(el);
+    throw new Error('Element is not an <input>, <textarea>, <select> or [contenteditable] and does not have a role allowing [aria-readonly]');
+  }
   function queryOpenRoots(root, query) {
     const matches = [...root.querySelectorAll(query)];
     function appendShadow(host) {
@@ -477,6 +461,7 @@ async function inspect({ selectors, operation, value, remaining, previous, motio
     return matches;
   }
   const needsEngines = Symbol('needs engines');
+  const detached = () => new Error('Element is not attached to the DOM');
   function queryEngine(part, nodes, root) {
     if (inspect.engines?.count !== engineCount) throw needsEngines;
     return inspect.engines.queryPart(part, nodes, root);
@@ -502,9 +487,13 @@ async function inspect({ selectors, operation, value, remaining, previous, motio
     }
     let nodes = [root];
     for (const selector of selectors) {
-      const { kind, query, index, name, includeHidden, level } = selector;
-      if (kind === 'or') {
-        nodes = [...new Set([...nodes, ...select(query)])].sort((a, b) => {
+      const { kind, query, index, negate = false } = selector;
+      if (kind === 'element') {
+        if (operation === 'state' && selectors.length > 1 && !element.isConnected) throw detached();
+        if (selectors.length > 1 && !element.querySelectorAll) throw new Error('Node is not queryable.');
+        nodes = [root = element];
+      } else if (kind === 'or') {
+        nodes = [...new Set([...nodes, ...select(query, root)])].sort((a, b) => {
           if (a === b) return 0;
           if (a.ownerDocument !== b.ownerDocument) {
             const aPath = [...frameChain(a).reverse(), a], bPath = [...frameChain(b).reverse(), b];
@@ -515,13 +504,20 @@ async function inspect({ selectors, operation, value, remaining, previous, motio
           }
           return a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1;
         });
+      } else if (kind === 'and') {
+        const others = new Set(select(query, root));
+        nodes = nodes.filter(el => others.has(el));
+      } else if (kind === 'chain') {
+        nodes = [...new Set(nodes.flatMap(el => select(query, el)))];
+      } else if (kind === 'has') {
+        nodes = nodes.filter(el => select(query, el).length > 0 !== negate);
       } else if (kind === 'nth') {
         const node = nodes.at(index);
         nodes = node ? [node] : [];
       } else if (kind === 'visible') {
         nodes = nodes.filter(visible);
       } else if (kind === 'filter') {
-        nodes = nodes.filter(el => match(assertionText(el), query));
+        nodes = nodes.filter(el => match(assertionText(el), query) !== negate);
       } else if (kind === 'css') {
         nodes = queryCSS(selector, nodes, root);
       } else if (kind === 'engine') {
@@ -543,9 +539,6 @@ async function inspect({ selectors, operation, value, remaining, previous, motio
         });
       } else {
         nodes = [...new Set(nodes.flatMap(el => queryOpenRoots(el, '*')))].filter(el => {
-          if (kind === 'role') return role(el) === query && (includeHidden || !ariaHidden(el))
-            && (level === undefined || ariaLevel(el) === level)
-            && (!name || match(accessibleName(el, query), name));
           if (kind === 'label') return match(label(el), query) && (el.labels?.length
             || el.hasAttribute('aria-label') || el.hasAttribute('aria-labelledby'));
           if (kind === 'placeholder') return el.hasAttribute('placeholder') && match(el.getAttribute('placeholder'), query);
@@ -568,6 +561,16 @@ async function inspect({ selectors, operation, value, remaining, previous, motio
   }
   const removed = operation !== 'count' && nodes.length && selectors.find(({ part }) => part?.name.endsWith(':light'));
   if (removed) throw new Error('"' + removed.part.name + '" selector is not supported');
+  // As in Playwright, a handle still gives access to an element that was removed, and acts on the parent of a text node.
+  if (selectors.at(-1)?.kind === 'element' && !['elements', 'element', 'count'].includes(operation)) {
+    const reads = ['read', 'state', 'file-input'].includes(operation);
+    if (element.nodeType !== Node.ELEMENT_NODE && readKey !== 'box' && value !== 'stable') {
+      if (reads) throw new Error('Node is not queryable.');
+      if (operation === 'focus') throw new Error('Node is not an element');
+      nodes = [element.parentElement];
+    }
+    if (!reads && !nodes[0]?.isConnected) throw detached();
+  }
   if (operation === 'elements') return nodes;
   if (operation === 'count') return nodes.length;
   if (operation === 'texts') return nodes.map(textOf);
@@ -614,6 +617,7 @@ async function inspect({ selectors, operation, value, remaining, previous, motio
     return { count: 1, css: style.getPropertyValue(value) || String(style[value] ?? '') };
   }
   if (operation === 'read') {
+    if (readKey === 'elementState') return { count: 1, elementState: await elementState(el, value) };
     if (readKey === 'editable') {
       const control = el.matches('input,textarea,select');
       const content = el.isContentEditable;
@@ -631,9 +635,15 @@ async function inspect({ selectors, operation, value, remaining, previous, motio
     if (readKey === 'innerText') return { count: 1, innerText: el.innerText ?? textOf(el) };
     if (readKey === 'innerHTML') return { count: 1, innerHTML: el.innerHTML };
     const bounds = () => {
-      if (!el.getClientRects().length || styleOf(el).visibility !== 'visible' || (frame && !frame.inBox)) return null;
+      if (el.nodeType === Node.TEXT_NODE) {
+        const range = doc.createRange();
+        range.selectNodeContents(el);
+        el = { getClientRects: () => range.getClientRects(), getBoundingClientRect: () => range.getBoundingClientRect(), parent: el.parentElement };
+      }
+      const source = el.parent ?? el;
+      if (!el.getClientRects().length || styleOf(source).visibility !== 'visible' || (frame && !frame.inBox)) return null;
       const { x, y, width, height } = el.getBoundingClientRect();
-      const [offsetX, offsetY] = frameOffset(el);
+      const [offsetX, offsetY] = frameOffset(source);
       return { x: x + offsetX, y: y + offsetY, width, height };
     };
     if (readKey === 'box') return { count: 1, box: bounds() };
@@ -647,13 +657,28 @@ async function inspect({ selectors, operation, value, remaining, previous, motio
   }
   const blocked = reason => ({ count: 1, reason });
   if (operation === 'selectOption') el = el.closest('label')?.control ?? el;
-  if (operation !== 'hover' && !force && !enabled(el)) return blocked('element disabled');
   if (operation === 'focus') {
     el.focus?.();
-    return el.contains(doc.activeElement) ? { count: 1 } : blocked('element not focusable');
+    return { count: 1 };
   }
+  if (!['hover', 'visible', 'selectText'].includes(operation) && !force && !enabled(el)) return blocked('element disabled');
   if (!force && !visible(el)) return blocked('element not visible');
+  if (operation === 'visible') return { count: 1 };
+  if (operation === 'selectText') {
+    el = controlOf(el);
+    if (el.matches('input,textarea')) el.select();
+    else {
+      const range = doc.createRange();
+      range.selectNodeContents(el);
+      const selection = view.getSelection();
+      selection.removeAllRanges();
+      selection.addRange(range);
+    }
+    el.focus?.();
+    return { count: 1 };
+  }
   if (operation === 'selectOption') {
+    el = controlOf(el);
     if (el.localName !== 'select') throw new Error('Locator does not point to a select element');
     const remaining = new Set(value);
     const selected = [];
@@ -1142,11 +1167,13 @@ function selectorError(steps) {
     if (kind === 'invalid') return query;
     const unknown = names.find(name => !builtInEngines.has(name) && !customEngines.has(name));
     if (unknown !== undefined) return new Error('Unknown engine "' + unknown + '" while parsing selector ' + query);
-    const nested = kind === 'or' && selectorError(query);
+    if (!Array.isArray(query)) continue;
+    if (kind !== 'or' && query.some(step => step.kind === 'frame')) return new Error('Frame locators are not allowed inside composite locators');
+    const nested = selectorError(query);
     if (nested) return nested;
   }
 }
-const inMainWorld = steps => steps.some(({ kind, query, names = [] }) => kind === 'or' ? inMainWorld(query)
+const inMainWorld = steps => steps.some(({ query, names = [] }) => Array.isArray(query) ? inMainWorld(query)
   : names.some(name => customEngines.get(name)?.contentScript === false));
 
 /** Applies the locateOnlyVisible option: hidden elements are dropped before nth() and from the result. */
@@ -1180,6 +1207,19 @@ function compileSelector(selector) {
     const plain = part.body.length === 1 && simples.length === 1 && !simples[0].selector.functions.length;
     return { kind: 'css', query: part.source, capture, ...(!plain && { part, native: isNative(part.body) }) };
   });
+}
+
+const attributeValue = (value, exact) => {
+  if (typeof value === 'string') return '"' + value.replace(/["\\]/g, '\\$&') + '"' + (exact ? 's' : 'i');
+  return value.unicode || value.unicodeSets ? String(value)
+    : String(value).replace(/(^|[^\\])(\\\\)*(["'`])/g, '$1$2\\$3').replace(/>>/g, '\\>\\>');
+};
+
+function roleSelector(role, { exact, includeHidden, name, description, ...options } = {}) {
+  const text = value => value === undefined ? undefined : attributeValue(value, exact);
+  const attributes = { ...options, 'include-hidden': includeHidden, name: text(name), description: text(description) };
+  return 'internal:role=' + role + ['checked', 'disabled', 'selected', 'expanded', 'include-hidden', 'level', 'name', 'description', 'pressed']
+    .filter(key => attributes[key] !== undefined).map(key => '[' + key + '=' + attributes[key] + ']').join('');
 }
 
 const buttonBits = { left: 1, right: 2, middle: 4 };
@@ -1278,48 +1318,6 @@ function callElement(page, { objectId, sessionId, frameId }, fn, arg, byValue = 
   return byValue ? handle.evaluate(fn, arg) : handle.evaluateHandle(fn, arg);
 }
 
-async function insertStyleTag({ url, content }) {
-  const element = document.createElement(url === undefined ? 'style' : 'link');
-  if (url === undefined) {
-    element.type = 'text/css';
-    element.textContent = content;
-  } else {
-    element.rel = 'stylesheet';
-    element.href = url;
-  }
-  const loaded = new Promise((resolve, reject) => {
-    element.addEventListener('load', resolve, { once: true });
-    element.addEventListener('error', () => reject(new Error(
-      url === undefined ? 'Failed to load inline stylesheet' : 'Failed to load stylesheet: ' + url,
-    )), { once: true });
-  });
-  document.head.appendChild(element);
-  await loaded;
-  return element;
-}
-
-async function insertScriptTag({ url, content, type }) {
-  const script = document.createElement('script');
-  let failure;
-  if (url) {
-    script.src = url;
-    if (type) script.type = type;
-    const loaded = new Promise((resolve, reject) => {
-      script.onload = resolve;
-      script.onerror = () => reject(new Error('Failed to load script at ' + script.src));
-    });
-    document.head.appendChild(script);
-    await loaded;
-    return script;
-  }
-  script.type = type || 'text/javascript';
-  script.text = content;
-  script.onerror = error => { failure = error; };
-  document.head.appendChild(script);
-  if (failure) throw failure;
-  return script;
-}
-
 async function setFiles(page, files, getElement, release = true) {
   const items = Array.isArray(files) ? files : [files];
   let paths, payloads, directory = false;
@@ -1378,15 +1376,6 @@ function mediaParams({ media, colorScheme, reducedMotion, forcedColors, contrast
       { name: 'prefers-contrast', value: contrast ?? '' },
     ],
   };
-}
-
-/** A function that checks a URL against a glob, RegExp or predicate, or accepts all when there is none. */
-function urlMatcher(url, baseURL) {
-  if (url === undefined || url === '') return () => true;
-  if (typeof url === 'string') return globUrlMatcher(url, baseURL);
-  if (url instanceof RegExp) return href => new RegExp(url).test(href);
-  if (typeof url === 'function') return href => url(new URL(href));
-  throw new TypeError('url: expected a string, RegExp or predicate function');
 }
 
 const contextMedia = ({ colorScheme, reducedMotion, forcedColors, contrast }) =>
@@ -1498,6 +1487,7 @@ export class Page extends DirectPage {
   #isoWorld = '__bw_iso_' + randomBytes(5).toString('hex');
   #isoInstalled = false;
   #isoContextId;
+  #enginesContextId;
   #isoCreating;
   #frameContexts = new Map();
   #childFrames = new Map();
@@ -1515,6 +1505,8 @@ export class Page extends DirectPage {
   #networkIdle = false;
   #extraHeaders;
   #opener;
+  #coverage;
+  #picker;
   #bindings = new Map();
   #documentScripts = new Set();
   #locatorHandlers = new Set();
@@ -1719,7 +1711,10 @@ export class Page extends DirectPage {
   }
 
   #trackFrames(method, params) {
-    if (method === 'Page.frameAttached') {
+    if (method === 'Page.lifecycleEvent') {
+      const main = params.frameId === this.sessionInfo().frameId;
+      (main ? this.mainFrame() : this.#childFrames.get(params.frameId))?.document.event(params);
+    } else if (method === 'Page.frameAttached') {
       const parent = this.#childFrames.get(params.parentFrameId)
         ?? (params.parentFrameId === this.sessionInfo().frameId ? this.mainFrame() : undefined);
       if (parent && !this.#childFrames.has(params.frameId)) this.announce('frameattached', this.childFrame(params.frameId, parent));
@@ -1744,6 +1739,7 @@ export class Page extends DirectPage {
     for (const method of ['Network.enable', 'Log.enable']) void this.client.send(method, {}, sessionId).catch(() => {});
     void this.getFrameDefaultContextId(sessionId, frameId);
     await this.client.send('Page.enable', {}, sessionId);
+    await this.client.send('Page.setLifecycleEventsEnabled', { enabled: true }, sessionId);
     const { frameTree } = await this.client.send('Page.getFrameTree', {}, sessionId);
     const add = ({ frame, childFrames = [] }, parent) => {
       const known = parent ? this.childFrame(frame.id, parent) : this.#childFrames.get(frameId);
@@ -1770,6 +1766,12 @@ export class Page extends DirectPage {
 
   createMainFrame() { return new Frame(this); }
   frames() { return [this.mainFrame(), ...this.#childFrames.values()]; }
+  frame(selector) {
+    const { name, url } = typeof selector === 'string' ? { name: selector } : selector;
+    if (!name && !url) throw new Error('Either name or url matcher should be specified');
+    const matches = name ? undefined : urlMatcher(url, this.options.baseURL);
+    return this.frames().find(frame => name ? frame.name() === name : matches(frame.url())) ?? null;
+  }
   evaluateHandle(expression, arg) { return this.mainFrame().evaluateHandle(expression, arg); }
 
   /** Presses a key or a chord and holds the last key for `delay` milliseconds. */
@@ -2028,6 +2030,32 @@ export class Page extends DirectPage {
   setOpener(page) { this.#opener = page; }
   async opener() { return this.#opener && !this.#opener.isClosed() ? this.#opener : null; }
 
+  get coverage() {
+    this.#tainted = true;
+    return this.#coverage ??= new Coverage(this);
+  }
+  get localStorage() { return new WebStorage(this, 'localStorage'); }
+  get sessionStorage() { return new WebStorage(this, 'sessionStorage'); }
+  async pause() {
+    if (inspector.url()) return;
+    // A paused test is not held to its time limit, and keeps running without one.
+    void this.getScope()?.withoutDeadline?.(() => new Promise(() => {}));
+    await this.context().debugger.pauseCall();
+  }
+  get webmcp() { return new WebMCP(this); }
+  /** Playwright's highlight and element picker code is large, so it loads on first use. */
+  async picker() {
+    this.#tainted = true;
+    this.#picker ??= import('./runner-picker.js').then(({ Picker }) => new Picker(this, () => ({
+      testIdAttribute, engines: [...customEngines].map(([name, { source }]) => ({ name, source })),
+    })));
+    return this.#picker;
+  }
+  async pickLocator() { return this.locator(await (await this.picker()).pick()); }
+  async cancelPickLocator() { await (await this.#picker)?.cancel(); }
+  async hideHighlight() { await (await this.#picker)?.clear(); }
+  async requestGC() { await this.send('HeapProfiler.collectGarbage'); }
+
   async clearCache() { await this.send('Network.clearBrowserCache'); }
 
   send(method, params) {
@@ -2160,6 +2188,12 @@ export class Page extends DirectPage {
     }
   }
 
+  #installIsoEngines(contextId) {
+    return this.send('Runtime.evaluate', {
+      contextId, expression: '(' + installEngines() + ').call(globalThis.__bwInspect)', returnByValue: true,
+    });
+  }
+
   async #inspect(args, { returnByValue = true, userGesture = true } = {}) {
     const payload = { ...args, engineCount: customEngines.size,
       ...(this.options.locateOnlyVisible && { selectors: onlyVisible(args.selectors) }),
@@ -2177,6 +2211,11 @@ export class Page extends DirectPage {
         if (contextId === undefined) {
           try { contextId = await this.#ensureIsoContext(); }
           catch { break; }
+        }
+        // Sent ahead of the query so that the first one in a document costs no extra round trips.
+        if (contextId !== this.#enginesContextId && args.selectors.some(({ kind }) => kind === 'engine')) {
+          this.#enginesContextId = contextId;
+          this.#installIsoEngines(contextId).catch(() => {});
         }
         let response;
         try {
@@ -2203,9 +2242,7 @@ export class Page extends DirectPage {
           continue;
         }
         if (val === needsEngines) {
-          const installed = await this.send('Runtime.evaluate', {
-            contextId, expression: '(' + installEngines() + ').call(globalThis.__bwInspect)', returnByValue: true,
-          });
+          const installed = await this.#installIsoEngines(contextId);
           if (installed.exceptionDetails) throw thrown(installed.exceptionDetails);
           attempt--;
           continue;
@@ -2423,13 +2460,7 @@ export class Page extends DirectPage {
     return identifier;
   }
 
-  addStyleTag({ url, path, content } = {}) {
-    return this.trackStep('page.addStyleTag()', async () => {
-      if (path) content = await readFile(path, 'utf8') + '/*# sourceURL=' + path.replace(/\n/g, '') + '*/';
-      if (!url && !content) throw new Error('Provide an object with a `url`, `path` or `content` property');
-      return this.evaluateHandle(insertStyleTag, { url, content });
-    });
-  }
+  addStyleTag(options) { return this.trackStep('page.addStyleTag()', () => this.mainFrame().addStyleTag(options)); }
 
   addScriptTag({ url, path, content, type = '' } = {}) {
     return this.trackStep('page.addScriptTag()', async () => {
@@ -2579,33 +2610,11 @@ export class Page extends DirectPage {
     });
   }
 
-  async waitForURL(url, { timeout = this.navigationTimeout, waitUntil = 'load' } = {}) {
-    let matches;
-    if (typeof url === 'string') {
-      const current = this.url();
-      const base = url.startsWith('#') && URL.canParse(url, current) ? current : this.options.baseURL ?? current;
-      const expected = new URL(url, base).href;
-      matches = href => href === expected;
-    } else if (url instanceof RegExp) {
-      const pattern = new RegExp(url);
-      matches = href => {
-        pattern.lastIndex = 0;
-        return pattern.test(href);
-      };
-    } else if (typeof url === 'function') {
-      matches = href => url(new URL(href));
-    } else {
-      throw new TypeError('Expected a URL string, RegExp or predicate');
-    }
-    const ms = operationTimeout(timeout);
-    const started = performance.now();
-    if (!matches(this.url())) {
-      await this.waitForEvent('framenavigated', { predicate: frame => matches(frame.url()), timeout: ms });
-    }
-    if (waitUntil !== 'commit') {
-      await this.waitForLoadState(waitUntil, { timeout: ms ? Math.max(1, Math.floor(ms - (performance.now() - started))) : 0 });
-    }
-  }
+  waitForURL(url, options) { return this.trackStep('page.waitForURL()', () => this.mainFrame().waitForURL(url, options)); }
+  $(selector, options) { return this.mainFrame().$(selector, options); }
+  $$(selector) { return this.mainFrame().$$(selector); }
+  $eval(selector, fn, arg) { return this.mainFrame().$eval(selector, fn, arg); }
+  $$eval(selector, fn, arg) { return this.mainFrame().$$eval(selector, fn, arg); }
 
   /** Keeps the document until a recording has read its responses, which Chrome drops with it. */
   holdNavigation(read) {
@@ -2713,6 +2722,19 @@ export class Page extends DirectPage {
   inputValue(selector, options) { return this.#target(selector, options).inputValue(options); }
   getAttribute(selector, name, options) { return this.#target(selector, options).getAttribute(name, options); }
   isVisible(selector, options) { return this.#target(selector, options).isVisible(options); }
+  isHidden(selector, options) { return this.#target(selector, options).isHidden(options); }
+  isChecked(selector, options) { return this.#target(selector, options).isChecked(options); }
+  isDisabled(selector, options) { return this.#target(selector, options).isDisabled(options); }
+  isEditable(selector, options) { return this.#target(selector, options).isEditable(options); }
+  isEnabled(selector, options) { return this.#target(selector, options).isEnabled(options); }
+  innerHTML(selector, options) { return this.#target(selector, options).innerHTML(options); }
+  setChecked(selector, checked, options) { return this.#target(selector, options).setChecked(checked, options); }
+  tap(selector, options) { return this.#target(selector, options).tap(options); }
+
+  async touch({ x, y }, modifiers = this.modifiers) {
+    await this.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: Math.round(x), y: Math.round(y) }], modifiers });
+    await this.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [], modifiers });
+  }
 }
 
 export class Locator {
@@ -2728,20 +2750,28 @@ export class Locator {
   first() { return this.nth(0); }
   last() { return this.nth(-1); }
   nth(index) { return this.#add('nth', undefined, { index }); }
-  or(other) {
-    if (!(other instanceof Locator) || other.page !== this.page) throw new Error('Locator.or() requires locators on the same page');
-    return this.#add('or', other.selectors);
+  #steps(other, what) {
+    if (!(other instanceof Locator) || other.page !== this.page) throw new Error(what + ' must belong to the same frame.');
+    return other.selectors;
   }
-  filter({ hasText } = {}) { return hasText === undefined ? this : this.#add('filter', textQuery(hasText)); }
+  or(other) { return this.#add('or', this.#steps(other, 'Locators')); }
+  and(other) { return this.#add('and', this.#steps(other, 'Locators')); }
+  filter({ hasText, hasNotText, has, hasNot, visible } = {}) {
+    let located = this;
+    if (hasText) located = located.#add('filter', textQuery(hasText));
+    if (hasNotText) located = located.#add('filter', textQuery(hasNotText), { negate: true });
+    if (has) located = located.#add('has', this.#steps(has, 'Inner "has" locator'));
+    if (hasNot) located = located.#add('has', this.#steps(hasNot, 'Inner "hasNot" locator'), { negate: true });
+    return visible === undefined ? located : located.locator('visible=' + (visible ? 'true' : 'false'));
+  }
   locator(selector, options) {
-    const located = new Locator(this.page, [...this.selectors, ...compileSelector(selector)]);
-    return options === undefined ? located : located.filter(options);
+    const located = selector instanceof Locator ? this.#add('chain', this.#steps(selector, 'Locators'))
+      : new Locator(this.page, [...this.selectors, ...compileSelector(selector)]);
+    return options ? located.filter(options) : located;
   }
   frameLocator(selector) { return this.locator(selector).contentFrame(); }
   contentFrame() { return new FrameLocator(this.page, this.selectors); }
-  getByRole(role, { name, exact, includeHidden, level } = {}) {
-    return this.#add('role', role, { name: name === undefined ? undefined : textQuery(name, exact), includeHidden, level });
-  }
+  getByRole(role, options) { return this.locator(roleSelector(role, options)); }
   getByLabel(text, { exact } = {}) { return this.#add('label', textQuery(text, exact)); }
   getByText(text, { exact } = {}) { return this.#add('text', textQuery(text, exact)); }
   getByPlaceholder(text, { exact } = {}) { return this.#add('placeholder', textQuery(text, exact)); }
@@ -2762,7 +2792,8 @@ export class Locator {
     if (signal?.aborted) throw abortError(signal, 'The operation was aborted');
     const [selector] = this.selectors;
     const target = this.selectors.length === 1 && selector.kind === 'css' ? selector.query : this.selectors;
-    return this.page.trackStep('locator(' + JSON.stringify(target) + ').' + method + '()', async step => {
+    const label = this.selectors.at(-1)?.kind === 'element' ? 'elementHandle' : 'locator(' + JSON.stringify(target) + ')';
+    return this.page.trackStep(label + '.' + method + '()', async step => {
       const scope = this.page.signal;
       step.signal = signal && scope ? AbortSignal.any([scope, signal]) : signal ?? scope;
       try { return await action(step); }
@@ -2810,13 +2841,13 @@ export class Locator {
   }
 
   async #click(operation, value, { timeout = this.page.options.timeout, delay: hold = 0, clickCount = 1, button = 'left',
-    modifiers, position, trial = false, force = false, scroll } = {}, step) {
+    modifiers, position, trial = false, force = false, scroll, touch = false } = {}, step) {
     if (![undefined, 'auto', 'none'].includes(scroll)) throw new Error('scroll: expected one of (auto|none)');
     const mask = modifiers === undefined ? this.page.modifiers : modifierMask(modifiers);
     const deadline = hold && timeout ? performance.now() + timeout : Infinity;
     const hit = await this.#retry(async remaining => {
       const state = await this.inspect(operation, value, { position, force, scroll, remaining: Number.isFinite(remaining) ? remaining : undefined });
-      if (!state.point) return state;
+      if (!state.point || touch) return state;
       if (force) {
         await this.page.mouse.move(state.point.x, state.point.y, { modifiers: mask });
         return state;
@@ -2834,6 +2865,10 @@ export class Locator {
     }, timeout, step, !force);
     const { point, fastPipeline } = hit;
     if (!point || trial && !force || operation === 'hover') return;
+    if (touch) {
+      await this.page.touch(point, mask);
+      return;
+    }
     const { mouse } = this.page;
     if (fastPipeline && hold === 0 && (clickCount === 1 || clickCount === 2)) {
       await mouse.click(point.x, point.y, { button, clickCount, fastPipeline: true, modifiers: mask });
@@ -2863,6 +2898,7 @@ export class Locator {
   dblclick(options) { return this.#step('dblclick', step => this.#click('click', undefined, { ...options, clickCount: 2 }, step), options); }
   async dispatchEvent(type, eventInit, options) {
     await this.evaluate((el, { type, eventInit }) => {
+      if (el.nodeType !== Node.ELEMENT_NODE) throw new Error('Node is not queryable.');
       const win = el.ownerDocument.defaultView;
       const constructors = {
         mouse: /^(click|dblclick|auxclick|contextmenu|mouse\w+)$/,
@@ -2909,6 +2945,14 @@ export class Locator {
       await this.page.release(objectId, sessionId);
     }
   }
+  async highlight({ style } = {}) {
+    const css = typeof style !== 'object' ? style : Object.entries(style)
+      .map(([key, value]) => (key.startsWith('--') ? key : key.replace(/[A-Z]/g, letter => '-' + letter.toLowerCase())) + ': ' + value).join('; ');
+    await (await this.page.picker()).highlight(this, css);
+    const dispose = () => this.hideHighlight();
+    return { dispose, [Symbol.asyncDispose]: dispose };
+  }
+  async hideHighlight() { await (await this.page.picker()).unhighlight(this); }
   hover(options) { return this.#step('hover', step => this.#click('hover', undefined, options, step), options); }
   focus(options) {
     return this.#step('focus', async step => { await this.#find('focus', undefined, options, step); }, options);
@@ -2917,6 +2961,9 @@ export class Locator {
 
   scrollIntoViewIfNeeded({ timeout = this.page.options.timeout, signal } = {}) {
     return this.#step('scrollIntoViewIfNeeded', async step => {
+      await this.#find('visible', undefined, { timeout }, step);
+      await this.#retry(async () => (await this.inspect('read', 'stable', { readKey: 'elementState' })).elementState
+        ? { count: 1 } : { reason: 'element not stable' }, timeout, step);
       const { objectId, sessionId } = await this.#element('element', undefined, timeout, step);
       try { await this.page.sendTo(sessionId, 'DOM.scrollIntoViewIfNeeded', { objectId }); }
       finally { await this.page.release(objectId, sessionId); }
@@ -3015,11 +3062,26 @@ export class Locator {
       }
     }, options);
   }
+  tap(options) {
+    return this.#step('tap', async step => {
+      // As in Playwright, only a handle can tap in a context without touch.
+      if (!this.page.options.hasTouch && this.selectors.at(-1)?.kind !== 'element') {
+        throw new Error('The page does not support tap. Use hasTouch context option to enable touch support.');
+      }
+      await this.#click('click', undefined, { ...options, touch: true }, step);
+    }, options);
+  }
+  setChecked(checked, options) { return checked ? this.check(options) : this.uncheck(options); }
+  selectText(options) {
+    return this.#step('selectText', async step => { await this.#find('selectText', undefined, options, step); }, options);
+  }
   check(options) { return this.#check(true, options); }
   uncheck(options) { return this.#check(false, options); }
   selectOption(values, options) {
     return this.#step('selectOption', async step => {
-      const criteria = (Array.isArray(values) ? values : [values]).map(value => {
+      const list = values === null ? [] : Array.isArray(values) ? values : [values];
+      if (list.length && list.every(value => value instanceof ElementHandle)) return this.#selectHandles(list, options, step);
+      const criteria = list.map(value => {
         if (typeof value === 'string') return { valueOrLabel: value };
         if (!value || typeof value !== 'object' || Array.isArray(value)) throw new TypeError('Invalid option selector');
         const { value: optionValue, label, index } = value;
@@ -3033,6 +3095,18 @@ export class Locator {
       });
       return (await this.#find('selectOption', criteria, options, step)).values;
     }, options);
+  }
+  async #selectHandles(handles, { timeout = this.page.options.timeout, force } = {}, step) {
+    return (await this.#retry(async () => {
+      const elements = await this.#elements();
+      let criteria;
+      try {
+        // An option of another select gets index -1, which no option has.
+        criteria = await callElement(this.page, elements, ([el], options) => options.map(option => (
+          { index: [...(el?.control ?? el)?.options ?? []].indexOf(option) })), handles);
+      } finally { await this.page.release(elements.objectId, elements.sessionId); }
+      return this.inspect('selectOption', criteria, { force });
+    }, timeout, step)).values;
   }
   #read(method, key, attribute, options) {
     return this.#step(method, async step => (await this.#find('read', attribute, { ...options, readKey: key }, step))[key], options);
@@ -3050,6 +3124,28 @@ export class Locator {
   async all() { return Array.from({ length: await this.count() }, (_, index) => this.nth(index)); }
   allTextContents() { return this.inspect('texts'); }
   async isVisible() { return this.#unique(await this.inspect('state')).visible; }
+  async isHidden() { return !await this.isVisible(); }
+  #state(method, state, options) { return this.#read(method, 'elementState', state, options); }
+  isChecked(options) { return this.#state('isChecked', 'checked', options); }
+  isDisabled(options) { return this.#state('isDisabled', 'disabled', options); }
+  isEditable(options) { return this.#state('isEditable', 'editable', options); }
+  isEnabled(options) { return this.#state('isEnabled', 'enabled', options); }
+
+  /** Waits for an element state, as `ElementHandle.waitForElementState` does. */
+  async waitForState(state, { timeout = this.page.options.timeout, signal } = {}) {
+    await this.#step('waitForElementState', step => poll(
+      async () => (await this.inspect('read', state, { readKey: 'elementState' })).elementState || undefined,
+      timeout, 'Timed out waiting for the element to be ' + state, step.signal,
+    ), { signal });
+  }
+
+  screenshot(options) {
+    return this.#step('screenshot', step => elementScreenshot(this.page, async () => {
+      const { timeout } = options ?? {};
+      await this.scrollIntoViewIfNeeded({ timeout });
+      return (await this.#find('read', undefined, { timeout, readKey: 'box' }, step)).box;
+    }, options), options);
+  }
   async waitFor({ state = 'visible', timeout = this.page.options.timeout, signal } = {}) {
     const predicates = {
       attached: result => result.count === 1, detached: result => result.count === 0,
@@ -3095,13 +3191,14 @@ function bindWebMatchers(actual, negated, defaultTimeout) {
     + ' ' + (negated ? 'not ' : '') + name + (expected === undefined ? '' : ' ' + format(expected));
   function retry(name, expected, timeout, probe) {
     const scope = page.getScope();
-    return page.trackStep('expect(' + (locator ? 'locator' : 'page') + ').' + name + '()', () => poll(async remaining => {
+    const title = () => 'Expect "' + name.replace(/[A-Z]/g, letter => '.' + letter.toLowerCase()) + '"' + (locator ? subtitle(actual) : '');
+    return debuggable(page, title, () => page.trackStep('expect(' + (locator ? 'locator' : 'page') + ').' + name + '()', () => poll(async remaining => {
       if (page.hasLocatorHandlers) await page.runLocatorHandlers(remaining);
       const pass = await unlessNavigated(probe);
       return pass !== undefined && Boolean(pass) !== negated || undefined;
     }, timeout ?? defaultTimeout, message(name, expected), scope?.signal).catch(error => {
       if (!scope?.finished) throw error;
-    }));
+    })));
   }
   const web = (name, probe) => (expected, { timeout } = {}) => retry(name, expected, timeout, () => probe(expected));
   const state = (name, probe) => ({ timeout } = {}) => retry(name, undefined, timeout, probe);

@@ -156,6 +156,7 @@
     "runner-suite.js",
     "runner-zip.js",
     "runner-devices.js",
+    "runner-drag.js",
     "runner-emulation.js",
     "runner-options.js",
     "shared-browser.js",

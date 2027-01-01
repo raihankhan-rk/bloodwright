@@ -12,6 +12,11 @@ type SelectOption = string | { value?: string; label?: string; index?: number };
 type SelectOptions = SelectOption | ElementHandle | readonly SelectOption[] | readonly ElementHandle[] | null;
 interface FilePayload { name: string; mimeType: string; buffer: Buffer }
 
+interface Point { x: number; y: number }
+interface DragOptions extends ActionOptions {
+  sourcePosition?: Point; targetPosition?: Point; steps?: number; trial?: boolean; force?: boolean; scroll?: 'auto' | 'none';
+}
+
 interface LocatorFilter { has?: Locator; hasNot?: Locator; hasText?: Text; hasNotText?: Text; visible?: boolean }
 interface RoleOptions extends TextOptions {
   checked?: boolean; description?: Text; disabled?: boolean; expanded?: boolean; includeHidden?: boolean;
@@ -452,6 +457,7 @@ export class Page implements Finders, AsyncDisposable, Bindings {
   innerHTML: SelectorAction<Locator['innerHTML']>;
   setChecked: SelectorAction<Locator['setChecked']>;
   tap: SelectorAction<Locator['tap']>;
+  dragAndDrop(source: string, target: string, options?: DragOptions & { strict?: boolean }): Promise<void>;
   setContent(html: string, options?: NavigationOptions): Promise<void>;
   goto(url: string, options?: NavigationOptions & { referer?: string }): Promise<Response | null>;
   reload(options?: NavigationOptions): Promise<Response | null>;
@@ -667,6 +673,14 @@ export class Locator implements Finders {
   evaluateAll<Result, Element = any>(fn: (elements: Element[]) => Result): Promise<Awaited<Result>>;
   evaluateAll<Result, Arg, Element = any>(fn: (elements: Element[], arg: Arg) => Result, arg: Arg): Promise<Awaited<Result>>;
   fill(value: string, options?: ActionOptions & { force?: boolean }): Promise<void>;
+  clear(options?: ActionOptions & { force?: boolean }): Promise<void>;
+  blur(options?: ActionOptions): Promise<void>;
+  dragTo(target: Locator, options?: DragOptions): Promise<void>;
+  drop(payload: { files?: string | readonly string[] | FilePayload | readonly FilePayload[]; data?: Record<string, string> },
+    options?: ActionOptions & { position?: Point }): Promise<void>;
+  waitForFunction<Arg = undefined, Element = any>(
+    fn: string | ((element: Element, arg: Unboxed<Arg>) => unknown), arg?: Arg, options?: ActionOptions
+  ): Promise<void>;
   type(text: string, options?: ActionOptions & { delay?: number }): Promise<void>;
   pressSequentially(text: string, options?: ActionOptions & { delay?: number }): Promise<void>;
   press(key: string, options?: ActionOptions & { delay?: number }): Promise<void>;

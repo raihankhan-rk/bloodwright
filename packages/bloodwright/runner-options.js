@@ -9,7 +9,7 @@ const shared = { repeatEach: 1, respectGitIgnore: false };
 const context = {};
 const contextOutput = { recordHar: undefined, recordVideo: undefined };
 const errors = {
-  use: { ...context, browserName: 'chromium', connectOptions: undefined, defaultBrowserType: 'chromium', testIdAttribute: 'data-testid' },
+  use: { ...context, browserName: 'chromium', connectOptions: undefined, defaultBrowserType: 'chromium' },
   launch: {},
   config: { ...shared, build: undefined, failOnFlakyTests: false, globalSetup: undefined, globalTeardown: undefined, globalTimeout: 0,
     maxFailures: 0, retryStrategy: undefined, shard: null, tag: [], tsconfig: undefined },

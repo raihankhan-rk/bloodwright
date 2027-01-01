@@ -1,17 +1,17 @@
 import { randomBytes } from 'node:crypto';
 import { createReadStream, mkdirSync, mkdtempSync } from 'node:fs';
 import { copyFile, mkdir, readFile, rm, stat } from 'node:fs/promises';
-import { STATUS_CODES } from 'node:http';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { inspect as formatValue } from 'node:util';
-import { DirectPage, modifierMask } from './direct-session.js';
+import { inspect as formatValue, isDeepStrictEqual } from 'node:util';
+import { DirectPage, modifierMask, navigationWaitUntil } from './direct-session.js';
 import { operationTimeout } from './launcher.js';
 import { matchesAriaSnapshot, parseAriaSnapshot } from './runner-aria.js';
 import { closedMessage, manageListeners, TimeoutError, waitForEvent } from './runner-events.js';
 import { globUrlMatcher, PageRoutes } from './runner-route.js';
 import { userAgentMetadata } from './runner-emulation.js';
+import { answerBinding, bindingChannel, disposable, installBinding } from './runner-bindings.js';
 import { Clock } from './runner-clock.js';
 import { enginesSource, parseSelector, visitAllSelectorParts } from './playwright-selectors.js';
 import { PageMessages } from './runner-messages.js';
@@ -1297,6 +1297,28 @@ async function insertStyleTag({ url, content }) {
   return element;
 }
 
+async function insertScriptTag({ url, content, type }) {
+  const script = document.createElement('script');
+  let failure;
+  if (url) {
+    script.src = url;
+    if (type) script.type = type;
+    const loaded = new Promise((resolve, reject) => {
+      script.onload = resolve;
+      script.onerror = () => reject(new Error('Failed to load script at ' + script.src));
+    });
+    document.head.appendChild(script);
+    await loaded;
+    return script;
+  }
+  script.type = type || 'text/javascript';
+  script.text = content;
+  script.onerror = error => { failure = error; };
+  document.head.appendChild(script);
+  if (failure) throw failure;
+  return script;
+}
+
 async function setFiles(page, files, getElement, release = true) {
   const items = Array.isArray(files) ? files : [files];
   let paths, payloads, directory = false;
@@ -1355,6 +1377,15 @@ function mediaParams({ media, colorScheme, reducedMotion, forcedColors, contrast
       { name: 'prefers-contrast', value: contrast ?? '' },
     ],
   };
+}
+
+/** A function that checks a URL against a glob, RegExp or predicate, or accepts all when there is none. */
+function urlMatcher(url, baseURL) {
+  if (url === undefined || url === '') return () => true;
+  if (typeof url === 'string') return globUrlMatcher(url, baseURL);
+  if (url instanceof RegExp) return href => new RegExp(url).test(href);
+  if (typeof url === 'function') return href => url(new URL(href));
+  throw new TypeError('url: expected a string, RegExp or predicate function');
 }
 
 const contextMedia = ({ colorScheme, reducedMotion, forcedColors, contrast }) =>
@@ -1482,6 +1513,10 @@ export class Page extends DirectPage {
   #networkIdle = false;
   #extraHeaders;
   #opener;
+  #bindings = new Map();
+  #documentScripts = new Set();
+  #locatorHandlers = new Set();
+  #locatorHandlerRun;
 
   constructor(client, targetId, options, getScope, contextRoutes) {
     super(client, targetId);
@@ -1556,6 +1591,7 @@ export class Page extends DirectPage {
         if (this.#requests.delete(params.requestId) && !this.#requests.size) this.#lastNetworkActivity = performance.now();
       }
       this.#observe(method, params);
+      if (method === 'Runtime.bindingCalled') this.#bindingCalled(params);
       if (method === 'Page.loadEventFired') this.announce('load', this, { contextEvent: 'pageload' });
       else if (method === 'Page.domContentEventFired') {
         this.#domContentLoaded = true;
@@ -1569,6 +1605,7 @@ export class Page extends DirectPage {
     this.on('frameprotocol', (method, params, sessionId) => {
       this.#trackFrames(method, params);
       this.#observe(method, params, sessionId);
+      if (method === 'Runtime.bindingCalled') this.#bindingCalled(params, sessionId);
       if (method === 'Page.javascriptDialogOpening') this.#openDialog(params, sessionId);
     });
     this.on('workerprotocol', (method, params, sessionId) => {
@@ -1702,7 +1739,7 @@ export class Page extends DirectPage {
 
   async frameAttached(sessionId, frameId) {
     for (const method of ['Network.enable', 'Log.enable']) void this.client.send(method, {}, sessionId).catch(() => {});
-    void Promise.resolve().then(() => this.getFrameDefaultContextId(sessionId, frameId));
+    void this.getFrameDefaultContextId(sessionId, frameId);
     await this.client.send('Page.enable', {}, sessionId);
     const { frameTree } = await this.client.send('Page.getFrameTree', {}, sessionId);
     const add = ({ frame, childFrames = [] }, parent) => {
@@ -2206,7 +2243,69 @@ export class Page extends DirectPage {
   }
 
   async addInitScript(script, arg) {
-    await this.#addInitScript(await initScriptSource(script, arg));
+    return disposable(await this.installScript(await initScriptSource(script, arg)));
+  }
+
+  /** Runs a script in each new document of every frame, after `commands`. Returns a function that removes it. */
+  async installScript(source, commands = []) {
+    this.#tainted = true;
+    const script = { source, commands };
+    this.#documentScripts.add(script);
+    const installed = [];
+    const install = async sessionId => {
+      const results = [...commands, ['Page.addScriptToEvaluateOnNewDocument', { source }]]
+        .map(([method, params]) => this.sendTo(sessionId, method, params));
+      installed.push({ sessionId, identifier: (await Promise.all(results)).at(-1).identifier });
+    };
+    try {
+      await install();
+      // A frame can go away meanwhile.
+      if (this.#childFrames.size) await Promise.allSettled((await this.oopifSessions()).map(({ sessionId }) => install(sessionId)));
+    } catch (error) {
+      this.#documentScripts.delete(script);
+      throw error;
+    }
+    return async () => {
+      this.#documentScripts.delete(script);
+      await Promise.allSettled(installed.map(({ sessionId, identifier }) =>
+        this.sendTo(sessionId, 'Page.removeScriptToEvaluateOnNewDocument', { identifier })));
+    };
+  }
+
+  /** Evaluates in each frame that has a document now, and does not wait for the others. */
+  async evaluateEverywhere(expression) {
+    const main = this.sessionInfo().frameId;
+    const targets = [...this.#frameContexts].filter(([key]) => key !== main).map(([key, contextId]) => {
+      const [sessionId] = key.includes(':') ? key.split(':') : [];
+      return [sessionId, { expression, contextId }];
+    });
+    await Promise.allSettled([[undefined, { expression }], ...targets].map(([sessionId, params]) => this.sendTo(sessionId, 'Runtime.evaluate', params)));
+  }
+
+  hasBinding(name) { return this.#bindings.has(name); }
+
+  async exposeBinding(name, callback) {
+    if (this.#bindings.has(name)) throw new Error('Function "' + name + '" has been already registered');
+    if (this.context().bindings.has(name)) throw new Error('Function "' + name + '" has been already registered in the browser context');
+    this.#bindings.set(name, callback);
+    try {
+      const remove = await installBinding(this, name);
+      return disposable(async () => {
+        if (this.#bindings.get(name) !== callback) return;
+        this.#bindings.delete(name);
+        await remove();
+      });
+    } catch (error) {
+      this.#bindings.delete(name);
+      throw error;
+    }
+  }
+
+  exposeFunction(name, callback) { return this.exposeBinding(name, (source, ...args) => callback(...args)); }
+
+  #bindingCalled(params, sessionId) {
+    if (params.name !== bindingChannel) return;
+    void answerBinding(this, name => this.#bindings.get(name) ?? this.context().bindings.get(name), params, sessionId);
   }
 
   metrics({ width, height }) {
@@ -2230,6 +2329,7 @@ export class Page extends DirectPage {
       ...(bypassCSP ? [['Page.setBypassCSP', { enabled: true }]] : []),
       ...(serviceWorkers === 'block' ? [['Page.addScriptToEvaluateOnNewDocument', { source: blockServiceWorkers }]] : []),
       ...(this.#geolocation ? [['Emulation.setGeolocationOverride', this.#geolocation]] : []),
+      ...[...this.#documentScripts].flatMap(({ source, commands }) => [...commands, ['Page.addScriptToEvaluateOnNewDocument', { source }]]),
     ];
   }
 
@@ -2254,23 +2354,21 @@ export class Page extends DirectPage {
     return delay(operationTimeout(timeout), undefined, { signal: this.signal });
   }
 
-  waitForResponse(urlOrPredicate, { timeout = this.options.timeout } = {}) {
+  #waitForTraffic(event, urlOrPredicate, { timeout = this.options.timeout, signal } = {}) {
+    const method = event === 'request' ? 'waitForRequest' : 'waitForResponse';
     let predicate;
     if (typeof urlOrPredicate === 'function') predicate = urlOrPredicate;
-    else if (typeof urlOrPredicate === 'string') {
-      const match = globUrlMatcher(urlOrPredicate, this.options.baseURL);
-      predicate = response => match(response.url());
-    } else if (urlOrPredicate instanceof RegExp) {
-      const pattern = new RegExp(urlOrPredicate);
-      predicate = response => {
-        pattern.lastIndex = 0;
-        return pattern.test(response.url());
-      };
-    } else throw new TypeError('waitForResponse expects a URL string, RegExp or predicate function');
-    const promise = this.trackStep('page.waitForResponse()', () => this.waitForEvent('response', { predicate, timeout }));
+    else if (typeof urlOrPredicate === 'string' || urlOrPredicate instanceof RegExp) {
+      const match = urlMatcher(urlOrPredicate, this.options.baseURL);
+      predicate = item => match(item.url());
+    } else throw new TypeError(method + ' expects a URL string, RegExp or predicate function');
+    const promise = this.trackStep('page.' + method + '()', () => this.waitForEvent(event, { predicate, timeout, signal }));
     void promise.catch(() => {});
     return promise;
   }
+
+  waitForResponse(urlOrPredicate, options) { return this.#waitForTraffic('response', urlOrPredicate, options); }
+  waitForRequest(urlOrPredicate, options) { return this.#waitForTraffic('request', urlOrPredicate, options); }
 
   waitForEvent(event, options = {}) {
     const { predicate, timeout = this.options.timeout } = typeof options === 'function' ? { predicate: options } : options;
@@ -2279,7 +2377,7 @@ export class Page extends DirectPage {
       if (this.isClosed()) throw closed();
       const { promise, fail } = waitForEvent(this, event, {
         predicate, timeout, signal: options.signal, scope: this.signal,
-        failures: [[this, 'close', closed], [this, 'crash', () => new Error('Page crashed')], [this.client, 'disconnect', closed]],
+        failures: [...options.failures ?? [], [this, 'close', closed], [this, 'crash', () => new Error('Page crashed')], [this.client, 'disconnect', closed]],
       });
       void this.#enabledEvents.get(event)?.catch(fail);
       return promise;
@@ -2317,6 +2415,108 @@ export class Page extends DirectPage {
       if (!url && !content) throw new Error('Provide an object with a `url`, `path` or `content` property');
       return this.evaluateHandle(insertStyleTag, { url, content });
     });
+  }
+
+  addScriptTag({ url, path, content, type = '' } = {}) {
+    return this.trackStep('page.addScriptTag()', async () => {
+      if (path) content = await readFile(path, 'utf8') + '\n//# sourceURL=' + path.replace(/\n/g, '');
+      if (!url && !content) throw new Error('Provide an object with a `url`, `path` or `content` property');
+      return this.#withPolicyErrors(() => this.evaluateHandle(insertScriptTag, { url, content, type }));
+    });
+  }
+
+  /** Fails when the page's Content Security Policy blocks what `action` adds. */
+  async #withPolicyErrors(action) {
+    const blocked = Promise.withResolvers();
+    const watch = message => {
+      if (message.type() === 'error' && /Content[- ]Security[- ]Policy/.test(message.text())) blocked.resolve(message.text());
+    };
+    this.on('console', watch);
+    try {
+      let result, error, text;
+      await Promise.race([action().then(value => { result = value; }, reason => { error = reason; }), blocked.promise.then(value => { text = value; })]);
+      if (text !== undefined) throw new Error(text);
+      if (error) throw error;
+      return result;
+    } finally {
+      this.off('console', watch);
+    }
+  }
+
+  async waitForSelector(selector, { state = 'visible', strict, timeout = this.options.timeout } = {}) {
+    if (!['attached', 'detached', 'visible', 'hidden'].includes(state)) throw new Error('state: expected one of (attached|detached|visible|hidden)');
+    return this.#target(selector, { strict }).waitForHandle(state, timeout);
+  }
+
+  /** Waits for the main frame to navigate, and returns the response of the new document. */
+  waitForNavigation({ url, waitUntil = 'load', timeout = this.navigationTimeout, signal } = {}) {
+    const promise = this.trackStep('page.waitForNavigation()', () => {
+      navigationWaitUntil(waitUntil);
+      const matches = urlMatcher(url, this.options.baseURL);
+      const ms = operationTimeout(timeout), started = performance.now();
+      let latest;
+      const onRequest = request => { if (request.isNavigationRequest() && request.frame() === this.mainFrame()) latest = request; };
+      this.on('request', onRequest);
+      return this.#navigationResponse(async committed => {
+        try {
+          await this.waitForEvent('framenavigated', {
+            timeout: ms, signal,
+            predicate: frame => frame === this.mainFrame() && matches(frame.url()),
+            failures: [[this, 'requestfailed', request => request === latest ? new Error(request.failure().errorText) : undefined]],
+          });
+        } finally { this.off('request', onRequest); }
+        const loaderId = committed();
+        if (waitUntil !== 'commit') await this.waitForLoadState(waitUntil, { timeout: ms && Math.max(1, Math.floor(ms - (performance.now() - started))) });
+        return loaderId;
+      });
+    });
+    void promise.catch(() => {});
+    return promise;
+  }
+
+  /** Runs `handler` when an action finds the locator visible, before it continues. */
+  async addLocatorHandler(locator, handler, { times, noWaitAfter = false } = {}) {
+    if (locator.page !== this) throw new Error('Locator must belong to the main frame of this page');
+    if (times === 0) return;
+    this.#tainted = true;
+    this.#locatorHandlers.add({ locator, handler, times, noWaitAfter });
+  }
+
+  async removeLocatorHandler(locator) {
+    for (const entry of this.#locatorHandlers) {
+      if (isDeepStrictEqual(entry.locator.selectors, locator.selectors)) this.#locatorHandlers.delete(entry);
+    }
+  }
+
+  get hasLocatorHandlers() {
+    return this.#locatorHandlers.size > 0 && !(performance.now() < this.#locatorHandlerRun?.until);
+  }
+
+  async runLocatorHandlers(remaining = Infinity) {
+    const deadline = performance.now() + remaining;
+    for (const entry of [...this.#locatorHandlers]) {
+      if (!await entry.locator.isVisible() || !this.#locatorHandlers.has(entry)) continue;
+      // The action has ended, so its last attempt must not run a handler.
+      if (performance.now() >= deadline) return;
+      const run = this.#locatorHandlerRun = { until: Infinity };
+      let hidden = true;
+      try {
+        if (entry.times !== undefined) entry.times--;
+        if (entry.times === 0) this.#locatorHandlers.delete(entry);
+        // As in Playwright, the action continues and the error fails the test.
+        try { await entry.handler(entry.locator); }
+        catch (error) { void Promise.reject(error); }
+        if (!entry.noWaitAfter) {
+          // The action can end a moment before its deadline. The next one can then run the handler again.
+          run.until = deadline - 2;
+          hidden = await poll(async () => !await entry.locator.first().isVisible() || undefined,
+            remaining === Infinity ? 0 : Math.max(1, Math.ceil(deadline - performance.now())), 'Timed out', this.signal)
+            .catch(error => { if (!(error instanceof TimeoutError)) throw error; });
+        }
+      } finally { if (this.#locatorHandlerRun === run) this.#locatorHandlerRun = undefined; }
+      // The action has no time left to continue, and must not run the handler again.
+      if (!hidden) return void await delay(Math.max(1, deadline - performance.now() + 5), undefined, { signal: this.signal });
+    }
   }
 
   waitForFunction(fn, arg, options) {
@@ -2393,37 +2593,58 @@ export class Page extends DirectPage {
     }
   }
 
+  /** Within the same document no state is reached again, so this waits only when the document is not there yet. */
+  async #reached(navigate, { timeout, waitUntil }) {
+    const ms = operationTimeout(timeout);
+    const started = performance.now();
+    const loaderId = await navigate({ timeout, waitUntil });
+    if (loaderId === undefined && waitUntil !== 'commit') {
+      await this.waitForLoadState(waitUntil, { timeout: ms ? Math.max(1, Math.floor(ms - (performance.now() - started))) : 0 });
+    }
+    return loaderId;
+  }
+
+  /** `navigate` resolves to the loader ID of the document that it opened. It can ask for the last one that the browser committed. */
   async #navigationResponse(navigate) {
     await this.#ensureNetwork();
     const requests = new Map();
-    let loaderId;
+    let committed;
     const onProtocol = (method, params) => {
       if (method === 'Network.requestWillBeSent' && params.requestId === params.loaderId) {
         requests.set(params.loaderId, this.#traffic.request(params.requestId));
-      } else if (method === 'Page.frameNavigated' && !params.frame.parentId) loaderId = params.frame.loaderId;
+      } else if (method === 'Page.frameNavigated' && !params.frame.parentId) committed = params.frame.loaderId;
     };
     this.on('protocol', onProtocol);
     try {
-      await navigate();
-      return requests.get(loaderId)?.existingResponse() ?? null;
+      return requests.get(await navigate(() => committed))?.existingResponse() ?? null;
     } finally {
       this.off('protocol', onProtocol);
     }
   }
 
-  goto(url, { timeout = this.navigationTimeout } = {}) {
+  goto(url, { timeout = this.navigationTimeout, waitUntil = 'load', referer } = {}) {
     return this.trackStep('page.goto()', async () => {
+      const header = Object.entries(this.#extraHeaders ?? {}).find(([name]) => name.toLowerCase() === 'referer')?.[1];
+      if (referer !== undefined && header !== undefined && header !== referer) {
+        throw new Error('"referer" is already specified as extra HTTP header');
+      }
       await this.#ensureMotionTracker().catch(() => {});
-      return this.#navigationResponse(() => super.goto(this.options.baseURL ? new URL(url, this.options.baseURL).href : url, { timeout }));
+      const target = this.options.baseURL ? new URL(url, this.options.baseURL).href : url;
+      return this.#navigationResponse(() => this.#reached(
+        options => super.goto(target, { ...options, referer: referer ?? header }), { timeout, waitUntil }));
     });
   }
 
-  reload({ timeout = this.navigationTimeout } = {}) {
-    return this.trackStep('page.reload()', () => this.#navigationResponse(() => super.reload({ timeout })));
+  reload({ timeout = this.navigationTimeout, waitUntil = 'load' } = {}) {
+    return this.trackStep('page.reload()', () => this.#navigationResponse(() => super.reload({ timeout, waitUntil })));
   }
 
-  goBack({ timeout = this.navigationTimeout } = {}) { return super.goBack({ timeout }); }
-  goForward({ timeout = this.navigationTimeout } = {}) { return super.goForward({ timeout }); }
+  goBack({ timeout = this.navigationTimeout, waitUntil = 'load' } = {}) {
+    return this.#navigationResponse(() => this.#reached(options => super.goBack(options), { timeout, waitUntil }));
+  }
+  goForward({ timeout = this.navigationTimeout, waitUntil = 'load' } = {}) {
+    return this.#navigationResponse(() => this.#reached(options => super.goForward(options), { timeout, waitUntil }));
+  }
 
   content() {
     return this.evaluate(() => (document.doctype ? new XMLSerializer().serializeToString(document.doctype) : '')
@@ -2546,8 +2767,9 @@ export class Locator {
     }, { signal: aborted });
   }
 
-  #retry(probe, timeout, step) {
+  #retry(probe, timeout, step, handlers = true) {
     return poll(async remaining => {
+      if (this.page.hasLocatorHandlers && handlers) await this.page.runLocatorHandlers(remaining);
       const state = this.#unique(await unlessNavigated(() => probe(remaining)) ?? { reason: 'page navigated' });
       step.reason = state.reason ?? (state.count === 0 ? 'element not found' : undefined);
       return step.reason === undefined ? state : undefined;
@@ -2555,7 +2777,7 @@ export class Locator {
   }
 
   #find(operation, value, { timeout = this.page.options.timeout, readKey, force } = {}, step) {
-    return this.#retry(() => this.inspect(operation, value, { readKey, force }), timeout, step);
+    return this.#retry(() => this.inspect(operation, value, { readKey, force }), timeout, step, operation !== 'read' && !force);
   }
 
   async #click(operation, value, { timeout = this.page.options.timeout, delay: hold = 0, clickCount = 1, button = 'left',
@@ -2580,7 +2802,7 @@ export class Locator {
         remaining: Number.isFinite(remaining) ? remaining : undefined,
       });
       return operation === 'hover' && moved.count === 0 ? state : moved;
-    }, timeout, step);
+    }, timeout, step, !force);
     const { point, fastPipeline } = hit;
     if (!point || trial && !force || operation === 'hover') return;
     const { mouse } = this.page;
@@ -2673,7 +2895,8 @@ export class Locator {
   }
 
   #element(operation, value, timeout, step) {
-    return poll(async () => {
+    return poll(async remaining => {
+      if (this.page.hasLocatorHandlers) await this.page.runLocatorHandlers(remaining);
       const result = await this.page.inspect({ selectors: this.selectors, operation, value }, {
         returnByValue: false, userGesture: false,
       });
@@ -2699,6 +2922,20 @@ export class Locator {
       const { frameId, sessionId, ...object } = await this.#element('element', undefined, timeout, step);
       return createHandle(this.page, this.page.frameById(frameId), sessionId, object);
     }, { signal });
+  }
+
+  /** Waits for a state and returns the element, or null when the state is `hidden` or `detached`. */
+  async waitForHandle(state, timeout) {
+    const ms = operationTimeout(timeout), started = performance.now();
+    const left = () => ms && Math.max(1, Math.floor(ms - (performance.now() - started)));
+    for (;;) {
+      await this.waitFor({ state, timeout: left() });
+      if (state === 'hidden' || state === 'detached') return null;
+      const handle = await this.elementHandle({ timeout: left() });
+      // The page can replace the element between the two steps.
+      if (state === 'attached' || await handle.evaluate(element => element.isConnected).catch(() => false)) return handle;
+      await handle.dispose();
+    }
   }
 
   #elements() {
@@ -2791,7 +3028,10 @@ export class Locator {
     };
     if (!Object.hasOwn(predicates, state)) throw new Error('Unknown locator state: ' + state);
     await this.#step('waitFor', step => poll(
-      async () => predicates[state](this.#unique(await this.inspect('state'))) || undefined,
+      async remaining => {
+        if (this.page.hasLocatorHandlers) await this.page.runLocatorHandlers(remaining);
+        return predicates[state](this.#unique(await this.inspect('state'))) || undefined;
+      },
       timeout, 'Timed out waiting for locator to be ' + state, step.signal,
     ), { signal });
   }
@@ -2826,7 +3066,8 @@ function bindWebMatchers(actual, negated, defaultTimeout) {
     + ' ' + (negated ? 'not ' : '') + name + (expected === undefined ? '' : ' ' + format(expected));
   function retry(name, expected, timeout, probe) {
     const scope = page.getScope();
-    return page.trackStep('expect(' + (locator ? 'locator' : 'page') + ').' + name + '()', () => poll(async () => {
+    return page.trackStep('expect(' + (locator ? 'locator' : 'page') + ').' + name + '()', () => poll(async remaining => {
+      if (page.hasLocatorHandlers) await page.runLocatorHandlers(remaining);
       const pass = await unlessNavigated(probe);
       return pass !== undefined && Boolean(pass) !== negated || undefined;
     }, timeout ?? defaultTimeout, message(name, expected), scope?.signal).catch(error => {

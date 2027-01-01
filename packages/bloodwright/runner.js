@@ -12,6 +12,7 @@ import { MessageChannel } from 'node:worker_threads';
 import { launchDirect } from './direct.js';
 import { shareBrowser, sharedBrowserClient } from './shared-browser.js';
 import { operationTimeout } from './launcher.js';
+import { disposable, installBinding } from './runner-bindings.js';
 import { devices } from './runner-devices.js';
 import { cookieFilter, filterCookies, fromProtocolCookie, toProtocolCookie } from './runner-cookies.js';
 import { closedMessage, manageListeners, TimeoutError, waitForEvent } from './runner-events.js';
@@ -731,7 +732,8 @@ async function createRunnerContext(client, browserValue, settings, activeDownloa
   const livePages = () => [...pages].filter(page => !page.isClosed());
   const routes = new Routes(settings.baseURL, () => Promise.all(livePages().map(page => page.routing.update())));
   const downloads = new DownloadStore(client, browserContextId, livePages, settings);
-  const scripts = [];
+  const scripts = new Set();
+  const bindings = new Map();
   const grantedPermissions = new Map();
   let granting = Promise.resolve();
   let offline = settings.offline || undefined, primary, touched = false;
@@ -752,8 +754,20 @@ async function createRunnerContext(client, browserValue, settings, activeDownloa
       return downloads.enable();
     };
   }
+  /** Installs a script in each page now and later. `install` returns a function that removes it from the page. */
+  async function addScript(install) {
+    assertOpen();
+    const removals = [];
+    const script = { install: async page => { removals.push(await install(page)); } };
+    scripts.add(script);
+    await Promise.all(livePages().map(script.install));
+    return disposable(async () => {
+      scripts.delete(script);
+      await Promise.all(removals.map(remove => remove()));
+    });
+  }
   const applySettings = page => Promise.all([
-    ...scripts.map(source => page.addInitScript(source)),
+    ...[...scripts].map(script => script.install(page)),
     ...(offline === undefined ? [] : [page.setOffline(offline)]),
     ...(geolocation ? [page.setGeolocation(geolocation)] : []),
     page.routing.update(),
@@ -845,10 +859,21 @@ async function createRunnerContext(client, browserValue, settings, activeDownloa
     },
     async addInitScript(script, arg) {
       const source = await initScriptSource(script, arg);
-      assertOpen();
-      scripts.push(source);
-      await Promise.all(livePages().map(page => page.addInitScript(source)));
+      return addScript(page => page.installScript(source));
     },
+    bindings,
+    async exposeBinding(name, callback) {
+      if (bindings.has(name)) throw new Error('Function "' + name + '" has been already registered');
+      if (livePages().some(page => page.hasBinding(name))) throw new Error('Function "' + name + '" has been already registered in one of the pages');
+      bindings.set(name, callback);
+      const { dispose } = await addScript(page => installBinding(page, name));
+      return disposable(async () => {
+        if (bindings.get(name) !== callback) return;
+        bindings.delete(name);
+        await dispose();
+      });
+    },
+    exposeFunction: (name, callback) => context.exposeBinding(name, (source, ...args) => callback(...args)),
     route: (...args) => { touched = true; return routes.route(...args); },
     unroute: (...args) => { touched = true; return routes.unroute(...args); },
     unrouteAll: () => { touched = true; return routes.unrouteAll(); },
@@ -954,7 +979,7 @@ async function createRunnerContext(client, browserValue, settings, activeDownloa
     }
   }
   return { context, browserContextId, client, getPrimary: () => primary,
-    canRecycle: () => !closing && canRecycleOptions(settings) && !geolocation && opened === 1 && !requestContext && !touched && !scripts.length && !grantedPermissions.size && offline === undefined
+    canRecycle: () => !closing && canRecycleOptions(settings) && !geolocation && opened === 1 && !requestContext && !touched && !scripts.size && !grantedPermissions.size && offline === undefined
       && Boolean(primary?.isRecyclable()) && primary.routing.errors.length === 0 };
 }
 

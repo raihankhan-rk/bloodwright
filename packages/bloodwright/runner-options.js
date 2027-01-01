@@ -4,16 +4,14 @@
 const isDefault = (value, fallback) => value === undefined || value === fallback
   || Array.isArray(fallback) && Array.isArray(value) && !value.length;
 
-const shared = { repeatEach: 1, respectGitIgnore: false };
 // Browser context options that have no effect yet, under `use`, `use.contextOptions` and browser.newContext().
 const context = { clientCertificates: [], proxy: undefined };
 const contextOutput = { logger: undefined, recordHar: undefined, recordVideo: undefined };
 const errors = {
   use: { ...context, browserName: 'chromium', connectOptions: undefined, defaultBrowserType: 'chromium' },
   launch: { proxy: undefined, slowMo: 0 },
-  config: { ...shared, build: undefined, failOnFlakyTests: false, globalSetup: undefined, globalTeardown: undefined, globalTimeout: 0,
-    maxFailures: 0, retryStrategy: undefined, shard: null, tag: [], tsconfig: undefined },
-  project: { ...shared, dependencies: [], teardown: undefined, webServer: undefined, workers: undefined },
+  config: { build: undefined, captureGitInfo: undefined, tsconfig: undefined },
+  project: {},
   expect: { toMatchAriaSnapshot: undefined },
   webServer: { ignoreHTTPSErrors: false, wait: undefined },
 };
@@ -22,7 +20,7 @@ const warnings = {
   use: { screenshot: 'off', trace: 'off', video: 'off' },
   launch: { artifactsDir: undefined, downloadsPath: undefined, handleSIGHUP: undefined, handleSIGINT: undefined, handleSIGTERM: undefined,
     logger: undefined, tracesDir: undefined },
-  config: { ...artifacts, captureGitInfo: undefined, preserveOutput: undefined, quiet: false,
+  config: { ...artifacts, quiet: false,
     reporter: undefined, reportSlowTests: null, updateSnapshots: undefined, updateSourceMethod: undefined },
   project: artifacts,
   expect: { toHaveScreenshot: undefined, toMatchSnapshot: undefined },

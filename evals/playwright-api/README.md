@@ -1,6 +1,6 @@
 # Playwright API coverage
 
-This measures `bloodwright test`, the standalone runner that works without Playwright, on `main` at commit `6c330cc` against Playwright `1.66.1`. `main` can have runner APIs that the latest npm release lacks. It does not measure the `bloodwright-core/compat` and `bloodwright-core/test` adapters, which run on an installed Playwright.
+This measures `bloodwright test`, the standalone runner that works without Playwright, on `main` at commit `84a332e` against Playwright `1.66.1`. `main` can have runner APIs that the latest npm release lacks. It does not measure the `bloodwright-core/compat` and `bloodwright-core/test` adapters, which run on an installed Playwright.
 
 **Of 1,010 public APIs and behaviors checked, Bloodwright supports 898, partly supports 3, and lacks 109.**
 
@@ -56,6 +56,14 @@ Checks live in two places. Any new file in either is picked up, so a new file al
 - [projects](projects): checks that run a small test project through the command line, for test declarations, config, CLI flags and reporters.
 
 The id before `#` must be in [apis.json](apis.json), the list of the mapped APIs.
+
+## Intended differences
+
+Bloodwright differs from Playwright 1.66.1 here on purpose, so `UseOption.reuseContext` counts as partial. All three apply only with `reuseContext: true`:
+
+- **State between tests:** Playwright carries granted permissions, offline mode and the headers of `context.setExtraHTTPHeaders()` into the next test. Bloodwright clears them.
+- **Shared browsers:** with `connectOptions`, Playwright's server keeps the page for the next worker or run that connects. Bloodwright keeps it only for the tests of one worker's connection. No check covers this one.
+- **Playwright servers:** in a browser of a Playwright server, a test whose `viewport`, `userAgent`, `screen` or media options differ from the previous test's gets a new page. Playwright keeps the page. No check covers this one.
 
 ## Gaps most likely to break real suites
 
@@ -159,7 +167,7 @@ The [page-tests](page-tests) directory holds the scripts for the cross-check abo
 
 | API | Failed checks |
 |---|---|
-| `BrowserType.connect` | playwright-server |
+| `BrowserType.connect` | exposeNetwork |
 | `LocatorAssertions.toMatchAriaSnapshot` | name-file |
 | `PageAssertions.toMatchAriaSnapshot` | name-file |
 

@@ -110,7 +110,9 @@ export async function playwrightServerTransport(inner) {
     request(session.guid, 'send', { method: 'Target.sendMessageToTarget', params: { sessionId: tunnel.sessionId, message } });
   };
   const createContext = async (params, settings) => {
-    const { context } = await call(browser.guid, 'newContext', contextOptions(params, settings));
+    const given = contextOptions(params, settings);
+    const { context } = await call(browser.guid, 'newContext', given);
+    const scripts = new Set();
     // Without a listener the server answers dialogs itself.
     await call(context.guid, 'updateSubscription', { event: 'dialog', enabled: true });
     const { page } = await call(context.guid, 'newPage', {});
@@ -126,7 +128,19 @@ export async function playwrightServerTransport(inner) {
       setHTTPCredentials: credentials => call(context.guid, 'setHTTPCredentials', { httpCredentials: credentialList(credentials) }),
       async addInitScript(source) {
         const { disposable } = await call(context.guid, 'addInitScript', { source });
-        return () => call(disposable.guid, 'dispose', {});
+        const remove = async () => { if (scripts.delete(remove)) await call(disposable.guid, 'dispose', {}); };
+        scripts.add(remove);
+        return remove;
+      },
+      /** Takes back what a test changed, for the next test that gets this context. */
+      async reset() {
+        await Promise.all([
+          ...[...scripts].map(remove => remove()),
+          call(context.guid, 'setOffline', { offline: Boolean(given.offline) }),
+          call(context.guid, 'setGeolocation', { geolocation: given.geolocation }),
+          call(context.guid, 'setExtraHTTPHeaders', { headers: given.extraHTTPHeaders }),
+          call(context.guid, 'setHTTPCredentials', { httpCredentials: given.httpCredentials }),
+        ]);
       },
     };
   };

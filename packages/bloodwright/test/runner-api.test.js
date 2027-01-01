@@ -511,7 +511,7 @@ test('frame locators find and act inside positioned and nested same-origin frame
       await expect(main.frameLocator('#outer').getByPlaceholder('Name here')).toHaveValue('Updated');
       await expect(main.locator('#other').contentFrame().getByText('Other')).toBeVisible();
       await expect(page.frameLocator('#opaque').getByRole('button')).toHaveText('Opaque');
-      await expect(page.frameLocator('main').locator('button')).toHaveCount(0);
+      await assert.rejects(page.frameLocator('main').locator('button').count(), /<iframe> was expected/);
       await expect(frames.nth(2).locator('button')).toHaveCount(0);
     });
   `);

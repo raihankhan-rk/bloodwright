@@ -10,6 +10,12 @@ const reporter = `
   export default class { onTestEnd(test: any, result: any) { log('#', test.title); show(result.steps, ''); } }
 `;
 
+parity('a test that reuses the context has no steps for creating or closing it', { 'reporter.ts': reporter, 'a.spec.ts': `
+test.use({ reuseContext: true });
+test('first', async ({ page }) => { await page.setContent('hi'); });
+test('second', async ({ page }) => { await page.title(); });
+` }, { config: `{ reporter: './reporter.ts' }` });
+
 parity('API calls and assertions reach reporters as steps', { 'reporter.ts': reporter, 'a.spec.ts': `
 import { chromium, request as requests } from '@playwright/test';
 const html = '<button id=b onclick="this.textContent=1">Go</button><input id=i><select id=s><option>a</option></select><input type=checkbox id=c><input type=file id=f>';

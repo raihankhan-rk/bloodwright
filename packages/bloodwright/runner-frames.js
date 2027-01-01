@@ -1,7 +1,6 @@
-/** Whether the selectors start from a frame or from the element of a handle, rather than from the page's document. */
-export function hasFrameSelector(selectors) {
-  return selectors.some(s => s.kind === 'frame' || s.kind === 'element' || (s.kind === 'or' && hasFrameSelector(s.query)));
-}
+const startsElsewhere = new Set(['frame', 'anyFrame', 'element']);
+/** Whether the selectors lead into a frame or start from the element of a handle, rather than from the page's document. */
+export const hasFrameSelector = selectors => selectors.some(({ kind }) => startsElsewhere.has(kind));
 
 export function isTransientFrameError(error) {
   return /Could not find object with given id|Cannot find context with|Execution context was destroyed|No frame for given id|Frame with the given id|Ref frame is no longer attached|Session with given id not found|Target closed/i.test(error?.message ?? '');
@@ -9,6 +8,8 @@ export function isTransientFrameError(error) {
 
 // Operations that answer with one item for each element.
 const listOperations = new Set(['texts', 'expect-all']);
+const manyElements = new Set([...listOperations, 'count', 'elements']);
+const anyHost = [{ kind: 'css', query: 'iframe,frame' }];
 
 /** What a handle gives once a navigation has replaced the document of its element. */
 function staleElement(operation, { selectors, readKey }) {
@@ -42,7 +43,7 @@ const frameHostMetaFn = `function (parentFrame) {
   const baseVisible = parentFrame ? parentFrame.visible : true;
   const baseInBox = parentFrame ? parentFrame.inBox : true;
   return this.map(el => {
-    if (!el || (el.tagName !== 'IFRAME' && el.tagName !== 'FRAME')) return null;
+    if (el.tagName !== 'IFRAME' && el.tagName !== 'FRAME') return el.localName;
     const style = el.ownerDocument.defaultView.getComputedStyle(el);
     const rect = el.getBoundingClientRect();
     return {
@@ -111,15 +112,6 @@ const hitTestAncestorFn = `function (x, y, force, scroll) {
   }
   return { x: px, y: py };
 }`;
-
-function splitAtLastFrame(selectors) {
-  for (let i = selectors.length - 1; i >= 0; i--) {
-    if (selectors[i].kind === 'frame') {
-      return [selectors.slice(0, i + 1), selectors.slice(i + 1)];
-    }
-  }
-  return [[], selectors];
-}
 
 function splitFrameSegments(selectors) {
   const segments = [];
@@ -225,6 +217,7 @@ export async function inspectAcrossFrames(page, args, { returnByValue = true, us
     } finally { void page.release(object.objectId, sessionId); }
   }
 
+  /** The frames of the elements that the selectors match. */
   async function stepIntoFrames(parentCtx, prefixSelectors, oopifs) {
     let arrayRes;
     try {
@@ -246,7 +239,12 @@ export async function inspectAcrossFrames(page, args, { returnByValue = true, us
       });
       if (metaRes.exceptionDetails) throw thrown(metaRes.exceptionDetails);
       const metas = decode(metaRes.result);
-      if (!Array.isArray(metas) || !metas.some(Boolean)) return [];
+      if (!metas.length) return [];
+      if (metas.length > 1 && prefixSelectors !== anyHost && !manyElements.has(args.operation)) {
+        throw new Error('strict mode violation: frame locator resolved to ' + metas.length + ' elements');
+      }
+      const other = metas.find(meta => typeof meta === 'string');
+      if (other) throw new Error('Frame locator resolved to <' + other + '>, <iframe> was expected');
 
       const { result: props } = await page.sendTo(parentCtx.sessionId, 'Runtime.getProperties', {
         objectId: arrayObjectId, ownProperties: true,
@@ -260,10 +258,7 @@ export async function inspectAcrossFrames(page, args, { returnByValue = true, us
       for (let i = 0; i < metas.length; i++) {
         const meta = metas[i];
         const elObjectId = propByIndex.get(String(i));
-        if (!meta || !elObjectId) {
-          if (elObjectId) await page.release(elObjectId, parentCtx.sessionId);
-          continue;
-        }
+        if (!elObjectId) continue;
         toRelease.push([elObjectId, parentCtx.sessionId]);
         let node;
         try {
@@ -291,156 +286,57 @@ export async function inspectAcrossFrames(page, args, { returnByValue = true, us
     }
   }
 
-  async function runChain(selectors, operation, extraArgs, oopifs) {
-    const segments = splitFrameSegments(selectors);
-    let frames = [{
-      sessionId: undefined,
-      frameId: page.sessionInfo().frameId,
-      isSessionMainFrame: true,
-      frame: null,
-      ancestors: [],
-    }];
-    for (let i = 0; i < segments.length - 1; i++) {
-      const next = [];
-      for (const frameCtx of frames) {
-        const children = await stepIntoFrames(frameCtx, segments[i], oopifs);
-        next.push(...children);
-      }
-      frames = next;
-      if (!frames.length) {
-        if (segments.at(-1)[0]?.kind === 'element') return staleElement(operation, { ...extraArgs, selectors: segments.at(-1) });
-        return !returnByValue && operation === 'elements'
-          ? emptyElementsObject(page)
-          : emptyResult(operation, returnByValue);
-      }
+  /** Follows the first frame of each segment. */
+  async function enter(frame, segments, oopifs) {
+    for (const segment of segments) {
+      if (!frame) return;
+      [frame] = await stepIntoFrames(frame, segment, oopifs);
     }
-
-    const tail = segments[segments.length - 1];
-    if (frames.length === 1) {
-      try {
-        return await evalInspect(frames[0], { ...extraArgs, selectors: tail, operation });
-      } catch (error) {
-        if (isTransientFrameError(error)) {
-          return !returnByValue && operation === 'elements'
-            ? emptyElementsObject(page)
-            : emptyResult(operation, returnByValue);
-        }
-        throw error;
-      }
-    }
-
-    const lastSel = tail[tail.length - 1];
-    if (lastSel?.kind === 'nth') {
-      const base = tail.slice(0, -1);
-      const counts = await Promise.all(frames.map(f =>
-        evalInspect(f, { selectors: base, operation: 'count' }, { byValue: true, gesture: false })
-          .catch(error => { if (isTransientFrameError(error)) return 0; throw error; })));
-      const total = counts.reduce((sum, n) => sum + n, 0);
-      const targetIndex = lastSel.index < 0 ? total + lastSel.index : lastSel.index;
-      if (targetIndex < 0 || targetIndex >= total) {
-        return !returnByValue && operation === 'elements'
-          ? emptyElementsObject(page)
-          : emptyResult(operation, returnByValue);
-      }
-      let offset = 0;
-      for (let i = 0; i < frames.length; i++) {
-        if (targetIndex < offset + counts[i]) {
-          return evalInspect(frames[i], {
-            ...extraArgs,
-            selectors: [...base, { kind: 'nth', index: targetIndex - offset }],
-            operation,
-          });
-        }
-        offset += counts[i];
-      }
-    }
-
-    if (operation === 'count') {
-      const counts = await Promise.all(frames.map(f =>
-        evalInspect(f, { selectors: tail, operation: 'count' }, { byValue: true, gesture: false })
-          .catch(error => { if (isTransientFrameError(error)) return 0; throw error; })));
-      return counts.reduce((sum, n) => sum + n, 0);
-    }
-    if (listOperations.has(operation)) {
-      const parts = await Promise.all(frames.map(f =>
-        evalInspect(f, { ...extraArgs, selectors: tail, operation }, { byValue: true, gesture: false })
-          .catch(error => { if (isTransientFrameError(error)) return []; throw error; })));
-      return parts.flat();
-    }
-    if (operation === 'state') {
-      const states = await Promise.all(frames.map(f =>
-        evalInspect(f, { selectors: tail, operation: 'state' }, { byValue: true, gesture: false })
-          .catch(error => { if (isTransientFrameError(error)) return { count: 0, visible: false }; throw error; })));
-      const total = states.reduce((sum, s) => sum + s.count, 0);
-      return { count: total, visible: total === 1 && states.some(s => s.visible) };
-    }
-
-    const counts = await Promise.all(frames.map(f =>
-      evalInspect(f, { selectors: tail, operation: 'count' }, { byValue: true, gesture: false })
-        .catch(error => { if (isTransientFrameError(error)) return 0; throw error; })));
-    const total = counts.reduce((sum, n) => sum + n, 0);
-    if (total === 0) {
-      return !returnByValue && operation === 'elements'
-        ? emptyElementsObject(page)
-        : emptyResult(operation, returnByValue);
-    }
-    if (total > 1 && operation !== 'elements') {
-      return returnByValue ? { count: total } : { value: total };
-    }
-    const matchingIndex = counts.findIndex(n => n > 0);
-    return evalInspect(frames[matchingIndex], { ...extraArgs, selectors: tail, operation });
+    return frame;
   }
 
+  async function withFramesBelow(frame, oopifs) {
+    const children = await stepIntoFrames(frame, anyHost, oopifs);
+    return [frame, ...(await Promise.all(children.map(child => withFramesBelow(child, oopifs)))).flat()];
+  }
+
+  /** The only frame with a match, when the selector can start in any of the frames below `start`. */
+  async function anyFrame(start, segments, tail, oopifs) {
+    const found = new Map();
+    for (const candidate of await withFramesBelow(start, oopifs)) {
+      const frame = await enter(candidate, segments, oopifs);
+      if (frame) found.set(frame.frameId, frame);
+    }
+    const frames = [...found.values()];
+    if (frames.length < 2) return frames[0];
+    const counts = await Promise.all(frames.map(frame =>
+      evalInspect(frame, { selectors: tail, operation: 'count' }, { byValue: true, gesture: false })
+        .catch(error => { if (isTransientFrameError(error)) return 0; throw error; })));
+    const matches = frames.filter((_, index) => counts[index]);
+    if (matches.length > 1) throw new Error('frameLocator() matched elements in multiple frames.');
+    return matches[0];
+  }
+
+  const { selectors, operation, ...extraArgs } = args;
+  const nothing = () => !returnByValue && operation === 'elements' ? emptyElementsObject(page) : emptyResult(operation, returnByValue);
   try {
     const oopifs = await page.oopifSessions();
-    const { selectors, operation, ...extraArgs } = args;
-    const orIndex = selectors.findIndex(s => s.kind === 'or');
-    if (orIndex !== -1) {
-      const left = selectors.slice(0, orIndex);
-      let endOr = orIndex;
-      const orBranches = [];
-      while (endOr < selectors.length && selectors[endOr].kind === 'or') {
-        orBranches.push(selectors[endOr].query);
-        endOr++;
-      }
-      const tail = selectors.slice(endOr);
-      const [leftHost, leftInner] = splitAtLastFrame(left);
-      const leftHostKey = JSON.stringify(leftHost);
-      const splitBranches = orBranches.map(branch => splitAtLastFrame(branch));
-      if (leftHost.length > 0 && !hasFrameSelector(tail)
-        && splitBranches.every(([host]) => JSON.stringify(host) === leftHostKey)) {
-        return await runChain(
-          [...leftHost, ...leftInner, ...splitBranches.map(([, inner]) => ({ kind: 'or', query: inner })), ...tail],
-          operation, extraArgs, oopifs,
-        );
-      }
-      const branches = [left, ...orBranches];
-      const runBranch = (branch, op, extra = extraArgs, opts = { returnByValue, userGesture }) =>
-        hasFrameSelector(branch)
-          ? runChain(branch, op, extra, oopifs)
-          : page.inspect({ ...extra, selectors: branch, operation: op }, opts);
-      if (tail.length === 0) {
-        if (operation === 'count') {
-          const counts = await Promise.all(branches.map(b => runBranch(b, 'count', {}, { returnByValue: true, userGesture: false })));
-          return counts.reduce((sum, n) => sum + n, 0);
-        }
-        if (listOperations.has(operation)) {
-          const parts = await Promise.all(branches.map(b => runBranch(b, operation, extraArgs, { returnByValue: true, userGesture: false })));
-          return parts.flat();
-        }
-        if (operation === 'state') {
-          const states = await Promise.all(branches.map(b => runBranch(b, 'state', {}, { returnByValue: true, userGesture: false })));
-          const total = states.reduce((sum, s) => sum + s.count, 0);
-          return { count: total, visible: total === 1 && states.some(s => s.visible) };
-        }
-        const counts = await Promise.all(branches.map(b => runBranch(b, 'count', {}, { returnByValue: true, userGesture: false })));
-        const total = counts.reduce((sum, n) => sum + n, 0);
-        if (total === 0) return emptyResult(operation, returnByValue);
-        if (total > 1) return returnByValue ? { count: total } : { value: total };
-        return await runBranch(branches[counts.findIndex(n => n > 0)], operation);
-      }
+    const top = { sessionId: undefined, frameId: page.sessionInfo().frameId, isSessionMainFrame: true, frame: null, ancestors: [] };
+    const any = selectors.findIndex(({ kind }) => kind === 'anyFrame');
+    const segments = splitFrameSegments(selectors.slice(any + 1));
+    const tail = segments.pop();
+    let frame;
+    if (any === -1) frame = await enter(top, segments, oopifs);
+    else {
+      const start = await enter(top, splitFrameSegments(selectors.slice(0, any)).slice(0, -1), oopifs);
+      frame = start && await anyFrame(start, segments, tail, oopifs);
     }
-    return await runChain(selectors, operation, extraArgs, oopifs);
+    if (!frame) return tail[0]?.kind === 'element' ? staleElement(operation, { ...extraArgs, selectors: tail }) : nothing();
+    try { return await evalInspect(frame, { ...extraArgs, selectors: tail, operation }); }
+    catch (error) {
+      if (isTransientFrameError(error)) return nothing();
+      throw error;
+    }
   } finally {
     await Promise.all(toRelease.map(([objectId, sessionId]) => page.release(objectId, sessionId)));
   }

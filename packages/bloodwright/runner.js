@@ -143,7 +143,7 @@ function createTest(fixtures = new Map()) {
     if (timeout !== undefined) configuration.timeout = operationTimeout(timeout);
   };
   test.use = options => {
-    const { viewport, baseURL, colorScheme, reducedMotion, timezoneId, launchOptions, channel } = options;
+    const { viewport, baseURL, colorScheme, reducedMotion, timezoneId, launchOptions } = options;
     const group = activeSuite();
     // launchOptions and channel force a new browser, so Playwright rejects them inside a describe group.
     if (!group.isRoot) {
@@ -168,6 +168,11 @@ function createTest(fixtures = new Map()) {
         'headless', 'timezoneId', 'isMobile', 'javaScriptEnabled', 'defaultBrowserType', 'ignoreHTTPSErrors',
         'geolocation', 'permissions', 'userAgent', 'locale', 'offline', 'deviceScaleFactor', 'hasTouch', 'screen',
         'httpCredentials', 'navigationTimeout', 'launchOptions', 'channel'].includes(key);
+      // As in Playwright, undefined goes back to the config's value.
+      if (value === undefined && ['launchOptions', 'channel'].includes(key)) {
+        delete group.options[key];
+        continue;
+      }
       const ignorable = optionKey ? undefined : canIgnoreUse(key, value);
       if (ignorable && !isBuiltIn) continue;
       if (ignorable === false || !isBuiltIn && !optionKey) {
@@ -897,7 +902,7 @@ async function executeWorker(units, options, workerIndex, shutdown, report, shar
     const headless = options.cliHeadless ?? pageOptions.headless ?? pageOptions.launchOptions?.headless ?? true;
     const use = { launchOptions: pageOptions.launchOptions, channel: pageOptions.channel };
     const launch = { ...browserOptions({ ...options, use }), headless };
-    return { key: JSON.stringify(launch), launch, headless };
+    return { key: JSON.stringify(launch), launch };
   }
   const projectLaunch = launchFor(options.use);
   function getBrowser({ key, launch }) {

@@ -528,8 +528,8 @@ export interface RunnerUseOptions {
   strictSelectors?: boolean;
 }
 export interface Browser {
-  newContext(options?: Omit<RunnerUseOptions, 'headless'>): Promise<BrowserContext>;
-  newPage(options?: Omit<RunnerUseOptions, 'headless'>): Promise<Page>;
+  newContext(options?: Omit<RunnerUseOptions, 'headless' | 'launchOptions' | 'channel'>): Promise<BrowserContext>;
+  newPage(options?: Omit<RunnerUseOptions, 'headless' | 'launchOptions' | 'channel'>): Promise<Page>;
 }
 export interface AttachedBrowser extends Browser {
   /** Closes owned contexts and detaches from the external browser. */

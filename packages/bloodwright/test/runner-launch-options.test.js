@@ -59,6 +59,21 @@ test('test.use({ channel }) picks the browser channel for the file', live,
     });
   `, chrome));
 
+test("undefined keeps the config's launchOptions", live, async t => {
+  const dir = await fixture(t, {
+    'bw.config.mjs': "export default { testDir: '.', use: { launchOptions: { args: ['--user-agent=from-config'] } } };",
+    'a.spec.mjs': `
+      import { test, expect } from '@playwright/test';
+      test.use({ launchOptions: undefined, channel: undefined });
+      test('user agent', async ({ page }) => {
+        expect(await page.evaluate(() => navigator.userAgent)).toBe('from-config');
+      });
+    `,
+  });
+  const { stdout } = await run(dir, '-c', 'bw.config.mjs', '--executable-path', chrome);
+  assert.match(stdout, /1 passed, 0 failed/);
+});
+
 test('test.use({ launchOptions }) inside test.describe is rejected, as in Playwright', live, async t => {
   const dir = await fixture(t, {
     'a.spec.mjs': `

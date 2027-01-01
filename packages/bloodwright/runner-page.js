@@ -9,7 +9,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { DirectPage, modifierMask } from './direct-session.js';
 import { operationTimeout } from './launcher.js';
 import { matchesAriaSnapshot, parseAriaSnapshot } from './runner-aria.js';
-import { PageRoutes } from './runner-route.js';
+import { globUrlMatcher, PageRoutes } from './runner-route.js';
 import { assertions } from './runner-config.js';
 import { Clock } from './runner-clock.js';
 import { hasFrameSelector, inspectAcrossFrames } from './runner-frames.js';
@@ -1332,17 +1332,25 @@ export class Page extends DirectPage {
         for (const [id, request] of this.#requests) {
           if (request.frameId === params.frameId) removed = this.#requests.delete(id) || removed;
         }
+        for (const [id, pending] of this.#pendingResponses) {
+          if (pending.frameId === params.frameId) {
+            pending.resolve(false);
+            this.#pendingResponses.delete(id);
+          }
+        }
         if (removed && !this.#requests.size) this.#lastNetworkActivity = performance.now();
       } else if (method === 'Network.responseReceived') {
-        let resolve;
-        const finished = new Promise(done => { resolve = done; });
-        this.#pendingResponses.get(params.requestId)?.(false);
-        this.#pendingResponses.set(params.requestId, resolve);
-        this.emit('response', this.#response(params.requestId, params.response, finished));
+        if (this.listenerCount('response')) {
+          let resolve;
+          const finished = new Promise(done => { resolve = done; });
+          this.#pendingResponses.get(params.requestId)?.resolve(false);
+          this.#pendingResponses.set(params.requestId, { resolve, frameId: params.frameId });
+          this.emit('response', this.#response(params.requestId, params.response, finished));
+        }
       }
       if (method === 'Network.loadingFinished' || method === 'Network.loadingFailed') {
         if (this.#requests.delete(params.requestId) && !this.#requests.size) this.#lastNetworkActivity = performance.now();
-        this.#pendingResponses.get(params.requestId)?.(method === 'Network.loadingFinished');
+        this.#pendingResponses.get(params.requestId)?.resolve(method === 'Network.loadingFinished');
         this.#pendingResponses.delete(params.requestId);
       }
       if (method === 'Page.loadEventFired') this.emit('load', this);
@@ -1602,6 +1610,8 @@ export class Page extends DirectPage {
 
   dispose() {
     if (this.isClosed()) return;
+    for (const pending of this.#pendingResponses.values()) pending.resolve(false);
+    this.#pendingResponses.clear();
     this.routing.dispose();
     super.dispose();
     this.emit('close', this);
@@ -1779,7 +1789,6 @@ export class Page extends DirectPage {
       const result = await this.send('Network.getResponseBody', { requestId });
       return Buffer.from(result.body, result.base64Encoded ? 'base64' : 'utf8');
     })();
-    void body().catch(() => {});
     return {
       url: () => url, status: () => status, statusText: () => statusText || STATUS_CODES[status] || '',
       ok: () => status >= 200 && status < 300,
@@ -1792,13 +1801,19 @@ export class Page extends DirectPage {
   waitForResponse(urlOrPredicate, { timeout = this.options.timeout } = {}) {
     let predicate;
     if (typeof urlOrPredicate === 'function') predicate = urlOrPredicate;
-    else if (typeof urlOrPredicate === 'string') predicate = response => response.url().includes(urlOrPredicate);
-    else if (urlOrPredicate instanceof RegExp) predicate = response => new RegExp(urlOrPredicate).test(response.url());
-    else throw new TypeError('waitForResponse expects a URL string, RegExp or predicate function');
-    return this.trackStep('page.waitForResponse()', async () => {
-      await this.#ensureNetwork();
-      return this.waitForEvent('response', { predicate, timeout });
-    });
+    else if (typeof urlOrPredicate === 'string') {
+      const match = globUrlMatcher(urlOrPredicate, this.options.baseURL);
+      predicate = response => match(response.url());
+    } else if (urlOrPredicate instanceof RegExp) {
+      const pattern = new RegExp(urlOrPredicate);
+      predicate = response => {
+        pattern.lastIndex = 0;
+        return pattern.test(response.url());
+      };
+    } else throw new TypeError('waitForResponse expects a URL string, RegExp or predicate function');
+    const promise = this.trackStep('page.waitForResponse()', () => this.waitForEvent('response', { predicate, timeout }));
+    void promise.catch(() => {});
+    return promise;
   }
 
   waitForEvent(event, options = {}) {
@@ -1846,6 +1861,10 @@ export class Page extends DirectPage {
       if (event === 'filechooser') {
         this.#tainted = true;
         this.send('Page.setInterceptFileChooserDialog', { enabled: true }).catch(finish);
+      }
+      if (event === 'response') {
+        try { this.#ensureNetwork().catch(finish); }
+        catch (error) { finish(error); }
       }
     }));
     void promise.catch(() => {});
@@ -2366,15 +2385,15 @@ const sync = {
   toBeFalsy: actual => !actual,
   toMatch: (actual, expected) => expected instanceof RegExp ? new RegExp(expected).test(actual) : actual.includes(expected),
   toHaveLength: (actual, expected) => actual.length === expected,
-  toHaveProperty: (actual, keyPath, expected) => {
-    const path = Array.isArray(keyPath) ? keyPath.map(String)
-      : String(keyPath).replace(/\[['"]?([^\]'"]*)['"]?\]/g, '.$1').split('.');
+  toHaveProperty: (actual, keyPath, ...expected) => {
+    const path = parsePropertyPath(keyPath);
+    if (!path.length) return false;
     let value = actual;
     for (const key of path) {
       if (value === null || value === undefined || !(key in Object(value))) return false;
       value = value[key];
     }
-    return expected === undefined || equals(value, expected);
+    return expected.length === 0 || equals(value, expected[0]);
   },
   toBeNull: actual => actual === null,
   toBeDefined: actual => actual !== undefined,
@@ -2414,6 +2433,35 @@ const sync = {
     return matchesObject(actual, expected);
   },
 };
+
+function parsePropertyPath(keyPath) {
+  if (Array.isArray(keyPath)) return keyPath.map(String);
+  if (typeof keyPath !== 'string') throw new TypeError('toHaveProperty expects a string or array key path');
+  if (keyPath === '') return [''];
+  const keys = [];
+  let i = 0;
+  while (i < keyPath.length) {
+    if (keyPath[i] === '.') { i++; continue; }
+    if (keyPath[i] === '[') {
+      i++;
+      const quote = keyPath[i] === '"' || keyPath[i] === "'" ? keyPath[i++] : '';
+      let key = '';
+      while (i < keyPath.length) {
+        if (quote && keyPath[i] === '\\' && i + 1 < keyPath.length) { key += keyPath[++i]; i++; }
+        else if (quote ? keyPath[i] === quote : keyPath[i] === ']') break;
+        else key += keyPath[i++];
+      }
+      if (quote && keyPath[i] === quote) i++;
+      if (keyPath[i] === ']') i++;
+      keys.push(key);
+    } else {
+      let key = '';
+      while (i < keyPath.length && keyPath[i] !== '.' && keyPath[i] !== '[') key += keyPath[i++];
+      keys.push(key);
+    }
+  }
+  return keys;
+}
 
 function numeric(value) {
   if (typeof value !== 'number' && typeof value !== 'bigint') throw new TypeError('Expected a number: ' + format(value));

@@ -25,10 +25,7 @@ export function globPattern(glob, separator = '/') {
   return new RegExp(source + '$');
 }
 
-function matcher(url, baseURL) {
-  if (typeof url === 'function') return href => url(new URL(href));
-  if (url instanceof RegExp) return href => new RegExp(url).test(href);
-  if (typeof url !== 'string') throw new TypeError('Route URL must be a string, RegExp or function');
+export function globUrlMatcher(url, baseURL) {
   if (baseURL && !url.startsWith('*')) {
     const tokens = [];
     const escaped = url.replace(/[?{}\\]/g, token => 'bwrouteglob' + (tokens.push(token) - 1) + 'token');
@@ -36,6 +33,13 @@ function matcher(url, baseURL) {
   }
   const pattern = globPattern(url);
   return href => pattern.test(href);
+}
+
+function matcher(url, baseURL) {
+  if (typeof url === 'function') return href => url(new URL(href));
+  if (url instanceof RegExp) return href => new RegExp(url).test(href);
+  if (typeof url !== 'string') throw new TypeError('Route URL must be a string, RegExp or function');
+  return globUrlMatcher(url, baseURL);
 }
 
 export class Routes {

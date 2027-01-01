@@ -172,25 +172,55 @@ test('locator selector options constrain matches before finding descendants', li
   assert.match((await run(path, '--executable-path', executablePath)).stdout, /1 passed, 0 failed, 0 skipped/);
 });
 
-test('page.waitForResponse matches by URL, RegExp and predicate and reads the body', live, async t => {
+test('page.waitForResponse matches by URL, glob, RegExp and predicate and reads bodies lazily', live, async t => {
+  const openStreams = new Set();
   const server = createServer((req, res) => {
-    if (req.url === '/data') {
+    if (req.url === '/') {
+      res.writeHead(200, { 'content-type': 'text/html' });
+      res.end('<script src="/a.js"></script><script src="/b.js"></script>');
+    } else if (req.url === '/a.js' || req.url === '/b.js') {
+      res.writeHead(200, { 'content-type': 'application/javascript' });
+      res.end('// ' + req.url);
+    } else if (req.url === '/data') {
       res.writeHead(200, { 'content-type': 'application/json' });
       res.end('{"ok":true}');
+    } else if (req.url === '/data-other') {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end('{"other":true}');
+    } else if (req.url === '/stream') {
+      res.writeHead(200, { 'content-type': 'text/plain' });
+      res.write('partial');
+      openStreams.add(res);
+      res.on('close', () => openStreams.delete(res));
     } else {
       res.writeHead(404, { 'content-type': 'text/plain' });
       res.end('missing');
     }
   });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
-  t.after(() => server.close());
+  t.after(() => {
+    for (const res of openStreams) res.destroy();
+    server.close();
+  });
   const origin = `http://127.0.0.1:${server.address().port}`;
   const path = await spec(t, `
     import assert from 'node:assert/strict';
     import { test } from '@playwright/test';
     test('waitForResponse', async ({ page }) => {
+      let getBodyCalls = 0;
+      const origSend = page.send.bind(page);
+      page.send = (method, params) => {
+        if (method === 'Network.getResponseBody') getBodyCalls++;
+        return origSend(method, params);
+      };
+      const firstResponse = page.waitForEvent('response', r => r.url() === '${origin}/');
       await page.goto('${origin}/');
+      assert.equal((await firstResponse).status(), 200);
+      await page.waitForTimeout(100);
+      assert.equal(getBodyCalls, 1);
+
       const byUrl = page.waitForResponse('${origin}/data');
+      await page.evaluate(() => fetch('/data-other').then(r => r.text()));
       assert.equal(await page.evaluate(() => fetch('/data').then(r => r.status)), 200);
       const response = await byUrl;
       assert.equal(response.url(), '${origin}/data');
@@ -198,18 +228,39 @@ test('page.waitForResponse matches by URL, RegExp and predicate and reads the bo
       assert.equal(response.ok(), true);
       assert.equal(response.headers()['content-type'], 'application/json');
       assert.equal(await response.headerValue('Content-Type'), 'application/json');
+      assert.equal(getBodyCalls, 1);
       assert.deepEqual(await response.json(), { ok: true });
-      const byPattern = page.waitForResponse(/data/);
+      assert.equal(getBodyCalls, 2);
+
+      const byGlob = page.waitForResponse('**/data-other');
+      await page.evaluate(() => fetch('/data-other').then(r => r.text()));
+      assert.equal((await byGlob).url(), '${origin}/data-other');
+
+      const byPattern = page.waitForResponse(/data/g);
       await page.evaluate(() => fetch('/data').then(r => r.text()));
       assert.equal((await byPattern).status(), 200);
+
       const byPredicate = page.waitForResponse(r => r.url().endsWith('/data') && r.status() === 200);
       await page.evaluate(() => fetch('/data').then(r => r.text()));
       assert.equal(await (await byPredicate).text(), '{"ok":true}');
+
+      // Unawaited timeout must not trigger an unhandled rejection.
+      void page.waitForResponse('${origin}/never', { timeout: 50 });
       await assert.rejects(page.waitForResponse('${origin}/never', { timeout: 200 }), /Timed out waiting for event: response/);
       assert.throws(() => page.waitForResponse(42), /waitForResponse expects/);
     });
+
+    test('streaming response body rejects on page close', async ({ page }) => {
+      await page.goto('${origin}/');
+      const wait = page.waitForResponse('**/stream');
+      void page.evaluate(() => fetch('/stream')).catch(() => {});
+      const res = await wait;
+      const bodyPromise = res.text();
+      await page.close();
+      await assert.rejects(bodyPromise, /Response body is unavailable/);
+    });
   `);
-  assert.match((await run(path, '--executable-path', executablePath)).stdout, /1 passed, 0 failed, 0 skipped/);
+  assert.match((await run(path, '--executable-path', executablePath)).stdout, /2 passed, 0 failed, 0 skipped/);
 });
 
 test('implicit contentinfo and banner roles only apply outside sectioning landmarks', live, async t => {

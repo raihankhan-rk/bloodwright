@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { createReadStream, mkdirSync, mkdtempSync } from 'node:fs';
+import { createReadStream, existsSync, mkdirSync, mkdtempSync } from 'node:fs';
 import { copyFile, mkdir, readFile, rm, stat } from 'node:fs/promises';
 import inspector from 'node:inspector';
 import { tmpdir } from 'node:os';
@@ -1377,7 +1377,8 @@ export class DownloadStore {
   #pending = new Map();
   #files = [];
 
-  constructor(client, browserContextId, pages, { acceptDownloads = true, downloadsPath } = {}) {
+  constructor(client, browserContextId, pages, { acceptDownloads = true, downloadsPath, remote } = {}) {
+    this.remote = remote;
     this.accept = acceptDownloads;
     this.downloadsPath = downloadsPath;
     this.client = client;
@@ -1402,7 +1403,11 @@ export class DownloadStore {
       };
       const readable = async () => {
         if (deleted) throw new Error(closedMessage());
-        return path();
+        await path();
+        if (this.remote && !existsSync(file)) {
+          throw new Error('The browser saved this download on another machine, and bloodwright cannot copy it from there');
+        }
+        return file;
       };
       const denied = 'Pass { acceptDownloads: true } when you are creating your browser context.';
       const refuse = async () => { throw new Error(denied); };
@@ -1412,7 +1417,10 @@ export class DownloadStore {
       page.announce('download', {
         page: () => page, url: () => url, suggestedFilename: () => suggestedFilename,
         ...(this.accept ? {
-          path, failure: () => promise,
+          failure: () => promise,
+          path: this.remote
+            ? async () => { throw new Error('Path is not available when connecting remotely. Use saveAs() to save a local copy.'); }
+            : path,
           async saveAs(destination) {
             const source = await readable();
             await mkdir(dirname(destination), { recursive: true });

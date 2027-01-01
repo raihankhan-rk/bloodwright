@@ -148,7 +148,7 @@ export async function matchScreenshot(state, receiver, nameOrOptions, options, i
     .filter(Boolean).join('\n');
   const ms = operationTimeout(timeout);
   const deadline = ms ? performance.now() + ms : Infinity;
-  const page = isLocator ? receiver.page : receiver;
+  const page = isLocator ? receiver.page() : receiver;
   const scope = page.getScope();
   const signals = [scope?.signal, signal].filter(Boolean);
   const captureSignal = signals.length > 1 ? AbortSignal.any(signals) : signals[0];

@@ -87,6 +87,9 @@ jobs:
           package-manager-cache: false
       - run: npm ci --ignore-scripts
       - run: npm run typecheck
+      # A new runner can take over 30 seconds to read Chrome from disk, which is the launch limit.
+      - name: Load Chrome into memory
+        run: cat "$(dirname "$(readlink -f "$(command -v google-chrome)")")"/{chrome,*.so,*.pak,*.bin,*.dat,locales/en-US.pak} > /dev/null
       - run: npm test
 
   native-driver:

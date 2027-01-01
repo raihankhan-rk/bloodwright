@@ -50,6 +50,21 @@ test("a file's launchOptions replaces the config's headless too", live, async t 
   assert.match(stdout, /1 passed, 0 failed/);
 });
 
+test('launchOptions, channel and headless are fixtures of the file', live,
+  t => passesOnBothTools(t, `
+    import { test as base, expect } from '@playwright/test';
+    const launchOptions = { executablePath: ${JSON.stringify(chrome && onPath(chrome))}, args: ['--user-agent=from-file'] };
+    const test = base.extend({ args: [async ({ launchOptions }, use) => use(launchOptions.args), { scope: 'worker' }] });
+    test.use({ launchOptions });
+    test('values', async ({ launchOptions, channel, headless, browser, args }) => {
+      expect(launchOptions.args).toEqual(['--user-agent=from-file']);
+      expect(args).toEqual(['--user-agent=from-file']);
+      expect(channel).toBeUndefined();
+      expect(headless).toBe(true);
+      expect(browser.version()).toMatch(/^[0-9.]+$/);
+    });
+  `, chrome));
+
 test('test.use({ channel }) picks the browser channel for the file', live,
   t => passesOnBothTools(t, `
     import { test, expect } from '@playwright/test';

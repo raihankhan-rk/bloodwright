@@ -2010,6 +2010,11 @@ export class Page extends DirectPage {
     this.#tainted = true;
     return this.routing.routes.unroute(...args);
   }
+  async routeFromHAR(path, options = {}) {
+    this.#tainted = true;
+    if (options.update) await this.context().recordHar(path, options, this);
+    else await this.routing.routes.route(options.url ?? '**/*', await (await import('./runner-har-router.js')).harHandler(path, options));
+  }
   unrouteAll() {
     this.#tainted = true;
     return this.routing.routes.unrouteAll();

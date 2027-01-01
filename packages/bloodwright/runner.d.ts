@@ -68,6 +68,17 @@ interface Routing {
   route(url: RouteURL, handler: RouteHandler, options?: { times?: number }): Promise<void>;
   unroute(url: RouteURL, handler?: RouteHandler): Promise<void>;
   unrouteAll(): Promise<void>;
+  /** Answers requests from a HAR file, or records the file when `update` is set. */
+  routeFromHAR(har: string, options?: {
+    notFound?: 'abort' | 'fallback'; url?: string | RegExp;
+    update?: boolean; updateContent?: 'embed' | 'attach'; updateMode?: 'minimal' | 'full';
+  }): Promise<void>;
+}
+export interface Tracing {
+  startHar(path: string, options?: {
+    content?: 'omit' | 'embed' | 'attach'; mode?: 'full' | 'minimal'; urlFilter?: string | RegExp; resourcesDir?: string;
+  }): Promise<AsyncDisposable>;
+  stopHar(): Promise<void>;
 }
 
 type ClockTime = number | string | Date;
@@ -275,6 +286,7 @@ export class Page implements Finders, AsyncDisposable {
   route: Routing['route'];
   unroute: Routing['unroute'];
   unrouteAll: Routing['unrouteAll'];
+  routeFromHAR: Routing['routeFromHAR'];
   emulateMedia(options?: {
     media?: 'screen' | 'print' | null; colorScheme?: ColorScheme; reducedMotion?: ReducedMotion;
   }): Promise<void>;
@@ -700,6 +712,7 @@ export const chromium: {
   connectOverCDP(endpoint: string, options?: { timeout?: number }): Promise<AttachedBrowser>;
 };
 export interface BrowserContext extends Routing, AsyncDisposable, EventSource<ContextEvents>, ListenerRemoval {
+  readonly tracing: Tracing;
   readonly request: APIRequestContext;
   browser(): Browser;
   newPage(): Promise<Page>;

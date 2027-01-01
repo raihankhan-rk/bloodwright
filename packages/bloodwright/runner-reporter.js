@@ -1,6 +1,7 @@
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { dirname, relative, resolve } from 'node:path';
+import { builtInReporters } from './runner-options.js';
 import { Suite } from './runner-suite.js';
 import { serializeError } from './runner-test-info.js';
 
@@ -15,8 +16,6 @@ export function testName(test) {
 const reporting = new AsyncLocalStorage();
 /** Whether the running code is a reporter, whose output is not the output of a test. */
 export const isReporting = () => reporting.getStore() === true;
-
-const builtIn = ['blob', 'perfetto', 'dot', 'failures', 'line', 'list', 'github', 'json', 'junit', 'null', 'html'];
 
 /** Calls every configured reporter. An error in one fails the run but does not stop the others. */
 class Reporters {
@@ -92,8 +91,8 @@ class Reporters {
 
 /** The reporters of the config, and Bloodwright's summary when none of them prints. `isCustom` tells whether any needs events. */
 export async function createReporters({ config }, { durations, load }) {
-  const names = config.reporter.filter(([name]) => !builtIn.includes(name));
-  if (process.env.PW_TEST_REPORTER && !builtIn.includes(process.env.PW_TEST_REPORTER)) names.push([process.env.PW_TEST_REPORTER]);
+  const names = config.reporter.filter(([name]) => !builtInReporters.includes(name));
+  if (process.env.PW_TEST_REPORTER && !builtInReporters.includes(process.env.PW_TEST_REPORTER)) names.push([process.env.PW_TEST_REPORTER]);
   const reporters = [];
   for (const [name, options] of names) {
     const Reporter = await load(resolve(config.rootDir, name));

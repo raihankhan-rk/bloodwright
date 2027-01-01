@@ -1,5 +1,8 @@
 import { mkdir, writeFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
+import { operationTimeout } from './launcher.js';
+import { TimeoutError } from './runner-events.js';
+import { mimeType } from './runner-mime.js';
 
 function screenshotFormat({ type, path, quality }) {
   const format = type ?? (/\.jpe?g$/i.test(path ?? '') ? 'jpeg' : /\.webp$/i.test(path ?? '') ? 'webp' : 'png');
@@ -13,7 +16,7 @@ function screenshotFormat({ type, path, quality }) {
 }
 
 // Runs in each frame. Leaves a function in the page that undoes the changes.
-async function prepareDocument({ style, hideCaret, stopAnimations, key }) {
+function prepareDocument({ style, hideCaret, stopAnimations, key }) {
   const roots = [];
   (function collect(root) {
     roots.push(root);
@@ -58,7 +61,6 @@ async function prepareDocument({ style, hideCaret, stopAnimations, key }) {
       undo.push(() => { for (const animation of canceled) try { animation.play(); } catch { /* Its target is gone. */ } });
     }
   }
-  await document.fonts.ready;
 }
 
 function restoreDocument(key) {
@@ -94,44 +96,130 @@ const queues = new WeakMap();
 /** Takes a screenshot of the box that `locate` gives once the page has the requested look. */
 export function elementScreenshot(page, locate, options = {}) {
   const format = screenshotFormat(options);
-  // A screenshot changes the page for a moment, so two cannot overlap.
-  const taken = (queues.get(page) ?? Promise.resolve()).then(() => capture(page, locate, format, options));
-  queues.set(page, taken.catch(() => {}));
-  return taken;
-}
-
-async function capture(page, locate, format, options) {
-  const { path, quality, style, caret, animations, mask = [], maskColor = '#F0F', omitBackground, scale } = options;
-  const key = 'bloodwright.screenshot';
-  const prepare = { style, hideCaret: caret !== 'initial', stopAnimations: animations === 'disabled', key };
-  const inFrames = (fn, arg) => Promise.all(page.frames().map(frame => frame.evaluate(fn, arg).catch(() => {})));
-  const transparent = omitBackground && format !== 'jpeg';
-  try {
-    await inFrames(prepareDocument, prepare);
+  return enqueue(page, () => capture(page, async () => {
     const box = await locate();
     if (!box) throw new Error('Node is either not visible or not an HTMLElement');
     if (!box.width || !box.height) throw new Error('Node has 0 ' + (box.width ? 'height' : 'width') + '.');
     const view = await page.evaluate(() => ({ x: scrollX, y: scrollY, width: innerWidth, height: innerHeight, ratio: devicePixelRatio }));
-    const boxes = mask.length ? await maskedBoxes(mask) : [];
-    if (boxes.length) await page.evaluate(coverBoxes, { boxes, color: maskColor, key });
-    if (transparent) await page.send('Emulation.setDefaultBackgroundColorOverride', { color: { r: 0, g: 0, b: 0, a: 0 } });
     const [x, y] = [Math.floor(box.x + view.x + 1e-3), Math.floor(box.y + view.y + 1e-3)];
-    const clip = {
-      x, y, width: Math.ceil(box.x + view.x + box.width - 1e-3) - x, height: Math.ceil(box.y + view.y + box.height - 1e-3) - y,
-      scale: scale === 'css' ? 1 / view.ratio : 1,
+    return {
+      clip: {
+        x, y, width: Math.ceil(box.x + view.x + box.width - 1e-3) - x, height: Math.ceil(box.y + view.y + box.height - 1e-3) - y,
+        scale: options.scale === 'css' ? 1 / view.ratio : 1,
+      },
+      captureBeyondViewport: box.width > view.width || box.height > view.height,
     };
-    const { data } = await page.send('Page.captureScreenshot', {
-      format, clip, captureBeyondViewport: box.width > view.width || box.height > view.height,
-      ...(format !== 'png' && { quality: quality ?? (format === 'jpeg' ? 80 : 100) }),
-    });
-    const image = Buffer.from(data, 'base64');
-    if (path !== undefined) {
-      await mkdir(dirname(path), { recursive: true });
-      await writeFile(path, image);
+  }, format, options));
+}
+
+function enqueue(page, action) {
+  // A screenshot changes the page for a moment, so two cannot overlap.
+  const taken = (queues.get(page) ?? Promise.resolve()).then(action);
+  queues.set(page, taken.catch(() => {}));
+  return taken;
+}
+
+function trimClip(clip, { width, height }) {
+  if (!clip) return { x: 0, y: 0, width, height };
+  for (const key of ['x', 'y', 'width', 'height']) {
+    if (!Number.isFinite(clip[key])) throw new Error('Expected options.clip.' + key + ' to be a finite number');
+  }
+  for (const key of ['width', 'height']) {
+    if (clip[key] <= 0) throw new Error('Expected options.clip.' + key + ' to be greater than 0.');
+  }
+  const x = Math.max(0, clip.x), y = Math.max(0, clip.y);
+  const clippedWidth = Math.min(width, clip.x + clip.width) - x;
+  const clippedHeight = Math.min(height, clip.y + clip.height) - y;
+  if (clippedWidth <= 0 || clippedHeight <= 0) throw new Error('Clipped area is either empty or outside the resulting image');
+  return { x, y, width: clippedWidth, height: clippedHeight };
+}
+
+async function pageClip(page, { fullPage, clip, scale }) {
+  const sizes = await page.evaluate(full => {
+    const { body, documentElement: root } = document;
+    return {
+      viewport: { width: innerWidth, height: innerHeight },
+      documentSize: full && {
+        width: Math.max(root.scrollWidth, root.offsetWidth, root.clientWidth, body?.scrollWidth ?? 0, body?.offsetWidth ?? 0, body?.clientWidth ?? 0),
+        height: Math.max(root.scrollHeight, root.offsetHeight, root.clientHeight, body?.scrollHeight ?? 0, body?.offsetHeight ?? 0, body?.clientHeight ?? 0),
+      },
+      ratio: devicePixelRatio,
+    };
+  }, Boolean(fullPage));
+  const viewport = page.viewportSize() ?? sizes.viewport;
+  const rect = trimClip(clip, fullPage ? sizes.documentSize : viewport);
+  let zoom = 1;
+  if (!fullPage) {
+    const { visualViewport } = await page.send('Page.getLayoutMetrics');
+    zoom = visualViewport.scale;
+    rect.x += visualViewport.pageX;
+    rect.y += visualViewport.pageY;
+    rect.width = Math.floor(rect.width / zoom + 1e-3);
+    rect.height = Math.floor(rect.height / zoom + 1e-3);
+  }
+  return {
+    clip: { ...rect, scale: scale === 'css' ? zoom / sizes.ratio : zoom },
+    captureBeyondViewport: Boolean(fullPage && (sizes.documentSize.width > viewport.width || sizes.documentSize.height > viewport.height)),
+  };
+}
+
+export async function pageScreenshot(page, options = {}) {
+  const { path, type, timeout = page.options.timeout ?? 0 } = options;
+  if (!type && path && !['image/png', 'image/jpeg', 'image/webp'].includes(mimeType(path))) {
+    throw new Error('path: unsupported mime type "' + mimeType(path) + '"');
+  }
+  const format = screenshotFormat(options);
+  const ms = operationTimeout(timeout);
+  const expired = Promise.withResolvers();
+  let timer, error;
+  if (ms) timer = setTimeout(() => {
+    error = new TimeoutError('page.screenshot: Timeout ' + ms + 'ms exceeded.');
+    expired.reject(error);
+  }, ms);
+  const wait = promise => ms ? Promise.race([promise, expired.promise]) : promise;
+  try {
+    return await wait(enqueue(page, () => {
+      if (error) throw error;
+      return capture(page, () => pageClip(page, options), format, options, wait, page.mainFrame());
+    }));
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function capture(page, geometry, format, options, wait = promise => promise, fontFrame) {
+  const { path, quality, style, caret, animations, mask = [], maskColor = '#F0F', omitBackground } = options;
+  const key = 'bloodwright.screenshot';
+  const prepare = { style, hideCaret: caret !== 'initial', stopAnimations: animations === 'disabled', key };
+  const inFrames = (fn, arg) => Promise.all(page.frames().map(frame => frame.evaluate(fn, arg).catch(() => {})));
+  const transparent = omitBackground && format !== 'jpeg';
+  let backgroundChanged = false;
+  try {
+    await wait(inFrames(prepareDocument, prepare));
+    const fontsReady = async () => { await document.fonts.ready; };
+    await wait(fontFrame ? fontFrame.evaluate(fontsReady).catch(() => {}) : inFrames(fontsReady));
+    const dimensions = await wait(geometry());
+    const boxes = mask.length ? await wait(maskedBoxes(mask)) : [];
+    if (boxes.length) await wait(page.evaluate(coverBoxes, { boxes, color: maskColor, key }));
+    if (transparent) {
+      backgroundChanged = true;
+      await wait(page.send('Emulation.setDefaultBackgroundColorOverride', { color: { r: 0, g: 0, b: 0, a: 0 } }));
     }
+    const { data } = await wait(page.send('Page.captureScreenshot', {
+      format, ...dimensions,
+      ...(format !== 'png' && { quality: quality ?? (format === 'jpeg' ? 80 : 100) }),
+    }));
+    const image = Buffer.from(data, 'base64');
+    await writeCapture(path, image);
     return image;
   } finally {
-    if (transparent) await page.send('Emulation.setDefaultBackgroundColorOverride').catch(() => {});
+    if (backgroundChanged) await page.send('Emulation.setDefaultBackgroundColorOverride').catch(() => {});
     await inFrames(restoreDocument, key);
   }
+}
+
+export async function writeCapture(path, buffer) {
+  if (!path) return;
+  await mkdir(dirname(path), { recursive: true });
+  await writeFile(path, buffer);
 }

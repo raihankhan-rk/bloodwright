@@ -93,8 +93,7 @@ test('config use sets custom fixture options, below later fixtures and test.use'
 
 test('use, context and launch options without an effect are rejected, or warn when they only change output', async t => {
   const check = use => load({ projects: [{ use }] });
-  const rejected = { browserName: 'firefox', connectOptions: { wsEndpoint: 'ws://a.example' },
-    defaultBrowserType: 'webkit' };
+  const rejected = { browserName: 'firefox', defaultBrowserType: 'webkit' };
   for (const [key, value] of Object.entries(rejected)) {
     assert.throws(() => check({ [key]: value }), new RegExp('settings: use\\.' + key + '\\.'));
   }
@@ -110,12 +109,12 @@ test('use, context and launch options without an effect are rejected, or warn wh
       test.use({ trace: 'on', browserName: 'chromium' });
       test('runs', () => {});
     `,
-    'b.spec.mjs': `import { test } from '@playwright/test';\ntest.use({ connectOptions: { wsEndpoint: 'ws://a.example' } });\ntest('never runs', () => {});`,
+    'b.spec.mjs': `import { test } from '@playwright/test';\ntest.use({ browserName: 'firefox' });\ntest('never runs', () => {});`,
   });
   const { stdout, stderr } = await run(dir, 'a.spec.mjs');
   assert.match(stdout, /1 passed, 0 failed/);
   assert.match(stderr, /ignores this test\.use\(\) option: trace/);
-  await assert.rejects(run(dir, 'b.spec.mjs'), /Unsupported lightweight runner fixture option: connectOptions/);
+  await assert.rejects(run(dir, 'b.spec.mjs'), /Unsupported lightweight runner fixture option: browserName/);
 });
 
 test('use, context and launch options reach the browser', live, async t => {

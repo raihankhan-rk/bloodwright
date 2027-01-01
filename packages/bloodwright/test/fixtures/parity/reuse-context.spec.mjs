@@ -28,8 +28,10 @@ test('opens and detaches a CDP session', async ({ context, page }) => {
   const session = await attach(context, page);
   await session.send('Emulation.setUserAgentOverride', { userAgent: 'detached' });
   await session.detach();
+  await page.evaluate(() => { window.name = 'kept'; });
 });
 test('keeps the page after a CDP session', async ({ context, page, url }) => {
+  assert.equal(await page.evaluate(() => window.name), 'kept');
   await page.goto(url + '/a');
   assert.notEqual(await userAgent(page), 'detached');
   await (await attach(context, page)).send('Emulation.setUserAgentOverride', { userAgent: 'left' });

@@ -1501,6 +1501,7 @@ export class Page extends DirectPage {
   #viewport;
   #motionEv = '_m' + randomBytes(5).toString('hex');
   #motionPromise;
+  #reads = new Set();
   #tainted = false;
   #isoWorld = '__bw_iso_' + randomBytes(5).toString('hex');
   #isoInstalled = false;
@@ -2046,6 +2047,11 @@ export class Page extends DirectPage {
   unroute(...args) {
     this.#tainted = true;
     return this.routing.routes.unroute(...args);
+  }
+  async routeFromHAR(path, options = {}) {
+    this.#tainted = true;
+    if (options.update) await this.context().recordHar(path, options, this);
+    else await this.routing.routes.route(options.url ?? '**/*', await (await import('./runner-har-router.js')).harHandler(path, options));
   }
   async routeWebSocket(url, handler) {
     this.#tainted = true;
@@ -2615,6 +2621,20 @@ export class Page extends DirectPage {
     }
   }
 
+  /** Keeps the document until a recording has read its responses, which Chrome drops with it. */
+  holdNavigation(read) {
+    this.#reads.add(read);
+    void read.then(() => this.#reads.delete(read));
+  }
+
+  async #readsSettled() {
+    if (!this.#reads.size) return;
+    let timer;
+    // A page that is stuck, such as by an open dialog, never answers.
+    await Promise.race([Promise.all(this.#reads), new Promise(done => { timer = setTimeout(done, 1000); })]);
+    clearTimeout(timer);
+  }
+
   /** Within the same document no state is reached again, so this waits only when the document is not there yet. */
   async #reached(navigate, { timeout, waitUntil }) {
     const ms = operationTimeout(timeout);
@@ -2629,6 +2649,7 @@ export class Page extends DirectPage {
   /** `navigate` resolves to the loader ID of the document that it opened. It can ask for the last one that the browser committed. */
   async #navigationResponse(navigate) {
     await this.#ensureNetwork();
+    await this.#readsSettled();
     const requests = new Map();
     let committed;
     const onProtocol = (method, params) => {

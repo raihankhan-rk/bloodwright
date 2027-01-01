@@ -114,7 +114,7 @@ test('use, context and launch options without an effect are rejected, or warn wh
   for (const [key, value] of Object.entries(rejected)) {
     assert.throws(() => load({ [key]: value }), new RegExp('settings: use\\.' + key + '\\.'));
   }
-  assert.throws(() => load({ contextOptions: { recordHar: { path: 'a.har' } } }), /settings: use\.contextOptions\.recordHar\./);
+  assert.throws(() => load({ contextOptions: { recordVideo: { dir: 'a' } } }), /settings: use\.contextOptions\.recordVideo\./);
   assert.throws(() => checkContextOptions({ recordVideo: { dir: 'a' } }), /Unsupported browser context options: recordVideo/);
   load({ browserName: 'chromium', actionTimeout: 0, trace: 'off', acceptDownloads: true, contextOptions: { bypassCSP: false } });
   assert.equal(warn.mock.callCount(), 0);

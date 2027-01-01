@@ -72,6 +72,8 @@ test('goBack and goForward return the response, or null when there is none', asy
   expect([back.url(), back.status()]).toEqual([url + '/a', 200]);
   const forward = await page.goForward({ waitUntil: 'commit' });
   expect([forward.url(), forward.status()]).toEqual([url + '/b', 200]);
+  // Playwright can fail to read the history while Chrome still changes pages after a commit.
+  await page.waitForLoadState();
   expect(await page.goForward()).toBe(null);
   await page.goto(url + '/b#x');
   expect(await page.goBack()).toBe(null);
@@ -228,6 +230,14 @@ test('a locator handler runs for assertions, and can be limited or removed', asy
   await page.removeLocatorHandler(page.locator('#veil'));
   expect(await message(page.locator('button').click({ timeout: 300 }))).toContain('TimeoutError');
   expect(calls).toBe(2);
+});
+
+test('a forced action does not run locator handlers', async ({ page }) => {
+  await page.setContent(overlay);
+  let calls = 0;
+  await page.addLocatorHandler(page.locator('#veil'), async () => { calls++; });
+  await page.locator('button').click({ force: true, timeout: 2_000 });
+  expect(calls).toBe(0);
 });
 
 test('a locator handler waits for its locator to hide unless told not to', async ({ page }) => {

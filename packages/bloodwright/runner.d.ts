@@ -11,10 +11,16 @@ type SelectOption = string | { value?: string; label?: string; index?: number };
 type SelectOptions = SelectOption | ElementHandle | readonly SelectOption[] | readonly ElementHandle[] | null;
 interface FilePayload { name: string; mimeType: string; buffer: Buffer }
 
+interface LocatorFilter { has?: Locator; hasNot?: Locator; hasText?: Text; hasNotText?: Text; visible?: boolean }
+interface RoleOptions extends TextOptions {
+  checked?: boolean; description?: Text; disabled?: boolean; expanded?: boolean; includeHidden?: boolean;
+  level?: number; name?: Text; pressed?: boolean; selected?: boolean;
+}
+
 interface Finders {
-  locator(selector: string, options?: { hasText?: Text }): Locator;
+  locator(selector: string | Locator, options?: LocatorFilter): Locator;
   frameLocator(selector: string): FrameLocator;
-  getByRole(role: string, options?: TextOptions & { name?: Text; includeHidden?: boolean; level?: number }): Locator;
+  getByRole(role: string, options?: RoleOptions): Locator;
   getByLabel(text: Text, options?: TextOptions): Locator;
   getByText(text: Text, options?: TextOptions): Locator;
   getByPlaceholder(text: Text, options?: TextOptions): Locator;
@@ -568,7 +574,8 @@ export class Locator implements Finders {
   last(): Locator;
   nth(index: number): Locator;
   or(other: Locator): Locator;
-  filter(options: { hasText: Text }): Locator;
+  filter(options?: LocatorFilter): Locator;
+  and(other: Locator): Locator;
   click(options?: LocatorPointerOptions & MouseOptions & { delay?: number }): Promise<void>;
   dblclick(options?: LocatorPointerOptions & { button?: MouseButton; delay?: number }): Promise<void>;
   dispatchEvent(type: string, eventInit?: Record<string, unknown>, options?: ActionOptions): Promise<void>;
@@ -912,6 +919,20 @@ export interface Coverage {
   startCSSCoverage(options?: { resetOnNavigation?: boolean }): Promise<void>;
   stopCSSCoverage(): Promise<{ url: string; text?: string; ranges: { start: number; end: number }[] }[]>;
 }
+export interface VirtualCredential {
+  id: string;
+  rpId: string;
+  userHandle: string;
+  privateKey: string;
+  publicKey: string;
+  signCount: number;
+}
+export interface Credentials {
+  install(): Promise<void>;
+  create(rpId: string, options?: Partial<Omit<VirtualCredential, 'rpId'>>): Promise<VirtualCredential>;
+  get(options?: { id?: string; rpId?: string }): Promise<VirtualCredential[]>;
+  delete(id: string): Promise<void>;
+}
 export interface Debugger {
   pausedDetails(): { location: { file: string; line?: number; column?: number }; title: string } | null;
   requestPause(): Promise<void>;
@@ -994,6 +1015,7 @@ export interface BrowserContext extends Bindings, Routing, AsyncDisposable, Even
   backgroundPages(): Page[];
   serviceWorkers(): Worker[];
   readonly debugger: Debugger;
+  readonly credentials: Credentials;
   newPage(): Promise<Page>;
   pages(): Page[];
   isClosed(): boolean;

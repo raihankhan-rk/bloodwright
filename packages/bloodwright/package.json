@@ -126,6 +126,8 @@
     "runner-network.js",
     "runner-targets.js",
     "playwright-picker.js",
+    "playwright-webauthn.js",
+    "runner-credentials.js",
     "runner-debugger.js",
     "runner-picker.js",
     "runner-service-worker.js",

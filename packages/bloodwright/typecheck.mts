@@ -327,6 +327,12 @@ const extended = fastTest.extend<{ cart: number[]; splash: boolean }, { worker: 
   splash: [false, { option: true }],
 });
 extended.use({ splash: true });
+fastTest('details', { tag: '@a', annotation: { type: 'issue' }, lock: 'db' }, () => {
+  fastTest.slow();
+  fastTest.fixme(fastTest.info().retry > 0, 'flaky');
+  fastTest.info().outputPath('a').toUpperCase();
+});
+fastTest.describe.parallel(() => { fastTest.fail('known', () => fastTest.abort('stop')); });
 extended.afterAll(({ worker }, info: TestInfo) => {
   fastExpect(worker).toBe(info.parallelIndex);
 });

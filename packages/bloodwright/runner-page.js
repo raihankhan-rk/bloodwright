@@ -490,9 +490,9 @@ async function inspect({ selectors, operation, value, remaining, previous, motio
     }
     let nodes = [root];
     for (const selector of selectors) {
-      const { kind, query, index, name, includeHidden, level } = selector;
+      const { kind, query, index, name, includeHidden, level, negate = false } = selector;
       if (kind === 'or') {
-        nodes = [...new Set([...nodes, ...select(query)])].sort((a, b) => {
+        nodes = [...new Set([...nodes, ...select(query, root)])].sort((a, b) => {
           if (a === b) return 0;
           if (a.ownerDocument !== b.ownerDocument) {
             const aPath = [...frameChain(a).reverse(), a], bPath = [...frameChain(b).reverse(), b];
@@ -503,11 +503,18 @@ async function inspect({ selectors, operation, value, remaining, previous, motio
           }
           return a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1;
         });
+      } else if (kind === 'and') {
+        const others = new Set(select(query, root));
+        nodes = nodes.filter(el => others.has(el));
+      } else if (kind === 'chain') {
+        nodes = [...new Set(nodes.flatMap(el => select(query, el)))];
+      } else if (kind === 'has') {
+        nodes = nodes.filter(el => select(query, el).length > 0 !== negate);
       } else if (kind === 'nth') {
         const node = nodes.at(index);
         nodes = node ? [node] : [];
       } else if (kind === 'filter') {
-        nodes = nodes.filter(el => match(assertionText(el), query));
+        nodes = nodes.filter(el => match(assertionText(el), query) !== negate);
       } else if (kind === 'css') {
         nodes = queryCSS(selector, nodes, root);
       } else if (kind === 'engine') {
@@ -1099,11 +1106,13 @@ function selectorError(steps) {
     if (kind === 'invalid') return query;
     const unknown = names.find(name => !builtInEngines.has(name) && !customEngines.has(name));
     if (unknown !== undefined) return new Error('Unknown engine "' + unknown + '" while parsing selector ' + query);
-    const nested = kind === 'or' && selectorError(query);
+    if (!Array.isArray(query)) continue;
+    if (kind !== 'or' && query.some(step => step.kind === 'frame')) return new Error('Frame locators are not allowed inside composite locators');
+    const nested = selectorError(query);
     if (nested) return nested;
   }
 }
-const inMainWorld = steps => steps.some(({ kind, query, names = [] }) => kind === 'or' ? inMainWorld(query)
+const inMainWorld = steps => steps.some(({ query, names = [] }) => Array.isArray(query) ? inMainWorld(query)
   : names.some(name => customEngines.get(name)?.contentScript === false));
 
 // A Playwright selector string as runner selector steps. As in Playwright, a bad selector fails when it is used.
@@ -1125,6 +1134,20 @@ function compileSelector(selector) {
     const plain = part.body.length === 1 && simples.length === 1 && !simples[0].selector.functions.length;
     return { kind: 'css', query: part.source, capture, ...(!plain && { part, native: isNative(part.body) }) };
   });
+}
+
+const attributeValue = (value, exact) => {
+  if (typeof value === 'string') return '"' + value.replace(/["\\]/g, '\\$&') + '"' + (exact ? 's' : 'i');
+  return value.unicode || value.unicodeSets ? String(value)
+    : String(value).replace(/(^|[^\\])(\\\\)*(["'`])/g, '$1$2\\$3').replace(/>>/g, '\\>\\>');
+};
+
+// The attributes that only Playwright's own role engine reads.
+const ariaStates = ['checked', 'disabled', 'selected', 'expanded', 'pressed', 'description'];
+function roleSelector(role, { exact, includeHidden, ...options }) {
+  const attributes = { ...options, 'include-hidden': includeHidden };
+  return 'internal:role=' + role + [...ariaStates, 'include-hidden', 'level', 'name'].filter(key => attributes[key] !== undefined)
+    .map(key => '[' + key + '=' + (key === 'name' || key === 'description' ? attributeValue(attributes[key], exact) : attributes[key]) + ']').join('');
 }
 
 const buttonBits = { left: 1, right: 2, middle: 4 };
@@ -2444,18 +2467,30 @@ export class Locator {
   first() { return this.nth(0); }
   last() { return this.nth(-1); }
   nth(index) { return this.#add('nth', undefined, { index }); }
-  or(other) {
-    if (!(other instanceof Locator) || other.page !== this.page) throw new Error('Locator.or() requires locators on the same page');
-    return this.#add('or', other.selectors);
+  #steps(other, what) {
+    if (!(other instanceof Locator) || other.page !== this.page) throw new Error(what + ' must belong to the same frame.');
+    return other.selectors;
   }
-  filter({ hasText } = {}) { return hasText === undefined ? this : this.#add('filter', textQuery(hasText)); }
+  or(other) { return this.#add('or', this.#steps(other, 'Locators')); }
+  and(other) { return this.#add('and', this.#steps(other, 'Locators')); }
+  filter({ hasText, hasNotText, has, hasNot, visible } = {}) {
+    let located = this;
+    if (hasText) located = located.#add('filter', textQuery(hasText));
+    if (hasNotText) located = located.#add('filter', textQuery(hasNotText), { negate: true });
+    if (has) located = located.#add('has', this.#steps(has, 'Inner "has" locator'));
+    if (hasNot) located = located.#add('has', this.#steps(hasNot, 'Inner "hasNot" locator'), { negate: true });
+    return visible === undefined ? located : located.locator('visible=' + (visible ? 'true' : 'false'));
+  }
   locator(selector, options) {
-    const located = new Locator(this.page, [...this.selectors, ...compileSelector(selector)]);
-    return options === undefined ? located : located.filter(options);
+    const located = selector instanceof Locator ? this.#add('chain', this.#steps(selector, 'Locators'))
+      : new Locator(this.page, [...this.selectors, ...compileSelector(selector)]);
+    return options ? located.filter(options) : located;
   }
   frameLocator(selector) { return this.locator(selector).contentFrame(); }
   contentFrame() { return new FrameLocator(this.page, this.selectors); }
-  getByRole(role, { name, exact, includeHidden, level } = {}) {
+  getByRole(role, options = {}) {
+    if (ariaStates.some(key => options[key] !== undefined)) return this.locator(roleSelector(role, options));
+    const { name, exact, includeHidden, level } = options;
     return this.#add('role', role, { name: name === undefined ? undefined : textQuery(name, exact), includeHidden, level });
   }
   getByLabel(text, { exact } = {}) { return this.#add('label', textQuery(text, exact)); }

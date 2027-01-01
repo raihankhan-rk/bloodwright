@@ -363,6 +363,56 @@ compare elapsed time only when both configurations pass the same tests. Record t
 app commit, Node, browser builds and paths, `bloodwright-core` version, worker
 count, CPU count and RAM with the results.
 
+## Real open-source suites (parity-verified)
+
+Stock Playwright `1.66.1` and Bloodwright `0.7.1` (standalone and
+`--share-browser`) ran on Ubuntu 22.04.5 x64 with Node `24.22.0` and the same
+headless Chrome for Testing `156.0.8078.47` binary. Each suite ran five rounds
+with two workers, no retries, and a rotating order of the three runners.
+Every run exited successfully, with no failures or skips, and matched the
+expected passing test identities by project, relative file path, and full title.
+
+Wall time is measured from runner spawn to close. Peak memory is sampled whole
+process-tree proportional set size (PSS) using [memory.mjs](memory.mjs), with a
+50 ms delay between samples as in the synthetic runner benchmark. Speedup is
+stock median wall time divided by the arm's median; PSS delta is the percentage
+change from stock median peak PSS (negative means lower memory).
+
+| Suite | Runner | Median wall (ms) | Min–max (ms) | Speedup vs. stock | Median peak PSS (MiB) | PSS delta vs. stock |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Playwright TodoMVC (24 tests) | Stock Playwright | 5,264.9 | 5,059.9–5,336.3 | 1.00× | 894.6 | 0.0% |
+| Playwright TodoMVC (24 tests) | Bloodwright standalone | 2,305.5 | 2,282.2–2,338.7 | 2.28× | 682.9 | −23.7% |
+| Playwright TodoMVC (24 tests) | Bloodwright `--share-browser` | 2,479.0 | 2,449.7–2,578.5 | 2.12× | 581.5 | −35.0% |
+| Mermaid JSON-fold (6 tests) | Stock Playwright | 4,468.4 | 4,467.3–4,564.1 | 1.00× | 1,627.5 | 0.0% |
+| Mermaid JSON-fold (6 tests) | Bloodwright standalone | 3,362.7 | 3,336.6–3,474.7 | 1.33× | 1,621.3 | −0.4% |
+| Mermaid JSON-fold (6 tests) | Bloodwright `--share-browser` | 3,449.6 | 3,388.6–3,531.1 | 1.30× | 1,522.3 | −6.5% |
+| Astro Alpine (3 tests) | Stock Playwright | 4,806.8 | 4,734.7–4,977.4 | 1.00× | 1,483.0 | 0.0% |
+| Astro Alpine (3 tests) | Bloodwright standalone | 4,327.7 | 4,257.3–4,439.0 | 1.11× | 1,342.0 | −9.5% |
+| Astro Alpine (3 tests) | Bloodwright `--share-browser` | 4,356.6 | 4,237.7–5,173.3 | 1.10× | 1,251.8 | −15.6% |
+
+- [Playwright TodoMVC](https://github.com/microsoft/playwright/tree/caf60ae7e953a04aca123fe2a356d2b2d7a81c00/examples/todomvc):
+  the demo was mirrored locally, and its URL in the test fixture was redirected
+  to the mirror. The fixture server ran outside the timed process tree.
+- [Mermaid JSON-fold](https://github.com/mermaid-js/mermaid/blob/8816152368322bfe6c617ceeafe4269b9c83e7ee/e2e/dom/json-fold.spec.ts):
+  only this spec was timed, including the local app server started by the runner.
+- [Astro Alpine integration](https://github.com/withastro/astro/tree/28d9f3450e121d9a8656df593c9e5519c06ce93e/packages/integrations/alpinejs):
+  local app startup was timed. A checkout-local `test/test-utils.js` symlink to
+  `test-utils.ts` let Bloodwright resolve the upstream import without changing tests.
+
+[Raw results](real-suites-results.json) include per-run measurements, test
+identities, commands, pinned commits and the browser SHA-256. These are timings
+for three selected workloads, not a general real-suite speedup. App and server
+startup can leave less room for runner-level savings.
+
+Four other workloads passed under stock Playwright but did not qualify under
+Bloodwright standalone: Mermaid's full DOM suite (51/63, including unsupported
+Page, Locator and assertion APIs), SvelteKit's adapter-node suite (19/20, a
+client-side toggle assertion failed), SvelteKit hash routing (collection rejected
+a function-valued `test.skip`), and Astro's dev-toolbar audits (the run hit the
+240 s deadline without reporting test outcomes). Failed runs may do less work or
+spend time waiting for timeouts, so their timings do not measure the same work
+and are excluded from the speed comparison.
+
 ## Rival comparison
 
 `rival-comparison.mjs` runs four MCP workloads (dashboard, store, a 500-row table, and a loop over all
@@ -387,6 +437,10 @@ the Bloodwright Playwright Test adapter (`bloodwright-core/test`), and stock Pla
 on the same deterministic Playwright specs against the same Chrome for Testing `156.0.8078.47`
 binary, headless with the sandbox on, with Node `22.12.0` on a 4-CPU Linux x64 VM (Ubuntu 22.04.5 LTS).
 
+This is a synthetic benchmark: the 80 near-identical specs all drive one small
+local taskboard page. Runner startup overhead dominates this workload, so the
+results do not describe general real-suite speedup.
+
 ```sh
 npm ci --ignore-scripts --prefix packages/bloodwright
 node benchmarks/runner-bench.mjs --runs 5 --json benchmarks/runner-results.json
@@ -400,8 +454,8 @@ PSS (browser plus Node). All trials passed. Full per-run numbers and metadata ar
 | --- | ---: | ---: | ---: | ---: |
 | 6 specs, 1 worker | **756 ms / 268 MiB** | — | 3,132 ms / 457 MiB | 3,350 ms / 519 MiB |
 | 6 specs, 2 workers | **842 ms** / 453 MiB | 853 ms / **355 MiB** | 2,266 ms / 711 MiB | 2,774 ms / 822 MiB |
-| 80 specs, 4 workers | **2.96 s** / 923 MiB | 4.67 s / **651 MiB** | 11.78 s / 1,266 MiB | 16.95 s / 1,438 MiB |
+| Synthetic: 80 identical-page specs, 4 workers | **2.96 s** / 923 MiB | 4.67 s / **651 MiB** | 11.78 s / 1,266 MiB | 16.95 s / 1,438 MiB |
 
-On the 80-spec suite, `bloodwright test` was 5.73× faster and used 36% less memory than stock
+On this synthetic 80-spec workload, `bloodwright test` was 5.73× faster and used 36% less memory than stock
 Playwright `1.66.1` (and 3.98× faster / 27% less memory than the adapter); with `--share-browser`,
 it was 3.63× faster and used 55% less memory than stock Playwright.

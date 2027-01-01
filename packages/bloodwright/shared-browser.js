@@ -28,9 +28,12 @@ export function shareBrowser(options, signal) {
       } else if (method === 'Browser.downloadProgress' && downloads.has(params.guid)) {
         if (params.state !== 'inProgress') downloads.delete(params.guid);
         reply(message);
-      } else if (method === 'Target.detachedFromTarget') {
-        sessions.delete(params.sessionId);
+      } else if (method === 'Target.attachedToTarget' && !sessionId && contexts.has(params.targetInfo.browserContextId)) {
+        sessions.add(params.sessionId);
+        reply(message);
+      } else if (method === 'Target.detachedFromTarget' && sessions.delete(params.sessionId)) {
         frames.delete(params.sessionId);
+        if (!sessionId) reply(message);
       }
     };
     const onDisconnect = () => { if (child.connected) child.send({ type: 'cdp-closed' }, () => {}); };

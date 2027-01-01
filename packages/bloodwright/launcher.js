@@ -306,7 +306,7 @@ function localEndpoint(port, path) {
   return 'ws://127.0.0.1:' + number + path;
 }
 
-function signalProcess(child, signal, group = false) {
+export function signalProcess(child, signal, group = false) {
   if (!child.pid) return;
   try {
     if (group && !windows) process.kill(-child.pid, signal);
@@ -345,7 +345,7 @@ async function groupAlive(pid) {
   return process.platform !== 'linux' || linuxGroupHasLiveProcesses(pid);
 }
 
-async function groupExitsWithin(pid, ms) {
+export async function groupExitsWithin(pid, ms) {
   const deadline = performance.now() + ms;
   while (await groupAlive(pid)) {
     const remaining = deadline - performance.now();

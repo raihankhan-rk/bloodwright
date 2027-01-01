@@ -107,6 +107,7 @@
     "runner-config.js",
     "runner-devices.js",
     "runner-emulation.js",
+    "runner-options.js",
     "shared-browser.js",
     "playwright-peer.js",
     "test.js",

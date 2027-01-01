@@ -79,7 +79,7 @@ async function adopt(page, { objectId, sessionId }, target) {
   } catch (error) { throw failed(error); }
 }
 
-const callSource = (fn, ...args) => typeof fn === 'function' ? functionSource(fn) + '(' + args.join(', ') + ')'
+export const callSource = (fn, ...args) => typeof fn === 'function' ? functionSource(fn) + '(' + args.join(', ') + ')'
   : '(0, eval)(' + JSON.stringify(/^(async)?\s*function(\s|\()/.test(fn.trim()) ? '(' + fn.trim() + ')' : String(fn)) + ')';
 
 function preview({ type, subtype, description, value, unserializableValue }) {

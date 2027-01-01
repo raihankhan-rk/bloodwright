@@ -46,7 +46,7 @@ async function readOutput(root, name) {
     .replaceAll(root, '<root>')).sort().join('\n');
 }
 
-async function runProject(t, tool, files, config, args, env, outputs) {
+async function runProject(t, tool, files, { config, args, env, outputs, isBare }) {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'bloodwright-parity-')));
   t.after(() => rm(root, { recursive: true, force: true }));
   await symlink(join(packageRoot, 'node_modules'), join(root, 'node_modules'));
@@ -55,9 +55,10 @@ async function runProject(t, tool, files, config, args, env, outputs) {
     'package.json': '{}',
     'playwright.config.ts': `const config: any = ${config};
       export default { workers: 1, ...config, use: { ...${use}, ...config.use } };`,
-    ...Object.fromEntries(Object.entries(files).map(([name, source]) => [name, /\.[jt]s$/.test(name) ? header + source : source])),
+    ...Object.fromEntries(Object.entries(files).map(([name, source]) => [name, !isBare && /\.[jt]s$/.test(name) ? header + source : source])),
   };
   for (const [name, source] of Object.entries(sources)) {
+    if (source === undefined) continue;
     await mkdir(dirname(join(root, name)), { recursive: true });
     await writeFile(join(root, name), source);
   }
@@ -77,11 +78,11 @@ async function runProject(t, tool, files, config, args, env, outputs) {
   return { code, output, printed: normalize(stdout), written: written.map(normalize), log: (await readFile(path, 'utf8')).replaceAll(root, '<root>').replaceAll(/\\u001b\[\d+m|\x1b\[\d+m/g, '').split('\n').slice(0, -1) };
 }
 
-/** Runs `files`, a spec source or sources by name, on both tools and checks the exit code and, when given, the log lines. */
-export function parity(title, files, { code = 0, log, config = '{}', args = [], env = {}, mayBeEmpty = false, prints = false, outputs = [] }) {
+/** Runs `files`, a spec source or sources by name (`isBare` leaves out the shared header), on both tools and checks the exit code and, when given, the log lines. */
+export function parity(title, files, { code = 0, log, config = '{}', args = [], env = {}, mayBeEmpty = false, prints = false, outputs = [], isBare = false }) {
   test('same as Playwright: ' + title, options, async t => {
     const named = typeof files === 'string' ? { 'a.spec.ts': files } : files;
-    const [playwright, bloodwright] = await Promise.all(Object.keys(tools).map(tool => runProject(t, tool, named, config, args, env, outputs)));
+    const [playwright, bloodwright] = await Promise.all(Object.keys(tools).map(tool => runProject(t, tool, named, { config, args, env, outputs, isBare })));
     if (log) assert.deepEqual(playwright.log, log);
     assert.ok(mayBeEmpty || playwright.log.length, playwright.output);
     assert.deepEqual(bloodwright.log, playwright.log);

@@ -3074,7 +3074,7 @@ export class Locator {
     const deadline = hold && timeout ? performance.now() + timeout : Infinity;
     const hit = await this.#retry(async remaining => {
       let started = false;
-      const starting = this.page.modulesStarted().then(() => { started = true; });
+      const starting = this.#page.modulesStarted().then(() => { started = true; });
       starting.catch(() => {});
       const state = await this.inspect(operation, value, { position, force, scroll, remaining: Number.isFinite(remaining) ? remaining : undefined });
       // Scripts that ran after the inspection can have moved the element or added hover code, so check it again below.

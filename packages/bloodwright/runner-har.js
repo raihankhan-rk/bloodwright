@@ -133,6 +133,8 @@ export class HarRecorder {
       })]).finally(() => page.off('protocol', listen)));
     };
     const requests = new Map(), paused = new Map(), sockets = new Map();
+    // Each process numbers its paused requests on its own.
+    const pausedKey = (requestId, sessionId = '') => sessionId + ':' + requestId;
 
     const postData = (bytes, type = 'application/octet-stream') => {
       if (!bytes?.length) return undefined;
@@ -198,7 +200,7 @@ export class HarRecorder {
       }
       applyExtra(request);
     };
-    const finish = (request, timestamp, { encodedDataLength, body }) => {
+    const finish = (request, timestamp, { encodedDataLength, body, sessionId }) => {
       const hop = request.hops.at(-1), { entry, response } = hop;
       entry.request.httpVersion = entry.response.httpVersion = httpVersion(response.protocol);
       if (this.full) {
@@ -221,7 +223,7 @@ export class HarRecorder {
         entry.response.content.compression = Math.max(0, Math.max(0, entry.response.content.size) - entry.response.bodySize);
       };
       if (this.full) this.#measures.push(hop.measure);
-      if (body) page.holdNavigation(track(page.send('Network.getResponseBody', { requestId: request.id }).then(result => {
+      if (body) page.holdNavigation(track(read('Network.getResponseBody', { requestId: request.id }, sessionId).then(result => {
         const bytes = Buffer.from(result.body, result.base64Encoded ? 'base64' : 'utf8');
         const { content } = entry.response;
         if (this.full) content.size = bytes.length;
@@ -232,6 +234,7 @@ export class HarRecorder {
         }
       })));
     };
+    const read = (method, params, sessionId) => sessionId ? page.sendTo(sessionId, method, params) : page.send(method, params);
     const requestFor = requestId => {
       if (!requests.has(requestId)) requests.set(requestId, { id: requestId, hops: [], sent: [], received: [] });
       return requests.get(requestId);
@@ -274,9 +277,9 @@ export class HarRecorder {
         const request = requests.get(requestId);
         if (request?.hops.length) respond(request, response, hasExtraInfo);
       },
-      'Network.loadingFinished': ({ requestId, timestamp, encodedDataLength }) => {
+      'Network.loadingFinished': ({ requestId, timestamp, encodedDataLength }, sessionId) => {
         const request = requests.get(requestId);
-        if (request?.hops.at(-1)?.response) finish(request, timestamp, { encodedDataLength, body: !request.hops.at(-1).ignored });
+        if (request?.hops.at(-1)?.response) finish(request, timestamp, { encodedDataLength, body: !request.hops.at(-1).ignored, sessionId });
       },
       'Network.loadingFailed': ({ requestId, timestamp, errorText, blockedReason }) => {
         const request = requests.get(requestId);
@@ -286,8 +289,8 @@ export class HarRecorder {
         hop.entry.response._failureText = errorText || blockedReason || '';
         if (hop.entry.time === -1) hop.entry.time = performance.now() - hop.entry._monotonicTime;
       },
-      'Fetch.requestPaused': ({ requestId, networkId, request }) => {
-        paused.set(requestId, networkId);
+      'Fetch.requestPaused': ({ requestId, networkId, request }, sessionId) => {
+        paused.set(pausedKey(requestId, sessionId), networkId);
         const hop = requests.get(networkId)?.hops.at(-1);
         if (hop && !hop.sent && !hop.ignored) setRequestHeaders(hop.entry, headerList(request.headers));
       },
@@ -336,13 +339,19 @@ export class HarRecorder {
     };
     // Ahead of the routes, which may answer a request as soon as they see it.
     const listener = (method, params) => handlers[method]?.(params);
-    page.prependListener('protocol', listener);
-    this.#stops.push(() => page.off('protocol', listener));
+    // Frames in other processes and workers report their own requests.
+    const childListener = (method, params, sessionId) => {
+      if (method.startsWith('Network.') || method.startsWith('Fetch.')) handlers[method]?.(params, sessionId);
+    };
+    for (const [event, listen] of [['protocol', listener], ['frameprotocol', childListener], ['workerprotocol', childListener]]) {
+      page.prependListener(event, listen);
+      this.#stops.push(() => page.off(event, listen));
+    }
 
-    const { routing } = page, { send } = routing;
-    routing.send = (method, params) => {
+    const { routing } = page;
+    routing.wrapSend((send, sessionId) => (method, params) => {
       if (this.#stopped) return send(method, params);
-      const hop = requests.get(paused.get(params?.requestId))?.hops.at(-1);
+      const hop = requests.get(paused.get(pausedKey(params?.requestId, sessionId)))?.hops.at(-1);
       const flag = { 'Fetch.failRequest': '_wasAborted', 'Fetch.fulfillRequest': '_wasFulfilled', 'Fetch.continueRequest': '_wasContinued' }[method];
       if (hop && flag && !hop.ignored) {
         const { url, method: verb, headers, postData: body } = flag === '_wasContinued' ? params : {};
@@ -361,7 +370,7 @@ export class HarRecorder {
         }
       }
       return send(method, params);
-    };
+    });
     await page.send('Network.enable');
   }
 

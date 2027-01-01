@@ -138,6 +138,7 @@ export class PageRoutes {
   /** Frames in other processes, which pause their own requests. */
   #frames = new Map();
   #shared;
+  #wrappers = [];
 
   constructor(page, context, send, { routes, errors } = {}) {
     this.page = page;
@@ -163,9 +164,17 @@ export class PageRoutes {
     else if (method.startsWith('Network.')) this.#onPageProtocol(method, params);
   };
 
+  /** Wraps how this page and its frames in other processes, now and later, answer paused requests. */
+  wrapSend(wrap) {
+    this.#wrappers.push(wrap);
+    this.send = wrap(this.send);
+    for (const [sessionId, frame] of this.#frames) frame.send = wrap(frame.send, sessionId);
+  }
+
   /** Routes a frame in another process, which must not run before these commands are sent. */
   frameAttached(sessionId, send) {
-    const frame = new PageRoutes(this.page, this.context, send, this);
+    const wrapped = this.#wrappers.reduce((inner, wrap) => wrap(inner, sessionId), send);
+    const frame = new PageRoutes(this.page, this.context, wrapped, this);
     this.#frames.set(sessionId, frame);
     frame.#start();
   }

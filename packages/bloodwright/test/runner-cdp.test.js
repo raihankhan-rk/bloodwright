@@ -141,7 +141,7 @@ test('Chromium CDP rejects unsupported inputs before connecting and keeps endpoi
   for (const timeout of [0, -1, 1.5, Infinity, NaN, 2_147_483_648]) {
     await assert.rejects(connectOverCDP('http://127.0.0.1:1', { timeout }), /timeout/i);
   }
-  await assert.rejects(connectOverCDP('http://127.0.0.1:1', { headers: {} }), /unsupported.*option/i);
+  await assert.rejects(connectOverCDP('http://127.0.0.1:1', { unknown: true }), /unsupported.*option/i);
   const server = createServer();
   assert.ok(await listen(t, server));
   const endpoint = 'ws://127.0.0.1:' + server.address().port + '/devtools/browser/fixture?synthetic-secret';

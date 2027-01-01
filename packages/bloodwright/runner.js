@@ -32,13 +32,13 @@ import { WebSocketRoutes } from './runner-websocket.js';
 import { APIRequestContext, createRequestContext, request } from './runner-request.js';
 import { applyStorageState, saveStorageState } from './runner-storage.js';
 import { withLocation } from './runner-location.js';
-import { reportApiCalls, reportContextCalls, reportInputs } from './runner-api-steps.js';
+import { asApiStep, reportApiCalls, reportBrowserCalls, reportContextCalls, reportInputs } from './runner-api-steps.js';
 import { addGitInfo } from './runner-git-info.js';
 import { asStep, runStep, StepLog } from './runner-steps.js';
 import { currentTestInfo, Interruption, modifierAnnotation, recorded, serializeError, setCurrentTestInfo, SkipTest, TestInfo, TestTimeout } from './runner-test-info.js';
 import { canIgnoreUse, checkChoices, checkContextOptions, checkFileLaunchOptions, checkSettings, contextTimeouts, defined, launchContext, launchSettings, mergeUse } from './runner-options.js';
 import { watchTargets } from './runner-targets.js';
-import { assertions, decodeConfig, encodeConfig, loadConfig, resolveConfig, startWebServers } from './runner-config.js';
+import { assertions, decodeConfig, encodeConfig, loadConfig, resolveConfig, startWebServers, workerConfig } from './runner-config.js';
 import { Dispatcher } from './runner-dispatcher.js';
 import { createFileFinder, filterProjects, loadTestList, locationFilters, projectClosure, projectPhases, setupsOf } from './runner-projects.js';
 import { createReporters, isReporting, readLastFailed, writeLastRun } from './runner-reporter.js';
@@ -1226,6 +1226,7 @@ async function attachedBrowser(client, { launched, ownContext }) {
       workerBrowsers?.delete(browser);
     }
   })();
+  reportBrowserCalls(browser);
   await connected(browser, state, client);
   client.once('disconnect', () => {
     void browser.close().catch(() => {});
@@ -1257,7 +1258,7 @@ function execute(jobs, options, slot, shutdown, report, shared = false) {
 }
 
 async function executeWorker(jobs, options, slot, shutdown, report, shared) {
-  if (options.reportsSteps) reportApiCalls();
+  if (options.reportsSteps) reportApiCalls(playwright);
   const { workerIndex, parallelIndex } = slot;
   const attached = attachments.getStore();
   const { timeout } = options;
@@ -1309,6 +1310,7 @@ async function executeWorker(jobs, options, slot, shutdown, report, shared) {
         recycled = null;
         await (await getBrowser(target)).close();
       };
+      reportBrowserCalls(browser);
       browserFixtures.set(target, browser);
     }
     return browserFixtures.get(target);
@@ -1362,14 +1364,41 @@ async function executeWorker(jobs, options, slot, shutdown, report, shared) {
     let context, opening, page;
     let managedContext = null;
     const builtIns = new Set();
-    /** Sets up a built-in fixture as a step. Its teardown step keeps its place among the fixtures, though it closes with the context. */
+    /** Sets up a built-in fixture as a step. A browser closes with the worker, and a page with its context. */
     const setUpBuiltIn = async (name, body) => {
-      if (!info.steps || builtIns.has(name)) return body();
+      if (builtIns.has(name)) return body();
       builtIns.add(name);
-      const value = await asStep(info, builtInStep(name), body);
-      if (name !== 'request') (name === 'browser' ? workerInstances : instances).push({ step: builtInStep(name), close() {} });
+      const title = builtInCalls[name];
+      const value = await asStep(info, builtInStep(name), () => title ? asApiStep(info, title, body) : body());
+      if (name !== 'request') (name === 'browser' ? workerInstances : instances).push({ step: builtInStep(name), close: name === 'context' ? closeContext : () => {} });
       return value;
     };
+    let closing, teardownErrors = [];
+    /** Closes the context, or keeps it for the next test. */
+    const releaseContext = async () => {
+      if (teardownErrors.length === 0 && info.status === 'passed' && !shutdown.signal.aborted && managedContext?.canRecycle() && !recycled) {
+        const primary = managedContext.getPrimary();
+        const desc = primary.recycleDescriptor();
+        primary.dispose();
+        managedContext.releaseSessions();
+        defaultBrowser.contextReleased(managedContext.context);
+        const ready = Page.resetForRecycle(
+          managedContext.client, managedContext.browserContextId,
+          desc.targetId, desc.sessionId, desc.frameId, desc.origins,
+        );
+        void ready.catch(() => {});
+        recycled = {
+          browserContextId: managedContext.browserContextId,
+          target: managedContext.target,
+          pageOptions,
+          ...desc,
+          ready,
+        };
+        return;
+      }
+      await context?.close();
+    };
+    const closeContext = () => closing ??= runtime.exit(() => asApiStep(info, 'Close context', releaseContext));
 
     const pageOptions = { timeout: info.timeout, ...mergeUse(options.use, entry.groups.map(group => group.options)) };
     const baseOptions = { ...optionDefaults, ...pageOptions };
@@ -1526,30 +1555,11 @@ async function executeWorker(jobs, options, slot, shutdown, report, shared) {
         return callback(Object.fromEntries(args), info);
       },
       async close(errors, slot) {
+        teardownErrors = errors;
         await tearDown(instances, errors, slot, testTimeout(' while tearing down fixtures'), info);
         await opening?.catch(() => {});
-        if (errors.length === 0 && info.status === 'passed' && !shutdown.signal.aborted && managedContext?.canRecycle() && !recycled) {
-          const primary = managedContext.getPrimary();
-          const desc = primary.recycleDescriptor();
-          primary.dispose();
-          managedContext.releaseSessions();
-          defaultBrowser.contextReleased(managedContext.context);
-          const ready = Page.resetForRecycle(
-            managedContext.client, managedContext.browserContextId,
-            desc.targetId, desc.sessionId, desc.frameId, desc.origins,
-          );
-          void ready.catch(() => {});
-          recycled = {
-            browserContextId: managedContext.browserContextId,
-            target: managedContext.target,
-            pageOptions,
-            ...desc,
-            ready,
-          };
-          return;
-        }
-        try { await context?.close(); }
-        catch (error) { errors.push(error); }
+        if (closing) await closing.catch(() => {});
+        else if (context) await closeContext().catch(error => errors.push(error));
       },
     };
   }
@@ -1772,6 +1782,7 @@ async function executeWorker(jobs, options, slot, shutdown, report, shared) {
   return [...(fatalError ? [fatalError] : []), ...errors.map(serializeError)];
 }
 
+const builtInCalls = { browser: 'Launch browser', context: 'Create context', request: 'Create request context' };
 const builtInStep = name => ({ title: 'Fixture "' + name + '"', category: 'fixture' });
 
 const workerFlag = '--bloodwright-test-worker';
@@ -2197,7 +2208,7 @@ async function runPhases({ resolved, overrides, known, suites, phases, options, 
   function createWorker({ project }, parallelIndex) {
     const common = { project, parallelIndex, workerIndex: workerIndex++, shutdown };
     const env = envs.get(project);
-    if (config.workers === 1 && common.workerIndex === 0) return new LocalWorker({ ...common, env, options: { ...options, config: resolved } });
+    if (config.workers === 1 && common.workerIndex === 0) return new LocalWorker({ ...common, env, options: { ...options, config: workerConfig(resolved) } });
     const sharing = shareFor(project);
     const { child, env: known_ } = booted.shift() ?? forkWorker();
     return new ForkedWorker({ ...common, child, sharing, start: { config: packed, options, projectIndex: project.index, knownFiles: known,

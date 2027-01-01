@@ -115,7 +115,7 @@ function wrap(target, calls, locate) {
       if (!described) return inside.run(true, () => original.apply(this, args));
       const { title, subtitle = locator, params } = described;
       const shown = Object.entries({ locator, ...params }).filter(([, value]) => value !== undefined).map(([key, value]) => [key, shorten(value)]);
-      const step = steps.begin({ category: 'pw:api', title, subtitle, location: userLocation(), params: shown.length ? Object.fromEntries(shown) : undefined });
+      const step = steps.begin({ category: 'pw:api', title, subtitle: shorten(subtitle), location: userLocation(), params: shown.length ? Object.fromEntries(shown) : undefined });
       try {
         const result = inside.run(true, () => original.apply(this, args));
         if (typeof result?.then !== 'function') {
@@ -137,12 +137,15 @@ function wrap(target, calls, locate) {
   }
 }
 
+/** Runs `body`, in which the runner calls the API for a built-in fixture, as a step. */
+export const asApiStep = (info, title, body) => info.steps ? info.steps.run({ category: 'pw:api', title }, () => inside.run(true, body)) : body();
+
 const fromLocator = locator => describe(locator).trim() || undefined;
 const fromSelector = (target, [selector]) => fromLocator(target.locator(selector));
 
 let isInstalled = false;
-/** Reports the API calls of tests as steps. */
-export function reportApiCalls() {
+/** Reports the API calls of tests as steps. `playwright` holds the browser type and the request factory. */
+export function reportApiCalls({ chromium, request }) {
   if (isInstalled) return;
   isInstalled = true;
   wrap(Locator.prototype, locatorActions, fromLocator);
@@ -154,6 +157,8 @@ export function reportApiCalls() {
   wrap(JSHandle.prototype, evaluations);
   wrap(ElementHandle.prototype, handleActions);
   wrap(APIRequestContext.prototype, requestCalls);
+  wrap(chromium, { launch: titled('Launch browser'), launchPersistentContext: titled('Launch persistent context'), connectOverCDP: titled('Connect over CDP') });
+  wrap(request, { newContext: titled('Create request context') });
 }
 
 /** Reports the calls of a page's input devices, which belong to the page rather than to a class. */

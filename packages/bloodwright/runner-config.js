@@ -169,10 +169,11 @@ export function resolveConfig({ config, root, path }, overrides = {}) {
       },
     };
   });
+  const givenMetadata = { ...config.metadata };
   linkProjects(projects);
   const all = projects.map(({ project }) => project);
   return {
-    hasReporter: Boolean(overrides.reporter ?? overrides.additionalReporters ?? config.reporter), configDir: root, path, projects, webServers, tsconfig: overrides.tsconfig ?? folder(config.tsconfig), build: config.build,
+    givenMetadata, hasReporter: Boolean(overrides.reporter ?? overrides.additionalReporters ?? config.reporter), configDir: root, path, projects, webServers, tsconfig: overrides.tsconfig ?? folder(config.tsconfig), build: config.build,
     retryStrategy: first(config.retryStrategy, 'immediate'), captureGitInfo: config.captureGitInfo, shuffle: overrides.shuffle,
     globalSetups: list(config.globalSetup).map(id => resolveScript(id, root)), globalTeardowns: list(config.globalTeardown).map(id => resolveScript(id, root)),
     config: {
@@ -220,7 +221,16 @@ function isPlainData(value, seen = new Set()) {
 }
 
 /** Packs a resolved config for a worker process. A config with functions is loaded again there, as Playwright does. */
-export function encodeConfig(resolved, overrides) {
+/** The config as tests see it. Only the config itself has the metadata that the run adds, not the projects that inherit it. */
+export function workerConfig(resolved) {
+  const { config, givenMetadata } = resolved;
+  const projects = resolved.projects.map(item => item.project.metadata === config.metadata
+    ? { ...item, project: { ...item.project, metadata: givenMetadata } } : item);
+  return { ...resolved, projects, config: { ...config, projects: projects.map(({ project }) => project) } };
+}
+
+export function encodeConfig(given, overrides) {
+  const resolved = workerConfig(given);
   const packed = isPlainData(resolved) ? { resolved } : { path: resolved.path, overrides, metadata: resolved.config.metadata };
   return serialize(packed).toString('base64');
 }

@@ -5,7 +5,6 @@ const config = `{ reporter: './reporter.ts' }`;
 const steps = `
   print(steps: any[], depth = 1) {
     for (const { category, title, error, attachments, location, steps: inner } of steps) {
-      if (category === 'pw:api' || category === 'expect') continue;
       log('-'.repeat(depth), category, title, Boolean(error), attachments.length, location?.line ?? 0);
       this.print(inner, depth + 1);
     }

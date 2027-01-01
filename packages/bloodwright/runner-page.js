@@ -13,6 +13,8 @@ import { userAgentMetadata } from './runner-emulation.js';
 import { readElement } from './runner-read-element.js';
 import { Clock } from './runner-clock.js';
 import { hasFrameSelector, inspectAcrossFrames } from './runner-frames.js';
+import { createHandle, elementHandles, Frame, thrown } from './runner-handles.js';
+import { argumentSource, encodeArgument, functionSource, remoteValue } from './runner-serialize.js';
 
 function buildMotionTrackerSource(ev) {
   const q = JSON.stringify(ev + '_q');
@@ -296,7 +298,7 @@ async function unlessNavigated(probe) {
 }
 
 // `strict` fails a probe that has not passed by the deadline, for probes that run user code.
-async function poll(probe, timeout, message, signal, strict = false) {
+export async function poll(probe, timeout, message, signal, strict = false) {
   const ms = operationTimeout(timeout);
   const deadline = ms ? performance.now() + ms : Infinity;
   for (let interval = 8;; interval = Math.min(100, interval * 2)) {
@@ -1261,145 +1263,18 @@ class Mouse {
 }
 
 const scriptSource = (fn, arg) => typeof fn === 'function'
-  ? '(' + fn.toString() + ')(' + (JSON.stringify(arg) ?? 'undefined') + ')' : fn;
+  ? functionSource(fn) + '(' + argumentSource(encodeArgument(arg)) + ')' : fn;
 
 export async function initScriptSource(script, arg) {
   if (typeof script === 'object') script = script.content ?? await readFile(script.path, 'utf8');
   return scriptSource(script, arg);
 }
 
-function decode(result) {
-  const special = result.unserializableValue;
-  if (special?.endsWith('n')) return BigInt(special.slice(0, -1));
-  return special === undefined ? result.value : Number(special);
-}
-
-function thrown(exceptionDetails) {
-  return new Error(exceptionDetails.exception?.description ?? exceptionDetails.text);
-}
-
-async function evaluationResult(value) {
-  const seen = new WeakMap();
-  function visit(item) {
-    if (!item || typeof item !== 'object') return item;
-    // These cannot be copied. The result names them, as in Playwright.
-    const { window, Document, Node } = globalThis;
-    if (item === window) return 'ref: <Window>';
-    if (typeof Document === 'function' && item instanceof Document) return 'ref: <Document>';
-    if (typeof Node === 'function' && item instanceof Node) return 'ref: <Node>';
-    const type = Object.prototype.toString.call(item);
-    if (type === '[object DOMRect]' || type === '[object DOMRectReadOnly]') {
-      return DOMRectReadOnly.prototype.toJSON.call(item);
-    }
-    if (!Array.isArray(item) && type !== '[object Object]') return item;
-    if (seen.has(item)) return seen.get(item);
-    const copy = Array.isArray(item) ? new Array(item.length) : {};
-    seen.set(item, copy);
-    for (const key of Object.keys(item)) {
-      Object.defineProperty(copy, key, { value: visit(item[key]), enumerable: true });
-    }
-    return copy;
-  }
-  return visit(await value);
-}
-
-export async function callElement(page, objectId, fn, arg, sessionId) {
-  const { result, exceptionDetails } = await page.sendTo(sessionId, 'Runtime.callFunctionOn', {
-    objectId,
-    functionDeclaration: 'function (arg) { return (' + evaluationResult + ')((' + fn.toString() + ')(this, arg)); }',
-    arguments: [{ value: arg }], awaitPromise: true, returnByValue: true, userGesture: true,
-  });
-  if (exceptionDetails) throw thrown(exceptionDetails);
-  return decode(result);
-}
-
-export class ElementHandle {
-  #page;
-  #objectId;
-  #frame;
-  #sessionId;
-
-  constructor(page, objectId, frame = page.mainFrame(), sessionId) {
-    this.#page = page;
-    this.#objectId = objectId;
-    this.#frame = frame;
-    this.#sessionId = sessionId;
-  }
-
-  asElement() { return this; }
-
-  async evaluate(fn, arg) {
-    if (!this.#objectId) throw new Error('ElementHandle is disposed');
-    return callElement(this.#page, this.#objectId, fn, arg, this.#sessionId);
-  }
-
-  /** The frame inside an iframe element, or null for another element. */
-  async contentFrame() {
-    if (!this.#objectId) throw new Error('ElementHandle is disposed');
-    const { node } = await this.#page.sendTo(this.#sessionId, 'DOM.describeNode', { objectId: this.#objectId });
-    return node.frameId && /^I?FRAME$/i.test(node.nodeName) ? this.#page.childFrame(node.frameId, this.#frame) : null;
-  }
-
-  async dispose() {
-    if (!this.#objectId) return;
-    const objectId = this.#objectId;
-    this.#objectId = undefined;
-    await this.#page.release(objectId, this.#sessionId);
-  }
-}
-
-/** A frame of a page. It keeps its identity while it navigates. */
-export class Frame {
-  #page;
-  #id;
-  #parent;
-  #url = '';
-  #name = '';
-  #detached = false;
-
-  constructor(page, id, parent = null) {
-    this.#page = page;
-    this.#id = id;
-    this.#parent = parent;
-  }
-
-  page() { return this.#page; }
-  parentFrame() { return this.#parent; }
-  childFrames() { return this.#page.frames().filter(frame => frame.parentFrame() === this); }
-  url() { return this.#parent ? this.#url : this.#page.url(); }
-  name() { return this.#name; }
-  isDetached() { return this.#detached || this.#page.isClosed(); }
-
-  navigated({ url, urlFragment = '', name }) {
-    this.#url = url + urlFragment;
-    if (name !== undefined) this.#name = name;
-  }
-  detach() { this.#detached = true; }
-
-  /** The CDP session of the frame's process, and its main world unless that is the session's default. */
-  async target() {
-    if (!this.#parent) return {};
-    return poll(async () => {
-      if (this.isDetached()) throw new Error('Frame was detached');
-      // A navigation can move the frame to another process.
-      const own = (await this.#page.oopifSessions()).find(({ frameId }) => frameId === this.#id);
-      if (own) return { sessionId: own.sessionId };
-      const { sessionId } = await this.#parent.target();
-      const contextId = await this.#page.getFrameDefaultContextId(sessionId, this.#id);
-      return contextId === undefined ? undefined : { sessionId, contextId };
-    }, this.#page.options.timeout, 'Timed out waiting for the frame to load', this.#page.signal);
-  }
-
-  async evaluate(expression, arg) { return this.#page.evaluateIn(await this.target(), expression, arg); }
-
-  /** Supports functions that return a DOM node. */
-  async evaluateHandle(expression, arg) {
-    const target = await this.target();
-    const result = await this.#page.evaluateIn(target, expression, arg, true);
-    if (result.subtype === 'node') return new ElementHandle(this.#page, result.objectId, this, target.sessionId);
-    if (result.objectId) await this.#page.release(result.objectId, target.sessionId);
-    throw new Error('evaluateHandle supports only functions that return a DOM node');
-  }
+/** Calls a function with an object that `Page.inspect()` or a handle returned. */
+export function callElement(page, { objectId, sessionId, frameId }, fn, arg, byValue = true) {
+  const frame = page.frameById(frameId);
+  const handle = createHandle(page, frame, sessionId, { type: 'object', objectId });
+  return byValue ? handle.evaluate(fn, arg) : handle.evaluateHandle(fn, arg);
 }
 
 async function insertStyleTag({ url, content }) {
@@ -1422,7 +1297,7 @@ async function insertStyleTag({ url, content }) {
   return element;
 }
 
-async function setFiles(page, files, getElement) {
+async function setFiles(page, files, getElement, release = true) {
   const items = Array.isArray(files) ? files : [files];
   let paths, payloads, directory = false;
   if (items.length > 0 && items.every(item => typeof item === 'string')) {
@@ -1439,10 +1314,10 @@ async function setFiles(page, files, getElement) {
     });
   }
   const target = await getElement({ hasFiles: items.length > 0, multiple: items.length > 1, directory });
-  const { objectId, sessionId } = typeof target === 'string' ? { objectId: target, sessionId: undefined } : target;
+  const { objectId, sessionId } = target;
   try {
     if (paths) await page.sendTo(sessionId, 'DOM.setFileInputFiles', { files: paths, objectId });
-    else await callElement(page, objectId, (input, payloads) => {
+    else await callElement(page, target, (input, payloads) => {
       const transfer = new DataTransfer();
       for (const { name, mimeType, base64 } of payloads) {
         const bytes = Uint8Array.from(atob(base64), char => char.charCodeAt(0));
@@ -1451,9 +1326,9 @@ async function setFiles(page, files, getElement) {
       input.files = transfer.files;
       input.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
       input.dispatchEvent(new Event('change', { bubbles: true }));
-    }, payloads, sessionId);
+    }, payloads);
   } finally {
-    await page.release(objectId, sessionId);
+    if (release) await page.release(objectId, sessionId);
   }
 }
 
@@ -1660,14 +1535,7 @@ export class Page extends DirectPage {
         accept: promptText => this.send('Page.handleJavaScriptDialog', { accept: true, promptText }),
         dismiss: () => this.send('Page.handleJavaScriptDialog', { accept: false }),
       });
-      else if (method === 'Page.fileChooserOpened' && params.backendNodeId !== undefined) this.emit('filechooser', {
-        page: () => this, isMultiple: () => params.mode === 'selectMultiple',
-        setFiles: files => setFiles(this, files, async ({ multiple }) => {
-          if (multiple && params.mode !== 'selectMultiple') throw new Error('File input does not support multiple files');
-          const { object } = await this.send('DOM.resolveNode', { backendNodeId: params.backendNodeId });
-          return object.objectId;
-        }),
-      });
+      else if (method === 'Page.fileChooserOpened' && params.backendNodeId !== undefined) void this.#fileChooser(params);
     });
     this.on('frameprotocol', (method, params) => this.#trackFrames(method, params));
     Object.assign(this.keyboard, {
@@ -1679,6 +1547,19 @@ export class Page extends DirectPage {
           if (pause) await delay(pause, undefined, { signal });
         }
       },
+    });
+  }
+
+  async #fileChooser({ backendNodeId, frameId, mode }) {
+    const isMultiple = mode === 'selectMultiple';
+    const { object } = await this.send('DOM.resolveNode', { backendNodeId });
+    const element = createHandle(this, this.frameById(frameId), undefined, object);
+    this.emit('filechooser', {
+      page: () => this, isMultiple: () => isMultiple, element: () => element,
+      setFiles: files => setFiles(this, files, async ({ multiple }) => {
+        if (multiple && !isMultiple) throw new Error('File input does not support multiple files');
+        return element.remote();
+      }, false),
     });
   }
 
@@ -1722,6 +1603,8 @@ export class Page extends DirectPage {
     if (!frame) this.#childFrames.set(id, frame = new Frame(this, id, parent));
     return frame;
   }
+
+  frameById(id) { return this.#childFrames.get(id) ?? this.mainFrame(); }
 
   createMainFrame() { return new Frame(this); }
   frames() { return [this.mainFrame(), ...this.#childFrames.values()]; }
@@ -1989,17 +1872,7 @@ export class Page extends DirectPage {
     this.emit('close', this);
   }
 
-  evaluate(expression, arg) { return this.evaluateIn({}, expression, arg); }
-
-  async evaluateIn({ sessionId, contextId }, expression, arg, handle = false) {
-    expression = typeof expression === 'function' ? scriptSource(expression, arg) : '(0, eval)(' + JSON.stringify(expression) + ')';
-    const { result, exceptionDetails } = await this.sendTo(sessionId, 'Runtime.evaluate', {
-      expression: handle ? expression : '(' + evaluationResult + ')(' + expression + ')',
-      contextId, awaitPromise: true, returnByValue: !handle, userGesture: true,
-    });
-    if (exceptionDetails) throw thrown(exceptionDetails);
-    return handle ? result : decode(result);
-  }
+  evaluate(expression, arg) { return this.mainFrame().evaluate(expression, arg); }
 
   /** Evaluates out of reach of the page's own overrides. */
   async evaluateIsolated(fn, arg) {
@@ -2007,7 +1880,7 @@ export class Page extends DirectPage {
       contextId: await this.#ensureIsoContext(), expression: scriptSource(fn, arg), awaitPromise: true, returnByValue: true,
     });
     if (exceptionDetails) throw thrown(exceptionDetails);
-    return decode(result);
+    return remoteValue(result);
   }
 
   #dropInspectors() {
@@ -2093,7 +1966,7 @@ export class Page extends DirectPage {
   async #inspect(args, { returnByValue = true, userGesture = true, source = defaultInspector } = {}) {
     const payload = this.#motionPromise ? { ...args, motionEv: this.#motionEv } : args;
     if (hasFrameSelector(args.selectors)) {
-      return inspectAcrossFrames(this, payload, { returnByValue, userGesture }, { source, decode, thrown });
+      return inspectAcrossFrames(this, payload, { returnByValue, userGesture }, { source, decode: remoteValue, thrown });
     }
     if (returnByValue && this.#isoInstalled && this.#isChromium() && this.url() !== 'about:blank') {
       const installed = 'globalThis.' + source.name;
@@ -2112,13 +1985,13 @@ export class Page extends DirectPage {
           });
         } catch (error) {
           if (this.#isoContextId === contextId) this.#isoContextId = undefined;
-          if (!attempt && /Could not find object with given id|Cannot find context with|Execution context was destroyed/.test(error.message)) {
+          if (!attempt && contextLost.test(error.message)) {
             continue;
           }
           throw error;
         }
         if (response.exceptionDetails) throw thrown(response.exceptionDetails);
-        const val = decode(response.result);
+        const val = remoteValue(response.result);
         if (val && typeof val === 'object' && val.__needIso) {
           if (this.#isoContextId === contextId) this.#isoContextId = undefined;
           try {
@@ -2143,13 +2016,13 @@ export class Page extends DirectPage {
         });
       } catch (error) {
         if (this.#inspectors.get(source.name) === inspector) this.#inspectors.delete(source.name);
-        if (attempt || !/Could not find object with given id|Cannot find context with|Execution context was destroyed/.test(error.message)) {
+        if (attempt || !contextLost.test(error.message)) {
           throw error;
         }
         continue;
       }
       if (response.exceptionDetails) throw thrown(response.exceptionDetails);
-      return returnByValue ? decode(response.result) : response.result;
+      return returnByValue ? remoteValue(response.result) : response.result;
     }
   }
 
@@ -2293,23 +2166,12 @@ export class Page extends DirectPage {
     return this.trackStep('page.addStyleTag()', async () => {
       if (path) content = await readFile(path, 'utf8') + '/*# sourceURL=' + path.replace(/\n/g, '') + '*/';
       if (!url && !content) throw new Error('Provide an object with a `url`, `path` or `content` property');
-      const { result, exceptionDetails } = await this.send('Runtime.evaluate', {
-        expression: scriptSource(insertStyleTag, { url, content }), awaitPromise: true, userGesture: true,
-      });
-      if (exceptionDetails) throw thrown(exceptionDetails);
-      return new ElementHandle(this, result.objectId);
+      return this.evaluateHandle(insertStyleTag, { url, content });
     });
   }
 
-  waitForFunction(fn, arg, { timeout = this.options.timeout } = {}) {
-    return this.trackStep('page.waitForFunction()', async () => (await poll(async () => {
-      try {
-        const value = await this.evaluate(fn, arg);
-        return value ? { value } : undefined;
-      } catch (error) {
-        if (!contextLost.test(error.message)) throw error;
-      }
-    }, timeout, 'Timed out waiting for function', this.signal, true)).value);
+  waitForFunction(fn, arg, options) {
+    return this.trackStep('page.waitForFunction()', () => this.mainFrame().waitForFunction(fn, arg, options));
   }
 
   setContent(html, { timeout = this.navigationTimeout } = {}) {
@@ -2657,28 +2519,48 @@ export class Locator {
       const result = await this.page.inspect({ selectors: this.selectors, operation, value }, {
         returnByValue: false, userGesture: false,
       });
-      if (result.objectId) return { objectId: result.objectId, sessionId: result.sessionId };
+      if (result.objectId) return result;
       this.#unique({ count: result.value });
       step.reason = 'element not found';
     }, timeout, () => 'Timed out waiting for ' + step.label + ': ' + (step.reason ?? 'the page did not respond'), this.page.signal);
   }
 
-  evaluate(fn, arg, { timeout = this.page.options.timeout } = {}) {
-    return this.#step('evaluate', async step => {
-      const { objectId, sessionId } = await this.#element('element', undefined, timeout, step);
-      try {
-        return await callElement(this.page, objectId, fn, arg, sessionId);
-      } finally {
-        await this.page.release(objectId, sessionId);
-      }
+  #evaluate(method, fn, arg, timeout, byValue) {
+    return this.#step(method, async step => {
+      const element = await this.#element('element', undefined, timeout, step);
+      try { return await callElement(this.page, element, fn, arg, byValue); }
+      finally { await this.page.release(element.objectId, element.sessionId); }
+    });
+  }
+
+  evaluate(fn, arg, { timeout = this.page.options.timeout } = {}) { return this.#evaluate('evaluate', fn, arg, timeout, true); }
+  evaluateHandle(fn, arg, { timeout = this.page.options.timeout } = {}) {
+    return this.#evaluate('evaluateHandle', fn, arg, timeout, false);
+  }
+
+  elementHandle({ timeout = this.page.options.timeout } = {}) {
+    return this.#step('elementHandle', async step => {
+      const { frameId, sessionId, ...object } = await this.#element('element', undefined, timeout, step);
+      return createHandle(this.page, this.page.frameById(frameId), sessionId, object);
+    });
+  }
+
+  #elements() {
+    return this.page.inspect({ selectors: this.selectors, operation: 'elements' }, { returnByValue: false });
+  }
+
+  elementHandles() {
+    return this.#step('elementHandles', async () => {
+      const { frameId, sessionId, ...object } = await this.#elements();
+      return elementHandles(createHandle(this.page, this.page.frameById(frameId), sessionId, object));
     });
   }
 
   evaluateAll(fn, arg) {
     return this.#step('evaluateAll', async () => {
-      const { objectId, sessionId } = await this.page.inspect({ selectors: this.selectors, operation: 'elements' }, { returnByValue: false });
-      try { return await callElement(this.page, objectId, fn, arg, sessionId); }
-      finally { await this.page.release(objectId, sessionId); }
+      const elements = await this.#elements();
+      try { return await callElement(this.page, elements, fn, arg); }
+      finally { await this.page.release(elements.objectId, elements.sessionId); }
     });
   }
 

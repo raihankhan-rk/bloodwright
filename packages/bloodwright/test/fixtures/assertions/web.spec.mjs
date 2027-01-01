@@ -242,3 +242,20 @@ test('frames and shadow roots', async ({ page }) => {
     ['shadow text', page.locator('#shadow'), 'toHaveText', 'In shadow'], ['shadow state', page.locator('#shadow'), 'toBeDisabled'],
   ]) await both(name, locator, matcher, ...args);
 });
+
+test('JavaScript property values JSON cannot carry', async ({ page }) => {
+  await page.setContent('<div></div>');
+  await page.evaluate(() => {
+    document.querySelector('div').values = {
+      date: new Date(1627503992000), nested: { at: [new Date(1627503992000)] }, pattern: /a+/gi, url: new URL('https://example.com/a'),
+      big: 10n, nan: NaN, infinite: Infinity, none: undefined,
+    };
+  });
+  const div = page.locator('div');
+  for (const [name, property, expected] of [
+    ['same date', 'date', new Date(1627503992000)], ['other date', 'date', new Date(1627503992001)], ['date as text', 'date', '2021-07-28T20:26:32.000Z'],
+    ['same nested date', 'nested', { at: [new Date(1627503992000)] }], ['other nested date', 'nested', { at: [new Date(1)] }],
+    ['same pattern', 'pattern', /a+/gi], ['other pattern', 'pattern', /a+/g], ['same URL', 'url', new URL('https://example.com/a')], ['other URL', 'url', new URL('https://example.com/b')],
+    ['same bigint', 'big', 10n], ['other bigint', 'big', 11n], ['NaN', 'nan', NaN], ['Infinity', 'infinite', Infinity], ['number for Infinity', 'infinite', 1], ['undefined', 'none', undefined],
+  ]) await both('property ' + name, div, 'toHaveJSProperty', 'values.' + property, expected);
+});

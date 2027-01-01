@@ -180,7 +180,7 @@ export async function inspectAcrossFrames(page, args, { returnByValue = true, us
     if (contextId !== undefined) params.contextId = contextId;
     const response = await page.sendTo(frameCtx.sessionId, 'Runtime.evaluate', params);
     if (response.exceptionDetails) throw thrown(response.exceptionDetails);
-    if (!byValue) return { ...response.result, sessionId: frameCtx.sessionId };
+    if (!byValue) return { ...response.result, sessionId: frameCtx.sessionId, frameId: frameCtx.frameId };
     const value = decode(response.result);
     if (value && typeof value === 'object' && value.point && frameCtx.ancestors.length) {
       let { x, y } = value.point;

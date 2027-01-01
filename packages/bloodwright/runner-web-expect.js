@@ -180,14 +180,14 @@ async function readAll(locator, value, compare) {
 }
 
 async function readJSProperty(locator, path, expected) {
-  const { objectId, sessionId, value: count } = await locator.page.inspect({ selectors: locator.selectors, operation: 'element' },
+  const element = await locator.page.inspect({ selectors: locator.selectors, operation: 'element' },
     { returnByValue: false, userGesture: false });
-  if (!objectId) return count ? readOne(locator, { expression: 'preview' }) : { missing: true };
+  if (!element.objectId) return element.value ? readOne(locator, { expression: 'preview' }) : { missing: true };
   try {
-    const result = await callElement(locator.page, objectId, readProperty, { path, expected }, sessionId);
+    const result = await callElement(locator.page, element, readProperty, { path, expected });
     return { ...result, line: (await readOne(locator, { expression: 'preview' })).line };
   } finally {
-    await locator.page.release(objectId, sessionId);
+    await locator.page.release(element.objectId, element.sessionId);
   }
 }
 

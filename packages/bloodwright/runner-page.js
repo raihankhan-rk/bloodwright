@@ -1429,6 +1429,7 @@ export class Page extends DirectPage {
   #viewport;
   #motionEv = '_m' + randomBytes(5).toString('hex');
   #motionPromise;
+  #reads = new Set();
   #tainted = false;
   #isoWorld = '__bw_iso_' + randomBytes(5).toString('hex');
   #isoInstalled = false;
@@ -2348,8 +2349,23 @@ export class Page extends DirectPage {
     }
   }
 
+  /** Keeps the document until a recording has read its responses, which Chrome drops with it. */
+  holdNavigation(read) {
+    this.#reads.add(read);
+    void read.then(() => this.#reads.delete(read));
+  }
+
+  async #readsSettled() {
+    if (!this.#reads.size) return;
+    let timer;
+    // A page that is stuck, such as by an open dialog, never answers.
+    await Promise.race([Promise.all(this.#reads), new Promise(done => { timer = setTimeout(done, 1000); })]);
+    clearTimeout(timer);
+  }
+
   async #navigationResponse(navigate) {
     await this.#ensureNetwork();
+    await this.#readsSettled();
     const requests = new Map();
     let loaderId;
     const onProtocol = (method, params) => {
@@ -2377,8 +2393,14 @@ export class Page extends DirectPage {
     return this.trackStep('page.reload()', () => this.#navigationResponse(() => super.reload({ timeout })));
   }
 
-  goBack({ timeout = this.navigationTimeout } = {}) { return super.goBack({ timeout }); }
-  goForward({ timeout = this.navigationTimeout } = {}) { return super.goForward({ timeout }); }
+  async goBack({ timeout = this.navigationTimeout } = {}) {
+    await this.#readsSettled();
+    return super.goBack({ timeout });
+  }
+  async goForward({ timeout = this.navigationTimeout } = {}) {
+    await this.#readsSettled();
+    return super.goForward({ timeout });
+  }
 
   content() {
     return this.evaluate(() => (document.doctype ? new XMLSerializer().serializeToString(document.doctype) : '')

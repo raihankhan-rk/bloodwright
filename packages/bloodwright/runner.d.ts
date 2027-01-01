@@ -40,20 +40,11 @@ type ColorScheme = 'light' | 'dark' | 'no-preference' | null;
 type ReducedMotion = 'reduce' | 'no-preference' | null;
 
 export type RouteURL = string | RegExp | ((url: URL) => boolean);
-export interface Request {
-  url(): string;
-  method(): string;
-  headers(): Record<string, string>;
-  postData(): string | null;
-  postDataJSON(): unknown;
-  resourceType(): string;
-  isNavigationRequest(): boolean;
-}
 export interface RouteOverrides {
   url?: string;
   method?: string;
   headers?: Record<string, string | undefined>;
-  postData?: string | Uint8Array;
+  postData?: APIRequestOptions['data'] | Uint8Array;
 }
 export interface RouteFetchOptions extends Timed {
   url?: string;
@@ -148,6 +139,7 @@ export interface Request {
   resourceType(): string;
   headers(): Record<string, string>;
   allHeaders(): Promise<Record<string, string>>;
+  headersArray(): Promise<HeaderEntry[]>;
   headerValue(name: string): Promise<string | null>;
   postData(): string | null;
   postDataBuffer(): Buffer | null;
@@ -159,7 +151,17 @@ export interface Request {
   response(): Promise<Response | null>;
   existingResponse(): Response | null;
   frame(): Frame;
+  serviceWorker(): Worker | null;
+  sizes(): Promise<{ requestBodySize: number; requestHeadersSize: number; responseBodySize: number; responseHeadersSize: number }>;
+  timing(): ResourceTiming;
 }
+interface HeaderEntry { name: string; value: string }
+/** Milliseconds from `startTime`, or -1 when a phase did not happen. `startTime` counts from the Unix epoch. */
+interface ResourceTiming {
+  startTime: number; domainLookupStart: number; domainLookupEnd: number; connectStart: number; secureConnectionStart: number;
+  connectEnd: number; requestStart: number; responseStart: number; responseEnd: number;
+}
+interface SecurityDetails { issuer?: string; protocol?: string; subjectName?: string; validFrom?: number; validTo?: number }
 
 interface EventSource<Events> {
   on<Event extends keyof Events>(event: Event, listener: (value: Events[Event]) => unknown): this;
@@ -237,7 +239,13 @@ interface ResponseMetadata {
 }
 export interface Response extends ResponseMetadata {
   allHeaders(): Promise<Record<string, string>>;
+  headersArray(): Promise<HeaderEntry[]>;
   headerValue(name: string): Promise<string | null>;
+  headerValues(name: string): Promise<string[]>;
+  fromServiceWorker(): boolean;
+  httpVersion(): Promise<string>;
+  securityDetails(): Promise<SecurityDetails | null>;
+  serverAddr(): Promise<{ ipAddress: string; port: number } | null>;
   request(): Request;
   frame(): Frame;
   finished(): Promise<Error | null>;

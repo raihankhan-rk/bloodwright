@@ -253,6 +253,30 @@ parity('built-in fixtures and options can be overridden and injected', `
   });
 `, {});
 
+for (const workers of ['1', '2']) parity('a serial suite skips after a failure and retries as a whole with ' + workers + ' worker', `
+  test.describe.serial('serial', () => {
+    test.beforeAll(() => log('beforeAll'));
+    test.afterAll(() => log('afterAll'));
+    test('a', ({}, info) => log('a', info.retry));
+    test.describe('nested', () => {
+      test.beforeAll(() => log('nested beforeAll'));
+      test.afterAll(() => log('nested afterAll'));
+      test('b', ({}, info) => { log('b', info.retry); if (!info.retry) throw new Error('first'); });
+    });
+    test('c', ({}, info) => { log('c', info.retry); });
+  });
+`, { config: '{ retries: 1 }', args: ['--workers', workers] });
+
+parity('a serial suite without retries skips only its own tests', `
+  test.describe('configured', () => {
+    test.describe.configure({ mode: 'serial' });
+    test.afterAll(() => log('afterAll'));
+    test('a', () => { log('a'); throw new Error('always'); });
+    test('b', () => log('no'));
+  });
+  test('c', () => log('c'));
+`, { code: 1, log: ['a', 'afterAll', 'c'] });
+
 parity('a soft assertion fails the test at once without stopping it', `
   test.afterEach(({}, info) => log(info.status, info.errors.length));
   test('a', ({}, info) => { expect.soft(1).toBe(2); log(info.status, info.errors.length); });

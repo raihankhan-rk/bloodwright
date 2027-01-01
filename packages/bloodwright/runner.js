@@ -496,6 +496,19 @@ async function withTimeout(fn, slot, message, info) {
   return result;
 }
 
+const serialSuite = ({ groups }) => groups.find(group => group.configuration.mode === 'serial');
+
+/** Groups neighboring tests of one serial suite. Every other test is alone. */
+function serialBlocks(cases) {
+  const blocks = [];
+  for (const entry of cases) {
+    const serial = serialSuite(entry);
+    if (serial && blocks.at(-1)?.serial === serial) blocks.at(-1).entries.push(entry);
+    else blocks.push({ serial, entries: [entry] });
+  }
+  return blocks;
+}
+
 const errorText = error => error?.stack ?? String(error);
 
 const testTimeout = (during = '') => timeout => 'Test timeout of ' + timeout + 'ms exceeded' + during + '.';
@@ -1415,52 +1428,71 @@ async function executeWorker(units, options, workerIndex, shutdown, report, shar
     for (const error of errors) info.record(error);
     info.duration += Math.trunc(slot.elapsed);
   }
+  /** Runs a test, or the tests of a serial suite, which skip after a failure and retry together. */
+  async function runBlock({ entries, serial }) {
+    const totals = entries.map(({ name }) => ({ name, status: 'skipped', duration: 0 }));
+    const tests = entries.map(() => ({ errors: [] }));
+    const isInner = entry => group => serial !== undefined && entry.groups.indexOf(group) >= entry.groups.indexOf(serial);
+    let retrying = true;
+    for (let retry = entries[0].retry ?? 0; retrying; retry++) {
+      retrying = false;
+      for (const [index, entry] of entries.entries()) {
+        shutdown.signal.throwIfAborted();
+        const began = performance.now();
+        const test = activeTest = tests[index];
+        if (retry || serial) report.attempt?.({ retry, index, totals });
+        const configuration = Object.assign({}, ...entry.groups.map(group => group.configuration));
+        const info = new TestInfo(entry, {
+          config: options.config, projectIndex: options.projectIndex, workerIndex, retry, timeout: configuration.timeout ?? timeout,
+        });
+        const hasFailed = () => info.outcome().status === 'failed';
+        const end = async isEnding => {
+          for (const group of entry.groups.toReversed()) {
+            if (!started.has(group) || !isEnding(group)) continue;
+            await allHooks(entry, info, group, 'afterAll');
+            started.delete(group);
+          }
+        };
+        const inner = isInner(entry), later = entries.slice(index + 1);
+        setCurrentTestInfo(info);
+        try {
+          if (existsSync(info.outputDir)) await rm(info.outputDir, { recursive: true, force: true });
+          await run(entry, info);
+          // A rejection that nothing handles surfaces only after pending promises settle.
+          await settled();
+          for (const error of test.errors.splice(0)) info.record(error);
+          await end(group => inner(group) && !later.some(({ groups }) => groups.includes(group)));
+          if (hasFailed()) await end(inner);
+          retrying = hasFailed() && retry < (configuration.retries ?? retries);
+          if (hasFailed() || !later.length) {
+            await end(group => !inner(group) && remaining.get(group) === entries.length && (!retrying || started.get(group).failed));
+          }
+        } finally { setCurrentTestInfo(undefined); }
+        const total = totals[index];
+        const outcome = info.outcome();
+        // A test that passed in one attempt stays passed when a later attempt of its serial suite skips or fails it.
+        if (total.status !== 'passed' && outcome.status !== 'skipped') Object.assign(total, { error: undefined }, outcome);
+        total.duration += Math.round(performance.now() - began);
+        if (!hasFailed()) continue;
+        retrying = retry < (configuration.retries ?? retries);
+        if (retrying) for (const group of entry.groups) if (started.get(group)?.failed) started.delete(group);
+        break;
+      }
+    }
+    for (const [index, entry] of entries.entries()) {
+      for (const group of entry.groups) remaining.set(group, remaining.get(group) - 1);
+      report.add(totals[index]);
+      const test = tests[index];
+      test.index = reported++;
+      for (const error of test.errors.splice(0)) report.amend(test.index, errorText(error));
+    }
+  }
   timerHook.enable();
   const release = containStrayErrors(report);
   try {
     for await (const cases of units) {
       for (const { groups } of cases) for (const group of groups) remaining.set(group, (remaining.get(group) ?? 0) + 1);
-      for (const entry of cases) {
-        shutdown.signal.throwIfAborted();
-        const configuration = Object.assign({}, ...entry.groups.map(group => group.configuration));
-        const entryTimeout = configuration.timeout ?? timeout;
-        const entryRetries = configuration.retries ?? retries;
-        let result;
-        const began = performance.now();
-        const endingGroups = [...entry.groups].reverse().filter(group => remaining.get(group) === 1);
-        const test = activeTest = { errors: [] };
-        for (let retry = entry.retry ?? 0; retry <= entryRetries; retry++) {
-          shutdown.signal.throwIfAborted();
-          if (retry) report.retry?.(retry);
-          const info = new TestInfo(entry, {
-            config: options.config, projectIndex: options.projectIndex, workerIndex, retry, timeout: entryTimeout,
-          });
-          setCurrentTestInfo(info);
-          try {
-            if (existsSync(info.outputDir)) await rm(info.outputDir, { recursive: true, force: true });
-            await run(entry, info);
-            // A rejection that nothing handles surfaces only after pending promises settle.
-            await settled();
-            for (const error of test.errors.splice(0)) info.record(error);
-            for (const group of endingGroups) {
-              if (info.outcome().status === 'failed' && retry < entryRetries && !started.get(group)?.failed) continue;
-              if (!started.has(group)) continue;
-              await allHooks(entry, info, group, 'afterAll');
-              started.delete(group);
-            }
-          } finally { setCurrentTestInfo(undefined); }
-          result = { name: entry.name, ...info.outcome() };
-          if (result.status !== 'failed') break;
-          if (retry < entryRetries) {
-            for (const group of entry.groups) {
-              if (started.get(group)?.failed) started.delete(group);
-            }
-          }
-        }
-        for (const group of entry.groups) remaining.set(group, remaining.get(group) - 1);
-        report.add({ ...result, duration: Math.round(performance.now() - began) });
-        test.index = reported++;
-      }
+      for (const block of serialBlocks(cases)) await runBlock(block);
     }
     const errors = [];
     await tearDown(workerInstances, errors, { timeout, elapsed: 0 }, workerTimeout);
@@ -1515,7 +1547,7 @@ function worker(child, unit, nextUnit, tests, knownFiles, options, workerIndex, 
     });
     let reply;
     const report = collectResults();
-    let done = 0, attempt = unit.retry ?? 0;
+    let done = 0, started = { retry: unit.retry ?? 0, index: 0, totals: [] };
     function send(message) {
       child.send(message, error => {
         // A dead worker also emits `exit`, which settles its tests.
@@ -1531,10 +1563,10 @@ function worker(child, unit, nextUnit, tests, knownFiles, options, workerIndex, 
         case 'result':
           report.add(message.result);
           done++;
-          attempt = 0;
+          started = { retry: 0, index: 0, totals: [] };
           return;
         case 'amend': report.amend(message.index, message.error); return;
-        case 'retry': attempt = message.retry; return;
+        case 'attempt': started = message.running; return;
         case 'ready':
           if (shutdown.signal.aborted) return;
           unit = nextUnit();
@@ -1550,16 +1582,20 @@ function worker(child, unit, nextUnit, tests, knownFiles, options, workerIndex, 
       if (reply?.error) return reject(new Error(reply.error));
       if (code === 0 && reply) return resolve({ results, closeError: reply.closeError });
       const exit = 'Test worker exited with ' + (signal ?? code);
-      const [running, ...rest] = unit?.ids.slice(done) ?? [];
-      if (shutdown.signal.aborted || !running && !results.length) return reject(new Error(exit));
-      if (!running) {
+      const { entries = [] } = serialBlocks(unit?.ids.slice(done).map(id => tests.get(id)) ?? [])[0] ?? {};
+      if (shutdown.signal.aborted || !entries.length && !results.length) return reject(new Error(exit));
+      if (!entries.length) {
         report.amend(results.length - 1, exit + ' after its tests ran');
         return resolve({ results, crashed: true });
       }
-      const entry = tests.get(running);
-      const retries = Object.assign({}, ...entry.groups.map(group => group.configuration)).retries ?? options.retries ?? 0;
-      if (attempt < retries) return resolve({ results, unfinished: { file: unit.file, ids: [running, ...rest], retry: attempt + 1 } });
-      report.add({ name: entry.name, status: 'failed', duration: 0, error: exit + ' while running this test' });
+      const { retry, index, totals } = started;
+      const retries = Object.assign({}, ...entries[index].groups.map(group => group.configuration)).retries ?? options.retries ?? 0;
+      if (retry < retries) return resolve({ results, unfinished: { file: unit.file, ids: unit.ids.slice(done), retry: retry + 1 } });
+      for (const [position, { name }] of entries.entries()) {
+        if (position === index) report.add({ name, status: 'failed', duration: 0, error: exit + ' while running this test' });
+        else report.add(totals[position] ?? { name, status: 'skipped', duration: 0 });
+      }
+      const rest = unit.ids.slice(done + entries.length);
       resolve({ results, crashed: true, unfinished: rest.length ? { file: unit.file, ids: rest } : undefined });
     });
     send({ unit, knownFiles, options, workerIndex, shared: Boolean(sharing), project });
@@ -1598,7 +1634,7 @@ async function* workerUnits(unit, knownFiles, { signal }, project, rootDir) {
 const workerReport = Object.fromEntries(Object.entries({
   add: result => ({ type: 'result', result }),
   amend: (index, error) => ({ type: 'amend', index, error }),
-  retry: retry => ({ type: 'retry', retry }),
+  attempt: running => ({ type: 'attempt', running }),
 }).map(([name, message]) => [name, (...args) => { if (process.connected) process.send(message(...args), () => {}); }]));
 
 function workerMain() {

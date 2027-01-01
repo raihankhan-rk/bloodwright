@@ -18,6 +18,8 @@ import { PageMessages } from './runner-messages.js';
 import { PageNetwork } from './runner-network.js';
 import { PageWebSockets } from './runner-websocket.js';
 import { Worker } from './runner-worker.js';
+import { Coverage } from './runner-coverage.js';
+import { WebStorage } from './runner-web-storage.js';
 import { watchTargets } from './runner-targets.js';
 import { hasFrameSelector, inspectAcrossFrames } from './runner-frames.js';
 import { elementScreenshot } from './runner-screenshot.js';
@@ -1546,6 +1548,7 @@ export class Page extends DirectPage {
   #networkIdle = false;
   #extraHeaders;
   #opener;
+  #coverage;
   #bindings = new Map();
   #documentScripts = new Set();
   #locatorHandlers = new Set();
@@ -2068,6 +2071,14 @@ export class Page extends DirectPage {
 
   setOpener(page) { this.#opener = page; }
   async opener() { return this.#opener && !this.#opener.isClosed() ? this.#opener : null; }
+
+  get coverage() {
+    this.#tainted = true;
+    return this.#coverage ??= new Coverage(this);
+  }
+  get localStorage() { return new WebStorage(this, 'localStorage'); }
+  get sessionStorage() { return new WebStorage(this, 'sessionStorage'); }
+  async requestGC() { await this.send('HeapProfiler.collectGarbage'); }
 
   async clearCache() { await this.send('Network.clearBrowserCache'); }
 

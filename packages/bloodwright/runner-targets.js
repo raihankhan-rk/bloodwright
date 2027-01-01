@@ -24,7 +24,7 @@ class TargetWatcher {
       for (const [targetId, sessionId] of this.#sessions) if (sessionId === params.sessionId) this.#sessions.delete(targetId);
       return;
     }
-    if (method !== 'Target.attachedToTarget') return;
+    if (method !== 'Target.attachedToTarget' || params.targetInfo.type === 'browser') return;
     const { sessionId, targetInfo: { targetId, browserContextId, openerId, url } } = params;
     const context = this.#contexts.get(browserContextId);
     if (!context) {

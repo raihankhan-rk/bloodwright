@@ -1,16 +1,30 @@
 import { readFile } from 'node:fs/promises';
 import { request as httpRequest } from 'node:http';
 import { request as httpsRequest } from 'node:https';
+import { arch, platform, release } from 'node:os';
+import { basename } from 'node:path';
+import { Readable } from 'node:stream';
+import { buffer as readStream } from 'node:stream/consumers';
 import { setTimeout as delay } from 'node:timers/promises';
-import { createBrotliDecompress, createGunzip, createUnzip } from 'node:zlib';
+import { inspect } from 'node:util';
+import { constants, createBrotliDecompress, createGunzip, createUnzip } from 'node:zlib';
 import { getDomain } from 'tldts';
 import { operationTimeout } from './launcher.js';
+import { cookieFilter, filterCookies, toProtocolCookie } from './runner-cookies.js';
+import { AbortError, TimeoutError } from './runner-events.js';
+import { headerObject } from './runner-network.js';
 import { findCredentials } from './runner-route.js';
 import { writeStorageState } from './runner-storage.js';
 
 const cookieKey = ({ name, domain, path, partitionKey }) => JSON.stringify([name, domain, path, partitionKey]);
 const redirects = new Set([301, 302, 303, 307, 308]);
-const decoders = { gzip: createGunzip, 'x-gzip': createGunzip, deflate: createUnzip, br: createBrotliDecompress };
+// As in browsers, a compressed body that ends early still gives what arrived.
+const sync = { flush: constants.Z_SYNC_FLUSH, finishFlush: constants.Z_SYNC_FLUSH };
+const brotliSync = { flush: constants.BROTLI_OPERATION_FLUSH, finishFlush: constants.BROTLI_OPERATION_FLUSH };
+const decoders = { gzip: () => createGunzip(sync), 'x-gzip': () => createGunzip(sync), deflate: () => createUnzip(sync), br: () => createBrotliDecompress(brotliSync) };
+let userAgent;
+const defaultUserAgent = () => userAgent ??= readFile(new URL('./package.json', import.meta.url), 'utf8')
+  .then(text => `Bloodwright/${JSON.parse(text).version} (${arch()}; ${platform()} ${release()}) node/${process.versions.node.split('.').slice(0, 2).join('.')}`);
 
 function domainMatches(host, domain) {
   return domain.startsWith('.') ? host === domain.slice(1) || host.endsWith(domain) : host === domain;
@@ -61,8 +75,13 @@ function parseCookie(line, url) {
 }
 
 function params(value) {
-  return value instanceof URLSearchParams || typeof value === 'string'
+  return value instanceof URLSearchParams || value instanceof FormData || typeof value === 'string'
     ? new URLSearchParams(value) : new URLSearchParams(Object.entries(value).map(([key, item]) => [key, String(item)]));
+}
+
+function isJSON(text) {
+  try { JSON.parse(text); return true; }
+  catch { return false; }
 }
 
 async function requestBody({ data, form, multipart }, headers) {
@@ -71,7 +90,9 @@ async function requestBody({ data, form, multipart }, headers) {
   }
   let body, type;
   if (data !== undefined) {
-    if (typeof data === 'string' || Buffer.isBuffer(data)) {
+    const sendsJSON = headers.get('content-type')?.split(';')[0].trim().toLowerCase() === 'application/json';
+    if (typeof data === 'string' && sendsJSON && !isJSON(data)) body = Buffer.from(JSON.stringify(data));
+    else if (typeof data === 'string' || Buffer.isBuffer(data)) {
       body = Buffer.from(data);
       type = 'application/octet-stream';
     } else {
@@ -87,6 +108,10 @@ async function requestBody({ data, form, multipart }, headers) {
       for (const [key, value] of Object.entries(multipart)) {
         if (value && typeof value === 'object' && Buffer.isBuffer(value.buffer)) {
           fields.append(key, new Blob([value.buffer], { type: value.mimeType }), value.name);
+        } else if (value instanceof Readable) {
+          const name = basename(String(value.path ?? 'file'));
+          const { mimeType } = await import('./runner-mime.js');
+          fields.append(key, new Blob([await readStream(value)], { type: mimeType(name) }), name);
         } else fields.append(key, value instanceof Blob ? value : String(value));
       }
     }
@@ -101,19 +126,63 @@ async function requestBody({ data, form, multipart }, headers) {
   return body;
 }
 
+// The server sends its certificate only in a full handshake, so connections that resume a session reuse these details.
+const certificates = new Map();
+function securityDetails(socket, origin) {
+  if (!socket.getPeerCertificate) return null;
+  const protocol = socket.getProtocol() ?? undefined;
+  const { subject, issuer, valid_from: from, valid_to: to } = socket.getPeerCertificate() ?? {};
+  if (!from) return { ...certificates.get(origin), protocol };
+  const first = value => [value].flat()[0];
+  const details = { protocol, subjectName: first(subject?.CN), validFrom: Date.parse(from) / 1000, validTo: Date.parse(to) / 1000, issuer: first(issuer?.CN) };
+  certificates.set(origin, details);
+  return details;
+}
+
 function send(url, { method, headers, body, signal, ignoreHTTPSErrors }) {
   return new Promise((resolve, reject) => {
     const transport = url.protocol === 'https:' ? httpsRequest : httpRequest;
+    const startTime = Date.now(), start = performance.now();
+    const at = {}, connection = {};
+    const mark = name => () => { at[name] = performance.now() - start; };
     const req = transport(url, { method, headers: Object.fromEntries(headers), signal,
       rejectUnauthorized: !ignoreHTTPSErrors }, res => {
+      mark('response')();
+      const encoding = res.headers['content-encoding']?.toLowerCase();
       const decoder = method === 'HEAD' || [204, 205, 304].includes(res.statusCode) || res.headers['content-length'] === '0'
-        ? undefined : Object.hasOwn(decoders, res.headers['content-encoding']) && decoders[res.headers['content-encoding']]();
+        ? undefined : Object.hasOwn(decoders, encoding) && decoders[encoding]();
       res.on('error', reject);
       const stream = decoder ? res.pipe(decoder) : res;
       const chunks = [];
       stream.on('data', chunk => chunks.push(chunk));
-      stream.on('error', reject);
-      stream.on('end', () => resolve({ res, body: Buffer.concat(chunks) }));
+      stream.on('error', error => reject(decoder ? new Error(`failed to decompress '${encoding}' encoding: ${error.message}`) : error));
+      stream.on('end', () => {
+        const connectEnd = at.secure ?? at.connect;
+        resolve({ res, body: Buffer.concat(chunks), connection, timing: {
+          startTime,
+          domainLookupStart: at.lookup === undefined ? -1 : 0,
+          domainLookupEnd: at.lookup ?? -1,
+          connectStart: at.connect === undefined ? -1 : at.lookup ?? 0,
+          secureConnectionStart: at.secure === undefined ? -1 : at.connect,
+          connectEnd: connectEnd ?? -1,
+          requestStart: connectEnd ?? at.reused ?? -1,
+          responseStart: at.response,
+          responseEnd: performance.now() - start,
+        } });
+      });
+    });
+    req.on('socket', socket => {
+      const identify = () => {
+        if (socket.remoteAddress) connection.serverAddr = { ipAddress: socket.remoteAddress, port: socket.remotePort };
+        connection.securityDetails = securityDetails(socket, url.origin);
+      };
+      if (req.reusedSocket) {
+        mark('reused')();
+        return identify();
+      }
+      const listeners = { lookup: mark('lookup'), connect: () => { mark('connect')(); identify(); }, secureConnect: () => { mark('secure')(); identify(); } };
+      for (const [name, listener] of Object.entries(listeners)) socket.once(name, listener);
+      req.once('close', () => { for (const [name, listener] of Object.entries(listeners)) socket.off(name, listener); });
     });
     req.on('error', reject);
     req.end(body);
@@ -121,45 +190,45 @@ function send(url, { method, headers, body, signal, ignoreHTTPSErrors }) {
 }
 
 class APIResponse {
+  #url;
+  #res;
+  #details;
   #body;
-  constructor(url, res, body, release) {
-    this.responseURL = url.href;
-    this.responseStatus = res.statusCode;
-    this.responseStatusText = res.statusMessage;
-    this.rawHeaders = res.rawHeaders;
+  #release;
+
+  constructor(url, { res, body, connection, timing }, release) {
+    this.#url = url.href;
+    this.#res = res;
+    this.#details = { ...connection, timing };
     this.#body = body;
-    this.release = release;
+    this.#release = release;
   }
 
   ok() { return this.status() >= 200 && this.status() < 300; }
-  status() { return this.responseStatus; }
-  statusText() { return this.responseStatusText; }
-  url() { return this.responseURL; }
-  headers() {
-    const headers = new Map();
-    for (const { name, value } of this.headersArray()) {
-      const lower = name.toLowerCase();
-      const previous = headers.get(lower);
-      headers.set(lower, previous === undefined ? value : previous + (lower === 'set-cookie' ? '\n' : ', ') + value);
-    }
-    return Object.fromEntries(headers);
-  }
+  status() { return this.#res.statusCode; }
+  statusText() { return this.#res.statusMessage; }
+  url() { return this.#url; }
+  headers() { return headerObject(this.headersArray()); }
   headersArray() {
-    const result = [];
-    for (let i = 0; i < this.rawHeaders.length; i += 2) {
-      result.push({ name: this.rawHeaders[i], value: this.rawHeaders[i + 1] });
-    }
-    return result;
+    const { rawHeaders } = this.#res;
+    return Array.from({ length: rawHeaders.length / 2 }, (_, index) => ({ name: rawHeaders[index * 2], value: rawHeaders[index * 2 + 1] }));
   }
+  timing() { return { ...this.#details.timing }; }
+  async serverAddr() { return this.#details.serverAddr ?? null; }
+  async securityDetails() { return this.#details.securityDetails ?? null; }
   async body() {
-    if (!this.#body) throw new Error('Response body has been disposed');
+    if (!this.#body) throw new Error('Response has been disposed');
     return this.#body;
   }
   async text() { return (await this.body()).toString(); }
   async json() { return JSON.parse(await this.text()); }
   async dispose() {
     this.#body = undefined;
-    this.release(this);
+    this.#release(this);
+  }
+  [Symbol.asyncDispose]() { return this.dispose(); }
+  [inspect.custom]() {
+    return [`APIResponse: ${this.status()} ${this.statusText()}`, ...this.headersArray().map(({ name, value }) => `  ${name}: ${value}`)].join('\n');
   }
 }
 
@@ -169,14 +238,14 @@ export class APIRequestContext {
   #cookies;
   #origins;
   #options;
-  #browserCookies;
+  #browser;
   #getSignal;
 
-  constructor(options, state, browserCookies, getSignal) {
+  constructor(options, state, browser, getSignal) {
     this.#options = options;
     this.#cookies = new Map(state?.cookies?.map(cookie => [cookieKey(cookie), { ...cookie }]));
     this.#origins = state?.origins ?? [];
-    this.#browserCookies = browserCookies;
+    this.#browser = browser;
     this.#getSignal = getSignal;
   }
 
@@ -187,21 +256,45 @@ export class APIRequestContext {
   delete(url, options) { return this.fetch(url, { ...options, method: 'DELETE' }); }
   head(url, options) { return this.fetch(url, { ...options, method: 'HEAD' }); }
 
+  /** `input` is a URL, or a request of a page to repeat. */
   async fetch(input, options = {}) {
+    const timeout = operationTimeout(options.timeout ?? this.#options.timeout);
+    const deadline = timeout ? AbortSignal.timeout(timeout) : undefined;
+    if (options.signal?.aborted) throw new AbortError('The operation was aborted', { cause: options.signal.reason });
+    try { return await this.#fetch(input, options, deadline); }
+    catch (error) {
+      if (this.#controller.signal.aborted || this.#getSignal?.()?.aborted) throw error;
+      if (options.signal?.aborted) throw new AbortError('The operation was aborted', { cause: options.signal.reason });
+      if (deadline?.aborted) throw new TimeoutError(`apiRequestContext.fetch: Timeout ${timeout}ms exceeded.`);
+      throw error;
+    }
+  }
+
+  async #fetch(input, options, deadline) {
+    if (typeof input?.postDataBuffer === 'function') {
+      const body = options.data ?? options.form ?? options.multipart;
+      const repeated = body === undefined ? input.postDataBuffer() ?? undefined : undefined;
+      options = { ...options, method: options.method ?? input.method(), headers: options.headers ?? input.headers(), ...(repeated && { data: repeated }) };
+      input = input.url();
+    }
     let url = new URL(input, this.#options.baseURL);
-    if (options.params !== undefined) for (const [key, value] of params(options.params)) url.searchParams.append(key, value);
+    if (typeof options.params === 'string') {
+      const query = options.params.replace(/^\?/, '');
+      if (query) url.search = url.search ? url.search + '&' + query : query;
+    } else if (options.params !== undefined) for (const [key, value] of params(options.params)) url.searchParams.append(key, value);
     let method = (options.method ?? 'GET').toUpperCase();
     const headers = new Headers(this.#options.extraHTTPHeaders);
     new Headers(options.headers).forEach((value, key) => headers.set(key, value));
-    if (this.#options.userAgent !== undefined && !headers.has('user-agent')) headers.set('user-agent', this.#options.userAgent);
+    if (!headers.has('user-agent')) {
+      headers.set('user-agent', this.#options.userAgent ?? await (this.#browser?.userAgent() ?? defaultUserAgent()));
+    }
     if (!headers.has('accept')) headers.set('accept', '*/*');
     if (!headers.has('accept-encoding')) headers.set('accept-encoding', 'gzip, deflate, br');
-    const timeout = operationTimeout(options.timeout ?? this.#options.timeout);
     const maxRedirects = options.maxRedirects ?? this.#options.maxRedirects ?? 20;
     if (!Number.isInteger(maxRedirects) || maxRedirects < 0) throw new TypeError('maxRedirects must be a non-negative integer');
     const maxRetries = options.maxRetries ?? 0;
     if (!Number.isInteger(maxRetries) || maxRetries < 0) throw new TypeError('maxRetries must be a non-negative integer');
-    const signals = [this.#controller.signal, this.#getSignal?.(), timeout ? AbortSignal.timeout(timeout) : undefined].filter(Boolean);
+    const signals = [this.#controller.signal, this.#getSignal?.(), deadline, options.signal].filter(Boolean);
     const signal = AbortSignal.any(signals);
     signal.throwIfAborted();
     const authorize = ({ username, password }) => headers.set('authorization', 'Basic ' + Buffer.from(username + ':' + password).toString('base64'));
@@ -218,31 +311,32 @@ export class APIRequestContext {
         const matching = cookies.filter(cookie => matchesCookie(url, cookie)).sort((a, b) => b.path.length - a.path.length);
         if (matching.length) outgoing.set('cookie', matching.map(({ name, value }) => name + '=' + value).join('; '));
       }
-      const { res, body: bytes } = await send(url, { method, headers: outgoing, body, signal,
+      const answer = await send(url, { method, headers: outgoing, body, signal,
         ignoreHTTPSErrors: options.ignoreHTTPSErrors ?? this.#options.ignoreHTTPSErrors }).catch(async error => {
-        if (error.code !== 'ECONNRESET' || retries >= maxRetries) throw error;
+        if (signal.aborted || !maxRetries) throw error;
+        if (retries >= maxRetries) throw new Error(`Failed after ${retries + 1} attempt(s): ${error}`, { cause: error });
+        if (error.code !== 'ECONNRESET') throw error;
         await delay(Math.min(250 * 2 ** retries++, 2_147_483_647), undefined, { signal });
-        return {};
       });
-      if (!res) continue;
+      if (!answer) continue;
+      const { res, body: bytes } = answer;
       signal.throwIfAborted();
       const cookies = (res.headers['set-cookie'] ?? []).map(line => parseCookie(line, url)).filter(Boolean);
       if (cookies.length) {
-        if (this.#browserCookies) await this.#browserCookies.set(cookies);
+        if (this.#browser) await this.#browser.set(cookies);
         else for (const cookie of cookies) this.#cookies.set(cookieKey(cookie), cookie);
       }
       signal.throwIfAborted();
       if (maxRedirects && redirects.has(res.statusCode) && res.headers.location) {
         if (count++ >= maxRedirects) throw new Error('Max redirect count exceeded');
-        const destination = new URL(res.headers.location, url);
-        if (url.origin !== destination.origin) {
-          for (const key of ['authorization', 'cookie', 'proxy-authorization', 'host']) headers.delete(key);
-        }
+        const destination = new URL(Buffer.from(res.headers.location, 'latin1').toString(), url);
+        for (const key of ['cookie', 'host']) headers.delete(key);
+        if (url.origin !== destination.origin) for (const key of ['authorization', 'proxy-authorization']) headers.delete(key);
         if (((res.statusCode === 301 || res.statusCode === 302) && method === 'POST')
             || (res.statusCode === 303 && method !== 'GET' && method !== 'HEAD')) {
           method = 'GET';
           body = undefined;
-          for (const key of ['content-type', 'content-length', 'transfer-encoding', 'content-encoding']) headers.delete(key);
+          for (const key of ['content-type', 'content-length', 'transfer-encoding', 'content-encoding', 'content-language', 'content-location']) headers.delete(key);
         }
         url = destination;
         continue;
@@ -254,30 +348,54 @@ export class APIRequestContext {
         continue;
       }
       if ((options.failOnStatusCode ?? this.#options.failOnStatusCode) && (res.statusCode < 200 || res.statusCode >= 400)) {
-        throw new Error(method + ' ' + url + ': ' + res.statusCode + ' ' + res.statusMessage);
+        const text = bytes.toString();
+        throw new Error(`apiRequestContext.fetch: ${res.statusCode} ${res.statusMessage}`
+          + (text && '\nResponse text:\n' + (text.length > 1000 ? text.slice(0, 997) + '...' : text)));
       }
-      const response = new APIResponse(url, res, bytes, item => this.#responses.delete(item));
+      const response = new APIResponse(url, answer, item => this.#responses.delete(item));
       this.#responses.add(response);
       return response;
     }
   }
 
   async #allCookies() {
-    return this.#browserCookies ? this.#browserCookies.get() : [...this.#cookies.values()];
+    return this.#browser ? this.#browser.get() : [...this.#cookies.values()];
   }
+
+  async cookies(urls) {
+    this.#controller.signal.throwIfAborted();
+    if (this.#browser) return this.#browser.cookies(urls);
+    return filterCookies(this.#liveCookies(), urls).map(cookie => ({ ...cookie }));
+  }
+  async addCookies(cookies) {
+    this.#controller.signal.throwIfAborted();
+    if (this.#browser) return this.#browser.addCookies(cookies);
+    for (const { url, ...cookie } of cookies.map(toProtocolCookie)) {
+      const stored = { ...cookie, expires: cookie.expires ?? -1, httpOnly: cookie.httpOnly ?? false, secure: cookie.secure ?? false, sameSite: cookie.sameSite ?? 'Lax' };
+      this.#cookies.set(cookieKey(stored), stored);
+    }
+  }
+  async clearCookies(options) {
+    this.#controller.signal.throwIfAborted();
+    if (this.#browser) return this.#browser.clearCookies(options);
+    const matches = cookieFilter(options);
+    for (const [key, cookie] of this.#cookies) if (matches(cookie)) this.#cookies.delete(key);
+  }
+
+  #liveCookies() { return [...this.#cookies.values()].filter(({ expires }) => expires === -1 || expires > Date.now() / 1000); }
 
   async storageState(options = {}) {
     this.#controller.signal.throwIfAborted();
-    if (this.#browserCookies) return this.#browserCookies.storageState(options);
-    const cookies = (await this.#allCookies()).filter(cookie => cookie.expires === -1 || cookie.expires > Date.now() / 1000);
-    return writeStorageState({ cookies: cookies.map(cookie => ({ ...cookie })), origins: structuredClone(this.#origins) }, options);
+    if (this.#browser) return this.#browser.storageState(options);
+    return writeStorageState({ cookies: this.#liveCookies().map(cookie => ({ ...cookie })), origins: structuredClone(this.#origins) }, options);
   }
 
-  async dispose() {
-    this.#controller.abort(new Error('APIRequestContext has been disposed'));
+  async dispose({ reason } = {}) {
+    this.#controller.abort(new Error(reason ?? 'APIRequestContext has been disposed'));
     for (const response of this.#responses) await response.dispose();
     this.#cookies.clear();
   }
+  [Symbol.asyncDispose]() { return this.dispose(); }
 }
 
 export async function createRequestContext(options = {}, getSignal) {

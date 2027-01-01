@@ -635,25 +635,29 @@ type ParametersRecord = Record<string, string | number | boolean>;
 export interface APIRequestOptions extends APIRequestPolicy {
   headers?: Record<string, string>;
   maxRetries?: number;
+  signal?: AbortSignal;
   params?: ParametersRecord | URLSearchParams | string;
   data?: string | Buffer | object | number | boolean | null;
-  form?: ParametersRecord | URLSearchParams | string;
-  multipart?: Record<string, string | number | boolean | Blob | FilePayload> | FormData;
+  form?: ParametersRecord | URLSearchParams | FormData | string;
+  multipart?: Record<string, string | number | boolean | Blob | FilePayload | Readable> | FormData;
 }
-export interface APIResponse extends ResponseMetadata {
-  headersArray(): { name: string; value: string }[];
+export interface APIResponse extends ResponseMetadata, AsyncDisposable {
+  headersArray(): HeaderEntry[];
+  timing(): ResourceTiming;
+  serverAddr(): Promise<{ ipAddress: string; port: number } | null>;
+  securityDetails(): Promise<SecurityDetails | null>;
   dispose(): Promise<void>;
 }
-export interface APIRequestContext {
+export interface APIRequestContext extends AsyncDisposable, Pick<BrowserContext, 'cookies' | 'addCookies' | 'clearCookies'> {
   get(url: string | URL, options?: APIRequestOptions): Promise<APIResponse>;
   post(url: string | URL, options?: APIRequestOptions): Promise<APIResponse>;
   put(url: string | URL, options?: APIRequestOptions): Promise<APIResponse>;
   patch(url: string | URL, options?: APIRequestOptions): Promise<APIResponse>;
   delete(url: string | URL, options?: APIRequestOptions): Promise<APIResponse>;
   head(url: string | URL, options?: APIRequestOptions): Promise<APIResponse>;
-  fetch(url: string | URL, options?: APIRequestOptions & { method?: string }): Promise<APIResponse>;
+  fetch(urlOrRequest: string | URL | Request, options?: APIRequestOptions & { method?: string }): Promise<APIResponse>;
   storageState(options?: { path?: string }): Promise<StorageState>;
-  dispose(): Promise<void>;
+  dispose(options?: { reason?: string }): Promise<void>;
 }
 interface SelectorEngine {
   query(root: Document | Element | ShadowRoot, selector: string): Element | null | undefined;

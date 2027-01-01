@@ -108,7 +108,7 @@ test('standalone request sends payloads, follows redirects, persists cookies, an
   assert.equal((await ctx.get('/missing')).status(), 404);
   await assert.rejects(ctx.get('/missing', { failOnStatusCode: true }), /404/);
   await assert.rejects(ctx.get('/loop', { maxRedirects: 1 }), /redirect count/i);
-  await assert.rejects(ctx.get('/delayed', { timeout: 10 }), /aborted/i);
+  await assert.rejects(ctx.get('/delayed', { timeout: 10 }), { name: 'TimeoutError' });
   await assert.rejects(ctx.post('/echo', { data: '', form: {} }), /only one/);
   const dir = await mkdtemp(join(tmpdir(), 'bloodwright-request-state-'));
   t.after(() => rm(dir, { recursive: true, force: true }));

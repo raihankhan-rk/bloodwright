@@ -3,11 +3,10 @@ import { fork } from 'node:child_process';
 import { EventEmitter, once } from 'node:events';
 import { existsSync, statSync } from 'node:fs';
 import { mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
-import nodeModule, { register } from 'node:module';
+import nodeModule from 'node:module';
 import { join, relative, resolve } from 'node:path';
 import { setImmediate as settled } from 'node:timers/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { MessageChannel } from 'node:worker_threads';
 import { isDeepStrictEqual } from 'node:util';
 import { launchDirect } from './direct.js';
 import { shareBrowser, sharedBrowserClient } from './shared-browser.js';
@@ -39,7 +38,9 @@ import { asStep, runStep, StepLog } from './runner-steps.js';
 import { currentTestInfo, Interruption, modifierAnnotation, recorded, serializeError, setCurrentTestInfo, SkipTest, TestInfo, TestTimeout } from './runner-test-info.js';
 import { canIgnoreUse, checkChoices, checkContextOptions, checkFileLaunchOptions, checkSettings, contextTimeouts, defined, launchContext, launchSettings, mergeUse } from './runner-options.js';
 import { watchTargets } from './runner-targets.js';
-import { assertions, decodeConfig, encodeConfig, loadConfig, resolveConfig, startWebServers, workerConfig } from './runner-config.js';
+import { applyLoaderSettings, assertions, decodeConfig, encodeConfig, loadConfig, resolveConfig, startWebServers, workerConfig } from './runner-config.js';
+import { changedFiles } from './runner-git-info.js';
+import { configureLoader, filesAffectedBy } from './runner-loader.js';
 import { Dispatcher } from './runner-dispatcher.js';
 import { createFileFinder, filterProjects, loadTestList, locationFilters, projectClosure, projectPhases, setupsOf } from './runner-projects.js';
 import { createMergeReporters, createReporters, isReporting, readLastFailed, writeLastRun } from './runner-reporter.js';
@@ -335,21 +336,6 @@ function createTest(fixtures = new Map()) {
 export const test = createTest();
 export default test;
 
-let loaderPort;
-async function setLoaderActive(active) {
-  if (!loaderPort) {
-    const { port1, port2 } = new MessageChannel();
-    register('./runner-loader.js', import.meta.url, { data: { port: port2 }, transferList: [port2] });
-    loaderPort = port1;
-  }
-  const ack = once(loaderPort, 'message');
-  loaderPort.ref();
-  try {
-    loaderPort.postMessage(active);
-    await ack;
-  } finally { loaderPort.unref(); }
-}
-
 async function collect(files, rootDir) {
   if (collected) throw new Error('The lightweight runner supports one run per process; start a new process to run again');
   collected = true;
@@ -359,13 +345,9 @@ async function collect(files, rootDir) {
 async function collectSpecs(files, roots) {
   try {
     specRoots = roots;
-    // Transformed TypeScript moves lines, so locations need its source map.
-    nodeModule.setSourceMapsSupport?.(true, { nodeModules: false, generatedCode: false });
-    await setLoaderActive(true);
     return await importSpecs(files);
   } finally {
     specRoots = undefined;
-    if (loaderPort) await setLoaderActive(false);
   }
 }
 
@@ -2112,7 +2094,7 @@ async function workerMain() {
   await withSignalCleanup(async shutdown => {
     applyEnv({ ...env, TEST_WORKER_INDEX: String(slot.workerIndex), TEST_PARALLEL_INDEX: String(slot.parallelIndex) });
     const before = { ...process.env };
-    const config = await decodeConfig(packed, setLoaderActive);
+    const config = await decodeConfig(packed);
     const roots = createSpecRoots(knownFiles, config.config.rootDir);
     const loaded = new Map();
     async function* loadedJobs() {
@@ -2152,7 +2134,7 @@ async function workerMain() {
 
 /** Runs tests and reports them. `error` is the first error outside any test, which the report also has. */
 export function runSuite(paths = [], options = {}) {
-  return withSignalCleanup(shutdown => run(paths, options, shutdown));
+  return withSignalCleanup(shutdown => run(paths, options, shutdown)).finally(() => configureLoader({ active: false }));
 }
 
 /** Merges the blob reports in `dir` into the reports of `reporter`, as `playwright merge-reports` does. */
@@ -2161,7 +2143,7 @@ export async function mergeReports(dir = '.', { config: configPath, reporter } =
   const stats = await stat(folder).catch(() => undefined);
   if (!stats) throw new Error('Directory does not exist: ' + folder);
   if (!stats.isDirectory()) throw new Error('"' + folder + '" is not a directory');
-  const loaded = configPath ? await loadConfig(configPath, setLoaderActive) : { config: {}, root: process.cwd() };
+  const loaded = configPath ? await loadConfig(configPath) : { config: {}, root: process.cwd() };
   const resolved = resolveConfig(loaded);
   const reporters = await createMergeReporters(resolved.configDir, reporter ?? resolved.config.reporter, path => importDefault(path, 'class'));
   const { createMergedReport } = await import('./reporters/merge.js');
@@ -2224,12 +2206,13 @@ async function planTests({ resolved, projects, files, filters, options, reporter
     const own = new Set(files.get(project));
     return discovered.filter(entry => own.has(entry.file) && wanted(entry) && !unwanted(entry));
   };
+  const affected = options.onlyChanged && await filesAffectedBy(await changedFiles(options.onlyChanged, resolved.configDir), known);
   const selected = new Map(projects.map(project => {
     const { name } = project.project;
     const wanted = options.grep === undefined ? () => true : titleFilter(options.grep, name, fileTitle, config.tags);
     const unwanted = options.grepInvert === undefined ? () => false : titleFilter(options.grepInvert, name, fileTitle, config.tags);
     return [project, casesOf(project).filter(entry => (!filters || filters.matchesTest(entry) || !configured && filters.matchesFile(entry.file))
-      && wanted(entry) && !unwanted(entry) && options.testFilters.every(filter => filter(entry, name)))];
+      && wanted(entry) && !unwanted(entry) && (!affected || affected.has(entry.file)) && options.testFilters.every(filter => filter(entry, name)))];
   }));
   const focused = [...selected.values()].flat().filter(entry => entry.focused);
   if (focused.length && config.forbidOnly) {
@@ -2268,7 +2251,7 @@ async function callScript(path, config) {
 }
 
 async function importDefault(path, kind) {
-  await setLoaderActive(true);
+  await configureLoader({ active: true });
   let value = await import(pathToFileURL(path).href);
   for (let depth = 0; depth < 2 && value && typeof value === 'object' && 'default' in value; depth++) value = value.default;
   if (typeof value !== 'function') throw new Error(relative(process.cwd(), path) + ': file must export a single ' + kind + '.');
@@ -2364,8 +2347,9 @@ async function run(paths, { config: configPath, list = false, lastFailed, lastFa
   project: selected, grep, grepInvert, shardWeights, durations = false, headless: cliHeadless, overrides: given = {}, workers, timeout,
   updateSnapshots, ignoreSnapshots, ...launch }, shutdown) {
   const overrides = { ...given, ...defined({ workers, timeout, updateSnapshots, ignoreSnapshots }) };
-  const loaded = await loadConfig(configPath, setLoaderActive);
+  const loaded = await loadConfig(configPath, overrides);
   const resolved = resolveConfig(loaded, overrides);
+  await applyLoaderSettings(resolved);
   resolved.repeatEach = overrides.repeatEach;
   if (noDeps) for (const project of resolved.projects) {
     Object.assign(project, { deps: [], teardown: undefined });
@@ -2439,7 +2423,7 @@ async function run(paths, { config: configPath, list = false, lastFailed, lastFa
       }
     }
     plan = await step(() => planTests({ resolved, projects, files, filters, reporter, configured: loaded.configured,
-      options: { grep, grepInvert, list, testFilters, lastFailedIds, shardWeights } }));
+      options: { grep, grepInvert, list, testFilters, lastFailedIds, shardWeights, onlyChanged } }));
     if (!(config.shard ? plan.count : plan.root.allTests().length) && !passWithNoTests && !onlyChanged && !testList && !testListInvert) {
       throw new Error('No tests found');
     }

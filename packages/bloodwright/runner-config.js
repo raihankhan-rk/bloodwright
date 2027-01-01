@@ -2,7 +2,6 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { execFile, spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { stat } from 'node:fs/promises';
-import Module, { createRequire } from 'node:module';
 import { createConnection } from 'node:net';
 import { availableParallelism } from 'node:os';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
@@ -11,6 +10,7 @@ import { pathToFileURL } from 'node:url';
 import { deserialize, serialize } from 'node:v8';
 import { operationTimeout, timeoutSignal } from './launcher.js';
 import { devices } from './runner-devices.js';
+import { configureLoader } from './runner-loader.js';
 import { defined } from './runner-options.js';
 import { reporterNames } from './runner-reporter.js';
 import { normalizeRetries } from './runner-suite.js';
@@ -38,7 +38,8 @@ export function defineConfig(...configs) {
   return result;
 }
 
-export async function loadConfig(explicit, setLoaderActive) {
+export async function loadConfig(explicit, { tsconfig } = {}) {
+  await configureLoader({ active: true, external: [], tsconfig });
   const entry = resolve(explicit ?? '.');
   const info = await stat(entry);
   let path = info.isDirectory() ? undefined : entry;
@@ -55,25 +56,14 @@ export async function loadConfig(explicit, setLoaderActive) {
     return { config: {}, root: entry, configured: false };
   }
   const url = pathToFileURL(path);
-  await setLoaderActive({ config: url.href });
-  try {
-    const { default: config } = await import(url.href);
-    if (!config || typeof config !== 'object' || Array.isArray(config)) throw new TypeError('Playwright config must export an object');
-    return { config, root: dirname(path), path, configured: true };
-  } finally {
-    await setLoaderActive(false);
-  }
+  let config = await import(url.href);
+  for (let depth = 0; depth < 2 && config && typeof config === 'object' && 'default' in config; depth++) config = config.default;
+  if (!config || typeof config !== 'object' || Array.isArray(config)) throw new TypeError('Playwright config must export an object');
+  return { config, root: dirname(path), path, configured: true };
 }
 
-export function loadCommonJSConfig(path) {
-  const require = Module.prototype.require;
-  Module.prototype.require = function (specifier) {
-    if (specifier === '@playwright/test' || specifier === 'bloodwright-core/test') return { defineConfig, devices };
-    return require.apply(this, arguments);
-  };
-  try { return createRequire(path)(path); }
-  finally { Module.prototype.require = require; }
-}
+/** Loads specs with the `tsconfig` and `build.external` of the config. */
+export const applyLoaderSettings = ({ tsconfig, build }) => configureLoader({ active: true, tsconfig, external: build?.external ?? [] });
 
 const first = (...values) => values.find(value => value !== undefined);
 
@@ -239,10 +229,14 @@ export function encodeConfig(given, overrides) {
   const packed = isPlainData(resolved) ? { resolved } : { path: resolved.path, overrides, metadata: resolved.config.metadata };
   return serialize(packed).toString('base64');
 }
-export async function decodeConfig(text, setLoaderActive) {
+export async function decodeConfig(text) {
   const { resolved, path, overrides, metadata } = deserialize(Buffer.from(text, 'base64'));
-  if (resolved) return resolved;
-  const again = resolveConfig(await loadConfig(path, setLoaderActive), overrides);
+  if (resolved) {
+    await applyLoaderSettings(resolved);
+    return resolved;
+  }
+  const again = resolveConfig(await loadConfig(path, overrides), overrides);
+  await applyLoaderSettings(again);
   Object.assign(again.config, { metadata });
   return again;
 }

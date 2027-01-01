@@ -2,6 +2,7 @@
 // Copyright (c) Microsoft Corporation. Licensed under the Apache License, Version 2.0.
 import { execFile } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
 
 const separator = '---786eec917292---';
 const diffLimit = 100_000;
@@ -80,4 +81,22 @@ export async function addGitInfo(metadata, { commit, diff: wantsDiff } = {}, cwd
     const changes = await diff(cwd, ci);
     if (changes) metadata.gitDiff = changes;
   }
+}
+
+/** The paths of the files that differ from `base`, and of the untracked ones. */
+export async function changedFiles(base, folder) {
+  const list = (args, separator) => new Promise((done, fail) => execFile('git', args, { cwd: folder, maxBuffer: 1 << 30 }, (error, stdout, stderr) => {
+    if (!error) return done(stdout.split(separator).filter(Boolean));
+    fail(Object.assign(new Error(['Cannot detect changed files for --only-changed mode:', 'git ' + args.join(' '), '', stdout, stderr].join('\n')), { stderr }));
+  }));
+  const untracked = await list(['ls-files', '--others', '--exclude-standard', '-z'], '\0');
+  const [root] = await list(['rev-parse', '--show-toplevel'], '\n');
+  const changed = await list(['diff', base, '--name-only', '-z'], '\0').catch(async error => {
+    if (error.stderr.includes('unknown revision') && (await list(['rev-parse', '--is-shallow-repository'], '\n'))[0] === 'true') {
+      throw new Error("The repository is a shallow clone and does not have '" + base + "' available locally.\n"
+        + 'Note that GitHub Actions checkout is shallow by default: https://github.com/actions/checkout');
+    }
+    throw error;
+  });
+  return [...untracked.map(file => join(folder, file)), ...changed.map(file => join(root, file))];
 }

@@ -670,6 +670,15 @@ const networkEvents = new Set(['request', 'response', 'requestfinished', 'reques
 
 // A recycled page keeps its emulation, so a context with one of these gets a page of its own.
 const ownPageOptions = ['storageState', 'extraHTTPHeaders', 'geolocation', 'permissions', 'httpCredentials', 'proxy'];
+// Playwright applies these again to a page it reuses. A change in any other context option needs a new context.
+const reappliedOptions = new Set(['colorScheme', 'forcedColors', 'reducedMotion', 'contrast', 'screen', 'userAgent', 'viewport', 'testIdAttribute',
+  'timeout', 'actionTimeout', 'navigationTimeout', 'contextOptions', ...workerBuiltIns]);
+const canReuseOptions = options => Boolean(options.reuseContext) && !options.clientCertificates?.length && !options.recordHar;
+// A Playwright server applies the options it got to popups itself, so there none of them may change.
+const sameReuseOptions = ({ pageOptions, remote }, options) => {
+  const fixed = options => Object.fromEntries(Object.entries(defined(options)).filter(([key]) => remote || !reappliedOptions.has(key)));
+  return isDeepStrictEqual(fixed(pageOptions), fixed(options));
+};
 const canRecycleOptions = options => ownPageOptions.every(key => options[key] === undefined) && options.javaScriptEnabled !== false
   && !options.clientCertificates?.length && !options.recordHar && !options.ignoreHTTPSErrors && !options.offline && !options.bypassCSP && options.serviceWorkers !== 'block';
 
@@ -729,6 +738,11 @@ async function createRunnerContext(client, browserValue, settings, activeDownloa
   const storageOrigins = () => new Set([...restoredOrigins, ...[...pages].flatMap(page => page.sessionInfo().origins)]);
   // Reading and restoring storage needs scripts.
   const createStoragePage = () => Page.create(client, browserContextId, { ...settings, ...(tunnel && { ignoreHTTPSErrors: true }), javaScriptEnabled: true }, getScope);
+  const closeServices = () => {
+    serviceWorkers.close();
+    activeDownloads.delete(downloads);
+    return downloads.close();
+  };
   const assertOpen = () => { if (closing) throw new Error(closedMessage(closeReason)); };
   function adopt(page) {
     if (settings.slowMo || settings.logger) observePage(page);
@@ -808,8 +822,9 @@ async function createRunnerContext(client, browserValue, settings, activeDownloa
       assertOpen();
       if (ownsPage && opened) throw new Error('Please use browser.newContext()');
       const first = opened++ === 0;
-      const page = first && slot
-        ? Page.fromSession(client, slot.targetId, slot.sessionId, frameId, pageSettings, getScope, routes,
+      const page = first && slot?.reuse
+        ? await Page.open(client, slot, pageSettings, getScope, routes)
+        : first && slot ? Page.fromSession(client, slot.targetId, slot.sessionId, frameId, pageSettings, getScope, routes,
           slot.motionEv, slot.motionPromise, slot.isoWorld, slot.isoInstalled)
         : await Page.create(client, browserContextId, pageSettings, getScope, routes, ownsPage ? () => context.close() : undefined);
       if (first) primary = page;
@@ -823,14 +838,13 @@ async function createRunnerContext(client, browserValue, settings, activeDownloa
         await page.close().catch(() => {});
         throw error;
       }
-      context.emit('page', page);
+      if (!(first && slot?.reuse)) context.emit('page', page);
       return page;
     },
     async newCDPSession(target) {
       if (!(target instanceof Page) && !(target instanceof Frame)) throw new Error('browserContext.newCDPSession: page: expected Page or Frame');
       assertOpen();
-      // What the session changes stays on the page. With reuseContext, the next test gets that page, as in Playwright.
-      if (!settings.reuseContext) touched = true;
+      touched = true;
       const session = await CDPSession.attach(client, target instanceof Page ? target.targetId : await target.ownTargetId());
       sessions.add(session);
       session.once('close', () => sessions.delete(session));
@@ -982,10 +996,8 @@ async function createRunnerContext(client, browserValue, settings, activeDownloa
           if (harError) throw harError;
         } finally {
           targets.unwatch(browserContextId);
-          serviceWorkers.close();
-          activeDownloads.delete(downloads);
           tunnel?.close();
-          try { await downloads.close(); }
+          try { await closeServices(); }
           finally {
             onClosed?.(context);
             context.emit('close', context);
@@ -1038,8 +1050,29 @@ async function createRunnerContext(client, browserValue, settings, activeDownloa
       throw error;
     }
   }
-  return { context, browserContextId, client, remote, getPrimary: () => primary,
-    releaseSessions: () => { for (const session of sessions) session.release(); },
+  // A reused context has its page from the start, as in Playwright.
+  if (slot?.reuse) await context.newPage();
+  return { context, browserContextId, client, remote,
+    canReuse: () => !closing && canReuseOptions(settings) && livePages().length > 0,
+    /** Ends this context but keeps its first page, and returns that page reset for the next context. */
+    reuse() {
+      const origins = [...storageOrigins()];
+      const [{ targetId }] = livePages();
+      const pageSessions = livePages().map(page => page.sessionInfo().sessionId);
+      for (const page of pages) page.dispose();
+      for (const session of sessions) session.release();
+      // Pages that open from now on belong to no test.
+      targets.watch(browserContextId, () => {});
+      const ended = (async () => {
+        await requestContext?.dispose();
+        await closeServices();
+        await remote?.reset();
+      })();
+      closing = ended;
+      const session = ended.then(() => Page.resetForReuse(client, browserContextId, targetId, pageSessions, origins));
+      return { targetId, session, ready: session.then(() => ({})) };
+    },
+    getPrimary: () => primary,
     canRecycle: () => !closing && canRecycleOptions(settings) && !geolocation && opened === 1 && !requestContext && !touched && !scripts.size && !grantedPermissions.size && offline === undefined
       && Boolean(primary?.isRecyclable()) && primary.routing.errors.length === 0 };
 }
@@ -1418,7 +1451,7 @@ async function executeWorker(jobs, options, slot, shutdown, report, shared) {
     function getContext(browserFixture) {
       return opening ??= runtime.getStore().withoutDeadline(() => runtime.exit(async () => {
         shutdown.signal.throwIfAborted();
-        const recyclableOpts = canRecycleOptions(pageOptions);
+        const recyclableOpts = canRecycleOptions(pageOptions) || canReuseOptions(pageOptions);
         const isConnected = target.connectOptions && browserFixture === await target.connection;
         if ((isConnected || browserFixture === browserFor(target)) && recyclableOpts) {
           fixtureBrowser = browserFixture;
@@ -1430,7 +1463,9 @@ async function executeWorker(jobs, options, slot, shutdown, report, shared) {
           };
           const slot = recycled;
           recycled = null;
-          if (slot && slot.target === target && Boolean(slot.pageOptions.reuseContext) === Boolean(pageOptions.reuseContext) && sameEmulationOptions(slot.pageOptions, pageOptions)) {
+          const fits = slot && slot.target === target && (slot.reuse ? sameReuseOptions(slot, pageOptions)
+            : !pageOptions.reuseContext && sameEmulationOptions(slot.pageOptions, pageOptions));
+          if (fits) {
             try {
               return await open({ slot });
             } catch {
@@ -1489,7 +1524,7 @@ async function executeWorker(jobs, options, slot, shutdown, report, shared) {
             return { instance: base, value: base };
           }
           const { value } = await resolveFixture('context', fixtures, chain);
-          page ??= await runtime.getStore().withoutDeadline(() => runtime.exit(() => value.newPage()));
+          page ??= pageOptions.reuseContext && value.pages()[0] || await runtime.getStore().withoutDeadline(() => runtime.exit(() => value.newPage()));
           return { instance: page, value: page };
         }
         if (previous?.name === name) {
@@ -1564,15 +1599,21 @@ async function executeWorker(jobs, options, slot, shutdown, report, shared) {
       async close(errors, slot) {
         await tearDown(instances, errors, slot, testTimeout(' while tearing down fixtures'), info);
         await opening?.catch(() => {});
-        if (errors.length === 0 && info.status === 'passed' && !shutdown.signal.aborted && managedContext?.canRecycle() && !recycled) {
+        if (errors.length === 0 && ['skipped', info.expectedStatus].includes(info.status) && !shutdown.signal.aborted && managedContext?.canReuse() && !recycled) {
+          fixtureBrowser.contextReleased(managedContext.context);
+          const slot = managedContext.reuse();
+          void slot.ready.catch(() => {});
+          recycled = { ...slot, reuse: true, browserContextId: managedContext.browserContextId, client: managedContext.client, remote: managedContext.remote, target, pageOptions };
+          return;
+        }
+        if (!pageOptions.reuseContext && errors.length === 0 && info.status === 'passed' && !shutdown.signal.aborted && managedContext?.canRecycle() && !recycled) {
           const primary = managedContext.getPrimary();
           const desc = primary.recycleDescriptor();
           primary.dispose();
-          managedContext.releaseSessions();
           fixtureBrowser.contextReleased(managedContext.context);
           const ready = Page.resetForRecycle(
             managedContext.client, managedContext.browserContextId,
-            desc.targetId, desc.sessionId, desc.frameId, desc.origins, { keepName: Boolean(pageOptions.reuseContext) },
+            desc.targetId, desc.sessionId, desc.frameId, desc.origins,
           );
           void ready.catch(() => {});
           recycled = {

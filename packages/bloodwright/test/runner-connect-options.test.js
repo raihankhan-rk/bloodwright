@@ -84,6 +84,32 @@ const files = {
       });
     }
   `,
+  'leftovers.spec.mjs': `
+    import { createServer } from 'node:http';
+    import { test, expect } from '@playwright/test';
+    test.use({ reuseContext: true });
+    let site, kept;
+    test.beforeAll(async () => {
+      site = createServer((request, response) => response.writeHead(200, { 'content-type': 'text/html' })
+        .end('<script>window.seen = [window.early ?? "late", navigator.onLine, ' + JSON.stringify(request.headers['x-left'] ?? 'none') + ']</script>'));
+      await new Promise(resolve => site.listen(0, resolve));
+    });
+    test.afterAll(() => site.close());
+    for (let n = 0; n < 6; n++) {
+      test('popups see nothing of the previous test ' + n, async ({ context, page }) => {
+        const session = await context.newCDPSession(page);
+        const { targetId } = (await session.send('Target.getTargetInfo')).targetInfo;
+        expect(targetId).toBe(kept ??= targetId);
+        await page.goto('http://localhost:' + site.address().port);
+        const [popup] = await Promise.all([context.waitForEvent('page'), page.evaluate(() => void window.open('/'))]);
+        expect(await (await popup.waitForFunction(() => window.seen)).jsonValue()).toEqual(['late', true, 'none']);
+        await context.addInitScript(() => { window.early = 'early'; });
+        await context.setExtraHTTPHeaders({ 'x-left': '1' });
+        await context.setGeolocation({ latitude: 1, longitude: 1 });
+        await context.setOffline(true);
+      });
+    }
+  `,
   'describe.spec.mjs': `
     import { test } from '@playwright/test';
     test.describe('group', () => {
@@ -118,6 +144,10 @@ for (const [tool, browserType, cli] of tools) {
     t.after(() => playwrightServer.close());
     for (const [spec, passed] of [['config', 2], ['reuse', 3], ['popups', 12]]) {
       assert.match((await run(spec + '.spec.mjs', { ENDPOINT: playwrightServer.wsEndpoint() })).stdout, new RegExp('\\b' + passed + ' passed'));
+    }
+    // Playwright carries the headers and offline mode over.
+    if (tool === 'Bloodwright') {
+      for (const ENDPOINT of [endpoint, playwrightServer.wsEndpoint()]) assert.match((await run('leftovers.spec.mjs', { ENDPOINT })).stdout, /6 passed/);
     }
     await assert.rejects(run('config.spec.mjs', { ENDPOINT: 'ws://localhost:1/' }), /2 failed/);
     await assert.rejects(run('describe.spec.mjs'), /Cannot use\(\{ connectOptions \}\) in a describe group, because it forces a new worker/);

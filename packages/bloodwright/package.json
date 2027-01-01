@@ -99,6 +99,7 @@
     "runner-certificates.js",
     "runner-har.js",
     "runner-tracing.js",
+    "runner-artifacts.js",
     "runner-har-router.js",
     "runner-location.js",
     "runner-observe.js",

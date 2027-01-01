@@ -114,7 +114,7 @@ test('use, context and launch options without an effect are rejected, or warn wh
   assert.deepEqual(check({ contextOptions: { recordVideo: { dir: 'a' } } }), []);
   assert.doesNotThrow(() => checkContextOptions({ recordVideo: { dir: 'a' } }));
   assert.deepEqual(check({ browserName: 'chromium', actionTimeout: 0, trace: 'off', acceptDownloads: true, contextOptions: { bypassCSP: false } }), []);
-  assert.deepEqual(check({ trace: 'on', screenshot: 'on', launchOptions: { tracesDir: 'a' } }), ['use.screenshot', 'use.trace', 'use.launchOptions.tracesDir']);
+  assert.deepEqual(check({ trace: 'on', screenshot: 'on', launchOptions: { tracesDir: 'a' } }), ['use.launchOptions.tracesDir']);
 
   const dir = await fixture(t, {
     'playwright.config.mjs': 'export default {};',
@@ -127,7 +127,7 @@ test('use, context and launch options without an effect are rejected, or warn wh
   });
   const { stdout, stderr } = await run(dir, 'a.spec.mjs');
   assert.match(stdout, /1 passed, 0 failed/);
-  assert.match(stderr, /ignores this test\.use\(\) option: trace/);
+  assert.doesNotMatch(stderr, /ignores this test\.use\(\) option: trace/);
   await assert.rejects(run(dir, 'b.spec.mjs'), /Unsupported lightweight runner fixture option: browserName/);
 });
 

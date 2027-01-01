@@ -15,6 +15,7 @@ import { connectDirect } from 'bloodwright-core';
 import { ensureDaemon, getDaemonStatus, sendDaemonRequest, startDaemonServer, stopDaemon } from 'bloodwright-core/daemon';
 import { batchRequestTimeout } from '../cli-timeout.js';
 import { launchBrowser, linuxGroupHasLiveProcesses, trackedProfileEnv } from '../launcher.js';
+import { pauseStorage } from './fixtures/pause-storage.js';
 
 const exec = promisify(execFile);
 const cliPath = fileURLToPath(new URL('../cli.js', import.meta.url));
@@ -467,6 +468,7 @@ test('persists a CLI profile and names click blockers unless forced', live, asyn
     await assert.rejects(cli('click', 'button'), /Cannot click target: obscured by div#cookie-banner\.modal-overlay/);
     assert.equal(await cli('click', 'button', '--force'), 'ok');
     assert.equal(await cli('eval', 'document.querySelector("#cookie-banner").dataset.clicked'), 'yes');
+    await pauseStorage(profile);
     await cli('close');
     assert.equal((await stat(profile)).isDirectory(), true);
 

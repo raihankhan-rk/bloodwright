@@ -17,7 +17,7 @@ const onPath = command => command.includes('/') ? command
   : process.env.PATH.split(delimiter).map(dir => join(dir, command)).find(existsSync) ?? command;
 
 /** Runs one spec on Playwright Test and on `bloodwright test` in the same Chrome, and requires both to pass. */
-export async function passesOnBothTools(t, source, chrome) {
+export async function passesOnBothTools(t, source, chrome, use) {
   const executablePath = onPath(chrome);
   // Inside the package, so that Playwright Test can resolve '@playwright/test'.
   const dir = await mkdtemp(join(packageDir, 'test', '.both-tools-'));
@@ -26,7 +26,7 @@ export async function passesOnBothTools(t, source, chrome) {
   delete env.NODE_TEST_CONTEXT;
   await writeFile(join(dir, 'both.spec.mjs'), source);
   await writeFile(join(dir, 'config.mjs'), 'export default ' + JSON.stringify({
-    testDir: '.', timeout: 15_000, workers: 1, use: { headless: true, launchOptions: { executablePath } },
+    testDir: '.', timeout: 15_000, workers: 1, use: { ...use, headless: true, launchOptions: { executablePath } },
   }) + ';\n');
   for (const [name, args] of [
     ['Playwright', [playwright, 'test', '-c', 'config.mjs', '--reporter=line', '--output=' + join(dir, 'results')]],

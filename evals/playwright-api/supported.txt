@@ -177,6 +177,7 @@ CLI.--ignore-snapshots
 CLI.--last-failed
 CLI.--max-failures
 CLI.--no-deps
+CLI.--only-changed
 CLI.--output
 CLI.--pass-with-no-tests
 CLI.--project
@@ -188,6 +189,7 @@ CLI.--shard
 CLI.--shuffle
 CLI.--test-list
 CLI.--timeout
+CLI.--tsconfig
 CLI.--update-snapshots
 CLI.--workers
 CLI.-x
@@ -435,8 +437,12 @@ LaunchOptions.proxy
 LaunchOptions.slowMo
 LaunchOptions.timeout
 LaunchOptions.tracesDir
+Loader.cjs-require
 Loader.import-playwright
+Loader.json-import
+Loader.jsx-type-module-js
 Loader.namespace-enum
+Loader.ts-decorators
 Loader.ts-extensionless
 Loader.ts-index-dir
 Loader.ts-param-props
@@ -771,6 +777,7 @@ Suite.titlePath
 TestCase.ok
 TestCase.outcome
 TestCase.titlePath
+TestConfig.build
 TestConfig.captureGitInfo
 TestConfig.expect
 TestConfig.failOnFlakyTests
@@ -801,6 +808,7 @@ TestConfig.testDir
 TestConfig.testIgnore
 TestConfig.testMatch
 TestConfig.timeout
+TestConfig.tsconfig
 TestConfig.updateSnapshots
 TestConfig.updateSourceMethod
 TestConfig.webServer

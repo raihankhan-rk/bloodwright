@@ -1,12 +1,14 @@
 # Playwright API coverage
 
-This measures `bloodwright test`, the standalone runner that works without Playwright, at commit `dfdecc9` against Playwright `1.66.1`. That commit is newer than the `0.7.1` release and has runner APIs the release lacks. It does not measure the `bloodwright-core/compat` and `bloodwright-core/test` adapters, which run on an installed Playwright.
+This measures `bloodwright test`, the standalone runner that works without Playwright, on `main` at commit `dfdecc9` against Playwright `1.66.1`. `main` can have runner APIs that the latest npm release lacks. It does not measure the `bloodwright-core/compat` and `bloodwright-core/test` adapters, which run on an installed Playwright.
 
 **Of 1,010 public APIs and behaviors checked, Bloodwright supports 272, partly supports 89, and lacks 649.**
 
-On Playwright's own page tests, 512 of the 2,440 that pass on stock Playwright pass on Bloodwright (21%).
+On Playwright's own page tests, run at commit dfdecc9, 512 of the 2,440 that pass on stock Playwright pass on Bloodwright (21%).
 
 ## Counts by area
+
+<!-- counts:start -->
 
 | Area | Supported | Partial | Missing | Total |
 |---|---:|---:|---:|---:|
@@ -21,9 +23,43 @@ On Playwright's own page tests, 512 of the 2,440 that pass on stock Playwright p
 | CLI and reporters | 3 | 1 | 53 | 57 |
 | **Total** | **272** | **89** | **649** | **1010** |
 
-Many entries are missing because one parent is missing: `Frame` (60 entries) and `ElementHandle` (37) have no usable entry point, so they weigh more in the count than in real suites.
+<!-- counts:end -->
+
+When a parent such as `Frame` (60 entries) or `ElementHandle` (37) has no usable entry point, all its members count as missing, so they weigh more in the count than in real suites.
+
+## Run the checks
+
+You need Node.js 22.12 or later, `openssl`, and Chrome or Chromium. From the repository root:
+
+```sh
+npm ci --ignore-scripts --prefix packages/bloodwright
+(cd packages/bloodwright && npx playwright install ffmpeg)
+node evals/playwright-api/run.mjs --strict
+```
+
+This runs the same checks on stock Playwright and on Bloodwright, and prints the share of the mapped APIs that Bloodwright fully supports. With `--strict` it exits 1 if an API in [supported.txt](supported.txt) regressed, or if a check fails on stock Playwright and so proves nothing. Failed checks that matter for that decision run up to three times.
+
+- **One API:** `--only Locator.click` runs the checks whose id contains that text and prints each result.
+- **Another commit:** `--ref dfdecc9` checks Bloodwright as it was at that commit. It reproduces the first published counts: 272 supported, 89 partial, 649 missing.
+- **Faster:** `--engine bloodwright` skips stock Playwright.
+
+## Add a newly supported API
+
+1. Implement it, then run its checks with `--only`. All of them must pass.
+2. Add checks for behavior the existing ones miss. Each check must also pass on stock Playwright.
+
+Do not edit the counts or `supported.txt`. After a merge, CI on `main` adds newly supported APIs to `supported.txt` and rewrites the counts in this report, the READMEs and the migration guide, so parallel pull requests do not conflict. If an API should no longer count as supported, remove its line from `supported.txt` in the same pull request.
+
+Checks live in two places. Any new file in either is picked up, so a new file also avoids conflicts:
+
+- [checks](checks): page-level checks, `P('Class.member#aspect', async ({ page, context, browser, S }) => { ... })`, where `S` is the address of the fixture server.
+- [projects](projects): checks that run a small test project through the command line, for test declarations, config, CLI flags and reporters.
+
+The id before `#` must be in [apis.json](apis.json), the list of the mapped APIs.
 
 ## Gaps most likely to break real suites
+
+This section and the next describe commit dfdecc9. Later commits close some of these gaps; the list of [every API](#every-api) is current.
 
 | # | Gap | What happens today |
 |---|---|---|
@@ -81,21 +117,16 @@ The tests in Playwright's `tests/page` were bundled outside its repository. Of 2
 
 ## How each API was checked
 
-- **Supported** means every check passed, **partial** means some did, **missing** means none did. Each of the 1,482 checks passes on stock Playwright 1.66.1 in the same Chrome 156.
-- **Reviewed by hand:** where a failure came from a missing neighbor API, or an option was only accepted, a separate check or a reading of the code corrected the result.
-- **Not run:** 49 of the missing entries follow from a missing parent or from the code never reading the option.
-- **Only `signal`:** 18 partial entries fail on nothing but the `signal` option, or on that and default strictness.
+- **Supported** means every check passes, **partial** means some do, **missing** means none do.
+- **No check yet:** `ConnectOverCDPOptions.isLocal` counts as missing until someone finds an effect that a check can see.
+- **Signature only:** a few checks for interactive or rare APIs, such as `Debugger.next`, only prove that the method exists.
 - **Left out of the counts:** Android and Electron methods, plain data fields and the single device names.
 
-## Evidence
-
-- [probes](probes): one line per check, for stock Playwright (`pw*.ndjson`) and Bloodwright (`bw*.ndjson`), plus Bloodwright's results on Playwright's page tests (`page-tests-bw.ndjson`).
-- [classify.py](classify.py): turns the probe results into the counts above, including the manual corrections. Run `python3 classify.py` in this directory.
-- [lib](lib), [alt](alt), [runner.mjs](runner.mjs) and [page-tests](page-tests): the checks themselves. Their shell scripts use the paths of the original machine.
-
-The stock Playwright output for the page tests was not kept. The 512 passes can be recounted from `page-tests-bw.ndjson`; the 2,440 baseline and the split of the other results cannot.
+The [page-tests](page-tests) directory holds the scripts for the cross-check above, which use the paths of the original machine, and Bloodwright's results. The stock Playwright output was not kept. The 512 passes can be recounted from `results-dfdecc9.ndjson`; the 2,440 baseline and the split of the other results cannot.
 
 ## Every API
+
+<!-- apis:start -->
 
 ### Missing (649)
 
@@ -297,3 +328,5 @@ The stock Playwright output for the page tests was not kept. The 512 passes can 
 - **CLI:** `--grep`, `--timeout`, `--project`
 - **Loader:** `ts-extensionless`, `ts-index-dir`, `ts-param-props`, `namespace-enum`, `type-import`, `import-playwright`
 - **Isolation:** `timeout-pending-action`, `leaked-context`
+
+<!-- apis:end -->

@@ -6,7 +6,7 @@ def walk(s,f):
         t=sp['tests'][0]; pw[(f,sp['title'])]=t['status'] if t['status']!='skipped' and t['results'] and t['results'][0]['status']!='skipped' else 'skipped'
 for s in j['suites']: walk(s,os.path.basename(s['file']).replace('.spec.mjs',''))
 b={}
-for l in open('bw.ndjson'):
+for l in open('results-dfdecc9.ndjson'):
     d=json.loads(l); k=(d['f'],d['t'])
     if d['s']!='start' or k not in b: b[k]=d
 print('stock',collections.Counter(pw.values()),len(pw))

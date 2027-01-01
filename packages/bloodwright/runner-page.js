@@ -1451,6 +1451,7 @@ export class Page extends DirectPage {
   #extraHeaders;
   #opener;
   #coverage;
+  #picker;
 
   constructor(client, targetId, options, getScope, contextRoutes) {
     super(client, targetId);
@@ -1952,6 +1953,17 @@ export class Page extends DirectPage {
     await this.context().debugger.pauseCall();
   }
   get webmcp() { return new WebMCP(this); }
+  /** Playwright's highlight and element picker code is large, so it loads on first use. */
+  async picker() {
+    this.#tainted = true;
+    this.#picker ??= import('./runner-picker.js').then(({ Picker }) => new Picker(this, () => ({
+      testIdAttribute, engines: [...customEngines].map(([name, { source }]) => ({ name, source })),
+    })));
+    return this.#picker;
+  }
+  async pickLocator() { return this.locator(await (await this.picker()).pick()); }
+  async cancelPickLocator() { await (await this.#picker)?.cancel(); }
+  async hideHighlight() { await (await this.#picker)?.clear(); }
   async requestGC() { await this.send('HeapProfiler.collectGarbage'); }
 
   async clearCache() { await this.send('Network.clearBrowserCache'); }
@@ -2587,6 +2599,14 @@ export class Locator {
       await this.page.release(objectId, sessionId);
     }
   }
+  async highlight({ style } = {}) {
+    const css = typeof style !== 'object' ? style : Object.entries(style)
+      .map(([key, value]) => (key.startsWith('--') ? key : key.replace(/[A-Z]/g, letter => '-' + letter.toLowerCase())) + ': ' + value).join('; ');
+    await (await this.page.picker()).highlight(this, css);
+    const dispose = () => this.hideHighlight();
+    return { dispose, [Symbol.asyncDispose]: dispose };
+  }
+  async hideHighlight() { await (await this.page.picker()).unhighlight(this); }
   hover(options) { return this.#step('hover', step => this.#click('hover', undefined, options, step)); }
   focus(options) {
     return this.#step('focus', async step => { await this.#find('focus', undefined, options, step); });

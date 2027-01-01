@@ -3,9 +3,12 @@ export function hasFrameSelector(selectors) {
   return selectors.some(s => s.kind === 'frame' || s.kind === 'element' || (s.kind === 'or' && hasFrameSelector(s.query)));
 }
 
-function isTransientFrameError(error) {
+export function isTransientFrameError(error) {
   return /Could not find object with given id|Cannot find context with|Execution context was destroyed|No frame for given id|Frame with the given id|Ref frame is no longer attached|Session with given id not found|Target closed/i.test(error?.message ?? '');
 }
+
+// Operations that answer with one item for each element.
+const listOperations = new Set(['texts', 'expect-all']);
 
 /** What a handle gives once a navigation has replaced the document of its element. */
 function staleElement(operation, { selectors, readKey }) {
@@ -17,7 +20,7 @@ function staleElement(operation, { selectors, readKey }) {
 function emptyResult(operation, returnByValue) {
   if (!returnByValue) return { value: 0 };
   if (operation === 'count') return 0;
-  if (operation === 'texts' || operation === 'classes') return [];
+  if (listOperations.has(operation)) return [];
   if (operation === 'state') return { count: 0, visible: false };
   return { count: 0 };
 }
@@ -134,7 +137,7 @@ function splitFrameSegments(selectors) {
 }
 
 export async function inspectAcrossFrames(page, args, { returnByValue = true, userGesture = true, mainWorld = false }, helpers) {
-  const { inspectSource, decode, thrown, needsEngines, installEngines } = helpers;
+  const { source, decode, thrown, needsEngines, installEngines } = helpers;
   const toRelease = [];
 
   async function resolveContextId(frameCtx, wantMainWorld) {
@@ -174,10 +177,10 @@ export async function inspectAcrossFrames(page, args, { returnByValue = true, us
     const contextId = element ? undefined : await resolveContextId(frameCtx, mainWorld || !byValue);
     const call = prepare => {
       const options = { awaitPromise: true, returnByValue: byValue, userGesture: gesture };
-      const source = '{ const inspect = ' + inspectSource + ';' + prepare + 'return inspect(' + JSON.stringify(payload) + ', this); }';
+      const body = '{ const inspect = ' + source.script + ';' + prepare + 'return inspect(' + JSON.stringify(payload) + ', this); }';
       return element
-        ? page.sendTo(element.sessionId, 'Runtime.callFunctionOn', { ...options, objectId: element.objectId, functionDeclaration: 'function () ' + source })
-        : page.sendTo(frameCtx.sessionId, 'Runtime.evaluate', { ...options, expression: '(() => ' + source + ')()', ...(contextId !== undefined && { contextId }) });
+        ? page.sendTo(element.sessionId, 'Runtime.callFunctionOn', { ...options, objectId: element.objectId, functionDeclaration: 'function () ' + body })
+        : page.sendTo(frameCtx.sessionId, 'Runtime.evaluate', { ...options, expression: '(() => ' + body + ')()', ...(contextId !== undefined && { contextId }) });
     };
     let response;
     try { response = await call(''); }
@@ -358,9 +361,9 @@ export async function inspectAcrossFrames(page, args, { returnByValue = true, us
           .catch(error => { if (isTransientFrameError(error)) return 0; throw error; })));
       return counts.reduce((sum, n) => sum + n, 0);
     }
-    if (operation === 'texts' || operation === 'classes') {
+    if (listOperations.has(operation)) {
       const parts = await Promise.all(frames.map(f =>
-        evalInspect(f, { selectors: tail, operation }, { byValue: true, gesture: false })
+        evalInspect(f, { ...extraArgs, selectors: tail, operation }, { byValue: true, gesture: false })
           .catch(error => { if (isTransientFrameError(error)) return []; throw error; })));
       return parts.flat();
     }
@@ -421,8 +424,8 @@ export async function inspectAcrossFrames(page, args, { returnByValue = true, us
           const counts = await Promise.all(branches.map(b => runBranch(b, 'count', {}, { returnByValue: true, userGesture: false })));
           return counts.reduce((sum, n) => sum + n, 0);
         }
-        if (operation === 'texts' || operation === 'classes') {
-          const parts = await Promise.all(branches.map(b => runBranch(b, operation, {}, { returnByValue: true, userGesture: false })));
+        if (listOperations.has(operation)) {
+          const parts = await Promise.all(branches.map(b => runBranch(b, operation, extraArgs, { returnByValue: true, userGesture: false })));
           return parts.flat();
         }
         if (operation === 'state') {

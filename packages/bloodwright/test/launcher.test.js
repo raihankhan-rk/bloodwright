@@ -9,10 +9,12 @@ import { join, relative } from 'node:path';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
+import { setFlagsFromString } from 'node:v8';
+import { runInNewContext } from 'node:vm';
 import { chromium, devices } from 'bloodwright-core/compat';
 import { CDPClient, connectDirect, launchDirect } from 'bloodwright-core/direct';
 import { launch } from '../launch.js';
-import { browserEnvironment, discoverBrowser, launchArgs, launchBrowser, linuxGroupHasLiveProcesses } from '../launcher.js';
+import { browserEnvironment, discoverBrowser, launchArgs, launchBrowser, linuxGroupHasLiveProcesses, timeoutSignal } from '../launcher.js';
 import { pauseStorage } from './fixtures/pause-storage.js';
 
 const executablePath = process.env.BLOODWRIGHT_TEST_CHROME;
@@ -693,4 +695,19 @@ server.listen(0, '127.0.0.1', () => {
     launchDirect({ executablePath: shim, engine: 'blood', transport: 'pipe', timeout: 5_000 }),
     /CDP pipe/,
   );
+});
+
+test('a timeout combined with other signals still fires after garbage collection', async () => {
+  setFlagsFromString('--expose-gc');
+  const collect = runInNewContext('gc');
+  const lifetime = new AbortController();
+  let reason;
+  (() => {
+    const signal = AbortSignal.any([lifetime.signal, timeoutSignal(200)]);
+    signal.addEventListener('abort', () => { reason = signal.reason; }, { once: true });
+  })();
+  await delay(20);
+  collect();
+  await delay(400);
+  assert.equal(reason?.name, 'TimeoutError');
 });

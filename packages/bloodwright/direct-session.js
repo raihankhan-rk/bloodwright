@@ -2,7 +2,7 @@ import { EventEmitter } from 'node:events';
 import { writeFile } from 'node:fs/promises';
 import { setTimeout as delay } from 'node:timers/promises';
 import { launchDirect } from './direct.js';
-import { operationTimeout } from './launcher.js';
+import { operationTimeout, timeoutSignal } from './launcher.js';
 
 const typingBatch = 64;
 const rejectedNavigation = /^net::ERR_(?:NAME_NOT_RESOLVED|CONNECTION_REFUSED|ADDRESS_UNREACHABLE|INTERNET_DISCONNECTED|INVALID_URL|BLOCKED_BY_CLIENT|(?:CERT|SSL)_[A-Z0-9_]+)$/;
@@ -491,7 +491,7 @@ export class DirectPage extends EventEmitter {
     const milliseconds = operationTimeout(timeout);
     await this.attach();
     const signal = milliseconds
-      ? AbortSignal.any([this.#lifetime.signal, AbortSignal.timeout(milliseconds)])
+      ? AbortSignal.any([this.#lifetime.signal, timeoutSignal(milliseconds)])
       : this.#lifetime.signal;
     let matches = () => false;
     const commits = [];

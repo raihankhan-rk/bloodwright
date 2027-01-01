@@ -1,7 +1,7 @@
 import { EventEmitter } from 'node:events';
 import { setTimeout as delay } from 'node:timers/promises';
 import { openRawWebSocketTransport, pipeTransport, webSocketTransport } from './cdp-transport.js';
-import { launchBrowser, launchBrowserPipe, operationTimeout } from './launcher.js';
+import { launchBrowser, launchBrowserPipe, operationTimeout, timeoutSignal } from './launcher.js';
 
 const maxDiscoveryBytes = 65_536;
 
@@ -48,7 +48,7 @@ async function discoverWebSocket(input, timeout, signal, headers) {
   const response = await fetch(url, {
     redirect: 'error',
     headers,
-    signal: timeout ? AbortSignal.any([AbortSignal.timeout(timeout), ...(signal ? [signal] : [])]) : signal,
+    signal: timeout ? AbortSignal.any([timeoutSignal(timeout), ...(signal ? [signal] : [])]) : signal,
   }).catch(() => {
     signal?.throwIfAborted();
     throw new Error('CDP HTTP discovery failed');

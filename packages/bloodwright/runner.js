@@ -1233,12 +1233,14 @@ async function executeWorker(jobs, options, slot, shutdown, report, shared) {
     const instances = [];
     let context, opening, page;
     let managedContext = null;
-    /** Built-in fixtures that this scope set up, for the steps of a report. */
     const builtIns = new Set();
-    const setUpBuiltIn = (name, body) => {
+    /** Sets up a built-in fixture as a step. Its teardown step keeps its place among the fixtures, though it closes with the context. */
+    const setUpBuiltIn = async (name, body) => {
       if (!info.steps || builtIns.has(name)) return body();
       builtIns.add(name);
-      return asStep(info, builtInStep(name), body);
+      const value = await asStep(info, builtInStep(name), body);
+      if (name !== 'request') (name === 'browser' ? workerInstances : instances).push({ step: builtInStep(name), close() {} });
+      return value;
     };
 
     const pageOptions = { timeout: info.timeout, ...mergeUse(options.use, entry.groups.map(group => group.options)) };
@@ -1396,11 +1398,7 @@ async function executeWorker(jobs, options, slot, shutdown, report, shared) {
         return callback(Object.fromEntries(args), info);
       },
       async close(errors, slot) {
-        const late = testTimeout(' while tearing down fixtures');
-        const requests = cache.get('request');
-        await tearDown(instances.filter(instance => instance !== requests), errors, slot, late, info);
-        for (const name of ['page', 'context']) if (builtIns.has(name)) info.steps?.begin(builtInStep(name)).end();
-        if (requests) await tearDown([requests], errors, slot, late, info);
+        await tearDown(instances, errors, slot, testTimeout(' while tearing down fixtures'), info);
         await opening?.catch(() => {});
         if (errors.length === 0 && info.status === 'passed' && !shutdown.signal.aborted && managedContext?.canRecycle() && !recycled) {
           const primary = managedContext.getPrimary();
@@ -1587,7 +1585,6 @@ async function executeWorker(jobs, options, slot, shutdown, report, shared) {
           const errors = [];
           const cleanup = info.steps?.begin({ title: 'Worker Cleanup', category: 'hook' });
           await tearDown(workerInstances.splice(0), errors, { timeout, elapsed: 0 }, workerTimeout);
-          if (startedBrowsers.size) info.steps?.begin(builtInStep('browser')).end();
           cleanup?.end(errors[0]);
           for (const error of errors) info.record(error);
         }
@@ -1712,13 +1709,16 @@ const eventTypes = ['stepBegin', 'stepEnd', 'attach', 'stdOut', 'stdErr'];
 const packAttachment = ({ body, ...attachment }) => ({ ...attachment, body: body && Buffer.from(body).toString('base64') });
 const packChunk = chunk => typeof chunk === 'string' ? { text: chunk } : { buffer: Buffer.from(chunk).toString('base64') };
 
+// Node prints these when it loads TypeScript, which Playwright compiles itself.
+const typeScriptWarning = /^\(node:\d+\) ExperimentalWarning: (Type Stripping|stripTypeScriptTypes) /;
+
 /** Sends what tests print to `report`, except what reporters print. Returns a function that stops it. */
 function captureOutput(report) {
   const restore = [['stdout', 'stdOut'], ['stderr', 'stdErr']].map(([name, type]) => {
     const stream = process[name];
     const { write } = stream;
     stream.write = (chunk, encoding, callback) => {
-      if (isReporting()) return write.call(stream, chunk, encoding, callback);
+      if (isReporting() || typeScriptWarning.test(chunk)) return write.call(stream, chunk, encoding, callback);
       const isText = typeof chunk === 'string' && !['hex', 'base64', 'base64url', 'latin1', 'binary', 'ucs2', 'utf16le'].includes(encoding);
       report[type]({ chunk: isText || typeof chunk !== 'string' ? chunk : Buffer.from(chunk, encoding) });
       (typeof encoding === 'function' ? encoding : callback)?.();

@@ -987,8 +987,15 @@ export const selectors: {
 export const request: { newContext(options?: APIRequestContextOptions): Promise<APIRequestContext> };
 
 export interface Geolocation { latitude: number; longitude: number; accuracy?: number }
+type ScreenshotMode = 'off' | 'on' | 'only-on-failure' | 'on-first-failure';
+type VideoMode = 'off' | 'on' | 'retain-on-failure' | 'on-first-retry';
+type TraceMode = VideoMode | 'on-all-retries' | 'retain-on-first-failure' | 'retain-on-failure-and-retries';
 export interface RunnerUseOptions {
   viewport?: { width: number; height: number } | null;
+  screenshot?: ScreenshotMode | ({ mode: ScreenshotMode; fullPage?: boolean } & Pick<ElementScreenshotOptions,
+    'omitBackground' | 'animations' | 'caret' | 'scale' | 'style' | 'mask' | 'maskColor' | 'timeout'>);
+  trace?: TraceMode | { mode: TraceMode; screenshots?: boolean; snapshots?: boolean; sources?: boolean; attachments?: boolean };
+  video?: VideoMode | { mode: VideoMode; size?: { width: number; height: number } };
   recordVideo?: { dir: string; size?: { width: number; height: number }; fps?: number; showActions?: ScreencastActions };
   timezoneId?: string;
   isMobile?: boolean;

@@ -70,7 +70,6 @@ export class Screencast {
   #clients = new Set();
   #serial = Promise.resolve();
   #frame;
-  #captureSize;
   #automatic;
   #manual;
   #closing;
@@ -121,7 +120,7 @@ export class Screencast {
     return this.#queue(async () => {
       if (this.#closing || this.#page.isClosed()) throw new Error('Target page, context or browser has been closed');
       const first = !this.#clients.size;
-      const size = this.#captureSize ?? castSize(this.#page, options.size);
+      const size = castSize(this.#page, options.size);
       try {
         if (client.path && !client.stopMp4) {
           client.recorder = new VideoRecorder(client.path, size, options.fps);
@@ -130,7 +129,6 @@ export class Screencast {
         this.#clients.add(client);
         if (first) {
           await this.#send('Page.startScreencast', { format: 'jpeg', quality, maxWidth: size.width, maxHeight: size.height, everyNthFrame: 1 });
-          this.#captureSize = size;
         } else if (this.#frame) {
           client.recorder?.frame(this.#frame);
           void this.#notify(client, this.#frame);
@@ -157,10 +155,7 @@ export class Screencast {
       if (!this.#clients.size && !this.#page.isClosed()) {
         await this.#send('Page.stopScreencast').catch(() => {});
       }
-      if (!this.#clients.size) {
-        this.#frame = undefined;
-        this.#captureSize = undefined;
-      }
+      if (!this.#clients.size) this.#frame = undefined;
       await Promise.all([client.recorder?.stop(), mp4]);
     });
   }

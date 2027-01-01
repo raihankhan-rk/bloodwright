@@ -25,10 +25,26 @@ import { WebMCP } from './runner-webmcp.js';
 import { WebStorage } from './runner-web-storage.js';
 import { watchTargets } from './runner-targets.js';
 import { hasFrameSelector, inspectAcrossFrames } from './runner-frames.js';
-import { elementScreenshot } from './runner-screenshot.js';
+import { elementScreenshot, pageScreenshot, writeCapture } from './runner-screenshot.js';
 import { insertScriptTag, urlMatcher } from './runner-navigation.js';
 import { createHandle, ElementHandle, elementHandles, Frame, thrown } from './runner-handles.js';
 import { argumentSource, decodeResult, encodeArgument, functionSource, remoteValue, resultSource } from './runner-serialize.js';
+
+const paperFormats = new Map(Object.entries({
+  letter: [8.5, 11], legal: [8.5, 14], tabloid: [11, 17], ledger: [17, 11],
+  a0: [33.1, 46.8], a1: [23.4, 33.1], a2: [16.54, 23.4], a3: [11.7, 16.54],
+  a4: [8.27, 11.7], a5: [5.83, 8.27], a6: [4.13, 5.83],
+}));
+const unitPixels = { px: 1, in: 96, cm: 37.8, mm: 3.78 };
+
+function printInches(value) {
+  if (value === undefined) return 0;
+  const unit = typeof value === 'string' ? value.slice(-2).toLowerCase() : '';
+  const hasUnit = Object.hasOwn(unitPixels, unit);
+  const amount = Number(hasUnit ? value.slice(0, -2) : value);
+  if (!Number.isFinite(amount)) throw new Error('Failed to parse parameter value: ' + value);
+  return amount * (hasUnit ? unitPixels[unit] : 1) / 96;
+}
 
 function buildMotionTrackerSource(ev) {
   const q = JSON.stringify(ev + '_q');
@@ -2509,6 +2525,42 @@ export class Page extends DirectPage {
   }
 
   addStyleTag(options) { return this.trackStep('page.addStyleTag()', () => this.mainFrame().addStyleTag(options)); }
+
+  screenshot(options) {
+    return this.trackStep('page.screenshot()', () => pageScreenshot(this, options));
+  }
+
+  pdf({
+    path, scale = 1, displayHeaderFooter = false, headerTemplate = '', footerTemplate = '',
+    printBackground = false, landscape = false, pageRanges = '', format, width, height,
+    preferCSSPageSize = false, margin = {}, outline = false, tagged = false,
+  } = {}) {
+    return this.trackStep('page.pdf()', async () => {
+      const size = format ? paperFormats.get(format.toLowerCase()) : [printInches(width) || 8.5, printInches(height) || 11];
+      if (!size) throw new Error('Unknown paper format: ' + format);
+      const [paperWidth, paperHeight] = size;
+      const { stream } = await this.send('Page.printToPDF', {
+        transferMode: 'ReturnAsStream', scale, displayHeaderFooter, headerTemplate, footerTemplate,
+        printBackground, landscape, pageRanges, paperWidth, paperHeight, preferCSSPageSize,
+        marginTop: printInches(margin.top), marginRight: printInches(margin.right),
+        marginBottom: printInches(margin.bottom), marginLeft: printInches(margin.left),
+        generateDocumentOutline: outline, generateTaggedPDF: tagged,
+      });
+      const chunks = [];
+      try {
+        for (;;) {
+          const { data, base64Encoded, eof } = await this.send('IO.read', { handle: stream });
+          chunks.push(Buffer.from(data, base64Encoded ? 'base64' : 'utf8'));
+          if (eof) break;
+        }
+      } finally {
+        await this.send('IO.close', { handle: stream }).catch(() => {});
+      }
+      const buffer = Buffer.concat(chunks);
+      await writeCapture(path, buffer);
+      return buffer;
+    });
+  }
 
   addScriptTag({ url, path, content, type = '' } = {}) {
     return this.trackStep('page.addScriptTag()', async () => {

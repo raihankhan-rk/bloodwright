@@ -1556,6 +1556,7 @@ export class Page extends DirectPage {
   #lastNetworkActivity = performance.now();
   #networkIdle = false;
   #extraHeaders;
+  #earlyRequests = new Set();
   #opener;
   #coverage;
   #picker;
@@ -1570,7 +1571,8 @@ export class Page extends DirectPage {
     this.options = Object.create(options);
     this.getScope = getScope;
     this.webSockets = new PageWebSockets(this);
-    this.routing = new PageRoutes(this, contextRoutes, (method, params) => super.send(method, params));
+    this.routing = new PageRoutes(this, contextRoutes, (method, params) => this.#earlyRequests.has(params?.requestId)
+      ? client.send(method, params) : super.send(method, params));
     this.mouse = new Mouse(this);
     this.#clock = new Clock(this, (fn, arg) => this.#addInitScript(scriptSource(fn, arg)));
     this.media = {};
@@ -1871,7 +1873,7 @@ export class Page extends DirectPage {
   }
 
   /** Prepares a page the browser attached to and then lets it run. `prepare` can add settings before its first script. */
-  static async open(client, { targetId, session }, options, getScope, contextRoutes, closeContext, prepare) {
+  static async open(client, { targetId, session }, options, getScope, contextRoutes, closeContext, prepare, created) {
     const page = new Page(client, targetId, options, getScope, contextRoutes);
     page.openSession = () => session;
     page.#closeContext = closeContext;
@@ -1886,7 +1888,9 @@ export class Page extends DirectPage {
         commands.push(['Emulation.setEmulatedMedia', mediaParams(page.media)]);
       }
       commands.push(...page.frameCommands());
-      await page.attach(commands);
+      const attached = page.attach(commands);
+      created?.(page);
+      await attached;
       const { timezoneId } = options;
       if (timezoneId) {
         try { await page.send('Emulation.setTimezoneOverride', { timezoneId }); }
@@ -1987,7 +1991,7 @@ export class Page extends DirectPage {
         ];
         const results = await runBatch(clearBatch);
         const targets = results.at(-1)?.targetInfos ?? [];
-        const ctxTargets = targets.filter(t => t.browserContextId === browserContextId);
+        const ctxTargets = targets.filter(t => t.browserContextId === browserContextId && t.type !== 'browser_ui');
         if (ctxTargets.length !== 1 || ctxTargets[0].targetId !== targetId || ctxTargets[0].type !== 'page') {
           throw new Error('BrowserContext had unexpected targets during recycle');
         }
@@ -2076,6 +2080,32 @@ export class Page extends DirectPage {
       headers.set(name.toLowerCase(), [name, value]);
     }
     await this.send('Network.setExtraHTTPHeaders', { headers: Object.fromEntries(headers.values()) });
+  }
+
+  /** Handles a request that started before this page's own session could see it. The browser's session paused it. */
+  earlyRequest(params) {
+    const { requestId, networkId, redirectedRequestId, request, frameId } = params;
+    this.#earlyRequests.add(requestId);
+    if (!redirectedRequestId && !this.networkRequest(networkId)) {
+      this.emit('protocol', 'Network.requestWillBeSent', { requestId: networkId, loaderId: networkId, documentURL: request.url, request, frameId,
+        type: 'Document', initiator: { type: 'other' }, wallTime: Date.now() / 1000 });
+    }
+    if (!redirectedRequestId) this.#finishEarly(networkId);
+    this.emit('protocol', 'Fetch.requestPaused', params);
+  }
+
+  /** Chrome only reports the end of a request to sessions that were ready for it. A parsed document has also finished. */
+  #finishEarly(requestId) {
+    let answered, timestamp;
+    const listener = (method, params) => {
+      if (params?.requestId === requestId) {
+        if (method === 'Network.loadingFinished' || method === 'Network.loadingFailed') return void this.off('protocol', listener);
+        if (method === 'Network.responseReceived') answered = true;
+      } else if (method === 'Page.lifecycleEvent' && params.loaderId === requestId && params.name === 'DOMContentLoaded') timestamp = params.timestamp;
+      else return;
+      if (answered && timestamp) this.emit('protocol', 'Network.loadingFinished', { requestId, timestamp });
+    };
+    this.on('protocol', listener);
   }
 
   setOpener(page) { this.#opener = page; }

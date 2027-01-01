@@ -12,7 +12,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { launchDirect } from './direct.js';
 import { shareBrowser, sharedBrowserClient } from './shared-browser.js';
 import { browserPath, operationTimeout, timeoutSignal } from './launcher.js';
-import { disposable, installBinding } from './runner-bindings.js';
+import { disposable, exposeSource, installBinding } from './runner-bindings.js';
 import { devices } from './runner-devices.js';
 import { cookieFilter, filterCookies, fromProtocolCookie, toProtocolCookie } from './runner-cookies.js';
 import { listenForClients } from './runner-browser-server.js';
@@ -29,7 +29,7 @@ import { Routes } from './runner-route.js';
 import { ServiceWorkers } from './runner-service-worker.js';
 import { logProtocol, observeContext, observePage } from './runner-observe.js';
 import { contextProxyParams } from './runner-proxy.js';
-import { WebSocketRoutes } from './runner-websocket.js';
+import { WebSocketRoutes, webSocketSource } from './runner-websocket.js';
 import { APIRequestContext, createRequestContext, request } from './runner-request.js';
 import { applyStorageState, saveStorageState } from './runner-storage.js';
 import { withLocation } from './runner-location.js';
@@ -666,6 +666,8 @@ function checkGeolocation(value) {
   return { latitude, longitude, accuracy };
 }
 
+const networkEvents = new Set(['request', 'response', 'requestfinished', 'requestfailed']);
+
 // A recycled page keeps its emulation, so a context with one of these gets a page of its own.
 const ownPageOptions = ['storageState', 'extraHTTPHeaders', 'geolocation', 'permissions', 'httpCredentials', 'proxy'];
 const canRecycleOptions = options => ownPageOptions.every(key => options[key] === undefined) && options.javaScriptEnabled !== false
@@ -692,8 +694,11 @@ async function createRunnerContext(client, browserValue, settings, activeDownloa
   const { certificateProxy, loadCertificates } = settings.clientCertificates ? await import('./runner-certificates.js') : {};
   const certificates = settings.certificates = await loadCertificates?.(settings.clientCertificates);
   const tunnel = certificates && await certificateProxy({ contexts: certificates, ignoreHTTPSErrors: settings.ignoreHTTPSErrors, proxy: settings.proxy });
-  const { browserContextId } = slot ?? existing ?? await client.send('Target.createBrowserContext',
-    { disposeOnDetach: true, ...tunnel?.params ?? contextProxyParams(settings.proxy) }).catch(error => { tunnel?.close(); throw error; });
+  const proxyParams = tunnel?.params ?? contextProxyParams(settings.proxy);
+  const remote = slot || existing ? slot?.remote
+    : await client.server?.createContext(proxyParams, tunnel ? { ...settings, ignoreHTTPSErrors: true } : settings).catch(error => { tunnel?.close(); throw error; });
+  const { browserContextId } = slot ?? existing ?? remote ?? await client.send('Target.createBrowserContext',
+    { disposeOnDetach: true, ...proxyParams }).catch(error => { tunnel?.close(); throw error; });
   // The tunnel checks the server's certificate itself.
   const pageSettings = tunnel ? Object.create(settings, { ignoreHTTPSErrors: { value: true, enumerable: true } }) : settings;
   const getScope = () => runtime.getStore();
@@ -702,11 +707,14 @@ async function createRunnerContext(client, browserValue, settings, activeDownloa
   let recordings;
   const loadRecordings = async () => {
     const { HarRecordings } = await import('./runner-har.js');
+    await watchTargets(client).watchDocuments();
     return recordings ??= new HarRecordings(livePages, client, settings.baseURL);
   };
   if (settings.recordHar) await (await loadRecordings()).start(settings.recordHar);
   const webSocketRoutes = new WebSocketRoutes(settings.baseURL);
-  const routes = new Routes(settings.baseURL, () => Promise.all(livePages().map(page => page.routing.update())));
+  const routes = new Routes(settings.baseURL, () => Promise.all([
+    routes.entries.length && targets.watchDocuments(), ...livePages().map(page => page.routing.update()),
+  ]));
   const downloads = new DownloadStore(client, browserContextId, livePages, settings);
   const scripts = new Set();
   const bindings = new Map();
@@ -751,19 +759,23 @@ async function createRunnerContext(client, browserValue, settings, activeDownloa
     ...(geolocation ? [page.setGeolocation(geolocation)] : []),
     page.routing.update(),
   ]);
-  async function openPopup({ targetId, sessionId, openerId }) {
+  async function openPopup({ targetId, sessionId, openerId, created }) {
     touched = true;
     const opener = [...pages].find(page => page.targetId === openerId);
     const page = await Page.open(client, { targetId, session: sessionId }, pageSettings, getScope, routes, undefined, page => {
       page.setOpener(opener);
       adopt(page);
       return applySettings(page);
+    }, page => {
+      page.context = () => context;
+      for (const added of recordings?.addPage(page) ?? []) void added.catch(() => {});
+      created(page);
     });
     context.emit('page', page);
     opener?.emit('popup', page);
   }
   const targets = watchTargets(client);
-  targets.watch(browserContextId, target => { if (!closing) void openPopup(target).catch(() => {}); }, worker => {
+  targets.watch(browserContextId, async target => { if (!closing) await openPopup(target).catch(() => {}); }, worker => {
     touched = true;
     if (!closing) serviceWorkers.attached(worker);
   });
@@ -831,12 +843,12 @@ async function createRunnerContext(client, browserValue, settings, activeDownloa
     async setOffline(value) {
       assertOpen();
       offline = Boolean(value);
-      await Promise.all(livePages().map(page => page.setOffline(offline)));
+      await Promise.all([remote?.setOffline(offline), ...livePages().map(page => page.setOffline(offline))]);
     },
     async setGeolocation(value) {
       assertOpen();
       geolocation = checkGeolocation(value);
-      await Promise.all(livePages().map(page => page.setGeolocation(geolocation)));
+      await Promise.all([remote?.setGeolocation(geolocation), ...livePages().map(page => page.setGeolocation(geolocation))]);
     },
     async grantPermissions(permissions, { origin } = {}) {
       assertOpen();
@@ -855,18 +867,22 @@ async function createRunnerContext(client, browserValue, settings, activeDownloa
     },
     async addInitScript(script, arg) {
       const source = await initScriptSource(script, arg);
-      return addScript(page => page.installScript(source));
+      if (!remote) return addScript(page => page.installScript(source));
+      assertOpen();
+      touched = true;
+      return disposable(await remote.addInitScript(source));
     },
     bindings,
     async exposeBinding(name, callback) {
       if (bindings.has(name)) throw new Error('Function "' + name + '" has been already registered');
       if (livePages().some(page => page.hasBinding(name))) throw new Error('Function "' + name + '" has been already registered in one of the pages');
       bindings.set(name, callback);
+      const removeEarly = await remote?.addInitScript(exposeSource(name));
       const { dispose } = await addScript(page => installBinding(page, name));
       return disposable(async () => {
         if (bindings.get(name) !== callback) return;
         bindings.delete(name);
-        await dispose();
+        await Promise.all([removeEarly?.(), dispose()]);
       });
     },
     exposeFunction: (name, callback) => context.exposeBinding(name, (source, ...args) => callback(...args)),
@@ -874,7 +890,7 @@ async function createRunnerContext(client, browserValue, settings, activeDownloa
     async routeWebSocket(url, handler) {
       touched = true;
       webSocketRoutes.add(url, handler);
-      if (webSocketRoutes.size === 1) await addScript(page => page.webSockets.install());
+      if (webSocketRoutes.size === 1) await Promise.all([remote?.addInitScript(webSocketSource), addScript(page => page.webSockets.install())]);
       else await Promise.all(livePages().map(page => page.webSockets.install()));
     },
     route: (...args) => { touched = true; return routes.route(...args); },
@@ -904,13 +920,13 @@ async function createRunnerContext(client, browserValue, settings, activeDownloa
       assertOpen();
       touched = true;
       settings.extraHTTPHeaders = checkHeaders(headers);
-      await Promise.all(livePages().map(page => page.updateExtraHeaders()));
+      await Promise.all([remote?.setExtraHTTPHeaders(settings.extraHTTPHeaders), ...livePages().map(page => page.updateExtraHeaders())]);
     },
     async setHTTPCredentials(credentials) {
       assertOpen();
       touched = true;
       settings.httpCredentials = credentials ?? undefined;
-      await Promise.all(livePages().map(page => page.routing.update()));
+      await Promise.all([remote?.setHTTPCredentials(credentials), ...livePages().map(page => page.routing.update())]);
     },
     async storageState(options) {
       assertOpen();
@@ -960,7 +976,9 @@ async function createRunnerContext(client, browserValue, settings, activeDownloa
           page.dispose();
         }
         try {
-          if (!existing && !isDisconnected?.()) await client.send('Target.disposeBrowserContext', { browserContextId });
+          if (!existing && !isDisconnected?.()) {
+            await (remote ? remote.close() : client.send('Target.disposeBrowserContext', { browserContextId }));
+          }
           if (harError) throw harError;
         } finally {
           targets.unwatch(browserContextId);
@@ -978,6 +996,7 @@ async function createRunnerContext(client, browserValue, settings, activeDownloa
     },
     async [Symbol.asyncDispose]() { await context.close(); },
   }));
+  context.on('newListener', event => { if (networkEvents.has(event)) void targets.watchDocuments()?.catch(() => {}); });
   const contextDebugger = new Debugger(context);
   const credentials = new Credentials(context);
   const serviceWorkers = new ServiceWorkers(client, context, {
@@ -1019,7 +1038,7 @@ async function createRunnerContext(client, browserValue, settings, activeDownloa
       throw error;
     }
   }
-  return { context, browserContextId, client, getPrimary: () => primary,
+  return { context, browserContextId, client, remote, getPrimary: () => primary,
     releaseSessions: () => { for (const session of sessions) session.release(); },
     canRecycle: () => !closing && canRecycleOptions(settings) && !geolocation && opened === 1 && !requestContext && !touched && !scripts.size && !grantedPermissions.size && offline === undefined
       && Boolean(primary?.isRecyclable()) && primary.routing.errors.length === 0 };
@@ -1162,8 +1181,11 @@ async function launchClient(options, { profile, startupPage } = {}) {
   const signal = AbortSignal.any([runtime.getStore()?.signal, worker?.controller.signal].filter(Boolean));
   const launch = { ...launchSettings({ launchOptions: settings }), engine: settings.engine, headless: settings.headless, ...defined({ profile }) };
   if (startupPage) launch.args = [...launch.args ?? [], 'about:blank'];
-  return { client: logProtocol(await launchDirect(launch, signal), settings.logger), settings };
+  return { client: logProtocol(await openOutside(launch, signal), settings.logger), settings };
 }
+
+/** Opens a browser outside the running test or hook, because later events, such as popups, would stop with it. */
+const openOutside = (options, signal) => runtime.exit(() => launchDirect(options, signal));
 
 async function openConnection(endpoint, options, silent) {
   const timeout = operationTimeout(options.timeout);
@@ -1175,7 +1197,7 @@ async function openConnection(endpoint, options, silent) {
   let probing = false;
   const abort = () => { void client.close(); };
   try {
-    client = await launchDirect({ cdpUrl: endpoint, timeout: baseTimeout && Math.max(baseTimeout, timeout), headers: options.headers, adaptTransport: options.adaptTransport }, signal);
+    client = await openOutside({ cdpUrl: endpoint, timeout: baseTimeout && Math.max(baseTimeout, timeout), headers: options.headers, adaptTransport: options.adaptTransport }, signal);
     signal.throwIfAborted();
     signal.addEventListener('abort', abort, { once: true });
     probing = true;
@@ -1311,7 +1333,7 @@ async function executeWorker(jobs, options, slot, shutdown, report, shared) {
   const disposeRecycled = async slot => {
     if (!slot) return;
     await slot.ready.catch(() => {});
-    await slot.client.send('Target.disposeBrowserContext', { browserContextId: slot.browserContextId }).catch(() => {});
+    await (slot.remote ? slot.remote.close() : slot.client.send('Target.disposeBrowserContext', { browserContextId: slot.browserContextId })).catch(() => {});
   };
   /** Opens the browser of the `browser` fixture. */
   async function openBrowser(target) {
@@ -1556,6 +1578,7 @@ async function executeWorker(jobs, options, slot, shutdown, report, shared) {
           recycled = {
             browserContextId: managedContext.browserContextId,
             client: managedContext.client,
+            remote: managedContext.remote,
             target,
             pageOptions,
             ...desc,

@@ -8,7 +8,7 @@ import { dirname, isAbsolute, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 import { devices } from './runner-devices.js';
-import { checkSettings } from './runner-options.js';
+import { defined, checkSettings } from './runner-options.js';
 import { globPattern } from './runner-route.js';
 
 const names = ['ts', 'mts', 'js', 'mjs', 'cjs'].map(ext => 'playwright.config.' + ext);
@@ -92,9 +92,8 @@ export function projectOptions(config, root, selected, specPattern) {
   const resolved = projects.map(project => {
     const match = fileFilter(project.testMatch ?? config.testMatch, file => specPattern.test(file));
     const ignore = fileFilter(project.testIgnore ?? config.testIgnore, () => false);
-    const merged = { ...config.use, ...project.use };
-    const use = { ...merged.contextOptions, ...merged };
-    if (defaultBaseURL !== undefined && !Object.hasOwn(use, 'baseURL')) use.baseURL = defaultBaseURL;
+    const use = { ...defined(config.use), ...defined(project.use) };
+    if (defaultBaseURL !== undefined && !Object.hasOwn({ ...use.contextOptions, ...use }, 'baseURL')) use.baseURL = defaultBaseURL;
     return {
       ...config, ...project, testDir: resolve(root, project.testDir ?? config.testDir ?? '.'),
       use,

@@ -7,6 +7,13 @@ function isTransientFrameError(error) {
   return /Could not find object with given id|Cannot find context with|Execution context was destroyed|No frame for given id|Frame with the given id|Ref frame is no longer attached|Session with given id not found|Target closed/i.test(error?.message ?? '');
 }
 
+/** What a handle gives once a navigation has replaced the document of its element. */
+function staleElement(operation, { selectors, readKey }) {
+  if (operation === 'state' && selectors.length === 1) return { count: 1, visible: false };
+  if (readKey === 'box') return { count: 1, box: null };
+  throw new Error('Element is not attached to the DOM');
+}
+
 function emptyResult(operation, returnByValue) {
   if (!returnByValue) return { value: 0 };
   if (operation === 'count') return 0;
@@ -182,7 +189,12 @@ export async function inspectAcrossFrames(page, args, { returnByValue = true, us
         ? page.sendTo(element.sessionId, 'Runtime.callFunctionOn', { ...options, objectId: element.objectId, functionDeclaration: 'function () ' + source })
         : page.sendTo(frameCtx.sessionId, 'Runtime.evaluate', { ...options, expression: '(() => ' + source + ')()', ...(contextId !== undefined && { contextId }) });
     };
-    let response = await call('');
+    let response;
+    try { response = await call(''); }
+    catch (error) {
+      if (!element || !isTransientFrameError(error)) throw error;
+      return staleElement(frameArgs.operation, frameArgs);
+    }
     if (response.result.value === needsEngines) response = await call('(' + installEngines() + ').call(inspect);');
     if (response.exceptionDetails) throw thrown(response.exceptionDetails);
     if (!byValue) return { ...response.result, sessionId: frameCtx.sessionId, frameId: frameCtx.frameId };
@@ -303,6 +315,7 @@ export async function inspectAcrossFrames(page, args, { returnByValue = true, us
       }
       frames = next;
       if (!frames.length) {
+        if (segments.at(-1)[0]?.kind === 'element') return staleElement(operation, { ...extraArgs, selectors: segments.at(-1) });
         return !returnByValue && operation === 'elements'
           ? emptyElementsObject(page)
           : emptyResult(operation, returnByValue);

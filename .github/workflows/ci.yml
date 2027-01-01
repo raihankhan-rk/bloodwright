@@ -86,6 +86,7 @@ jobs:
           node-version: 22
           package-manager-cache: false
       - run: npm ci --ignore-scripts
+      - run: npm exec -- playwright install ffmpeg
       - run: npm run typecheck
       - run: npm test
 

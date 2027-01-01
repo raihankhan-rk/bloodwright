@@ -721,9 +721,8 @@ async function createRunnerContext(client, browserValue, settings, activeDownloa
   let geolocation = checkGeolocation(settings.geolocation);
   const { frameId } = slot ? await slot.ready : {};
   // Certificates and HAR files load on demand, because few suites use them and every worker would pay for the import.
-  const { checkRecordHar, HarRecorder } = settings.recordHar ? await import('./runner-har.js') : {};
+  const { checkRecordHar } = settings.recordHar ? await import('./runner-har.js') : {};
   checkRecordHar?.(settings.recordHar);
-  const har = HarRecorder && new HarRecorder(settings.recordHar, settings.baseURL);
   const { certificateProxy, loadCertificates } = settings.clientCertificates ? await import('./runner-certificates.js') : {};
   const certificates = settings.certificates = await loadCertificates?.(settings.clientCertificates);
   const tunnel = certificates && await certificateProxy({ contexts: certificates, ignoreHTTPSErrors: settings.ignoreHTTPSErrors, proxy: settings.proxy });
@@ -734,6 +733,12 @@ async function createRunnerContext(client, browserValue, settings, activeDownloa
   const getScope = () => runtime.getStore();
   const pages = new Set();
   const livePages = () => [...pages].filter(page => !page.isClosed());
+  let recordings;
+  const loadRecordings = async () => {
+    const { HarRecordings } = await import('./runner-har.js');
+    return recordings ??= new HarRecordings(livePages, client, settings.baseURL);
+  };
+  if (settings.recordHar) await (await loadRecordings()).start(settings.recordHar);
   const webSocketRoutes = new WebSocketRoutes(settings.baseURL);
   const routes = new Routes(settings.baseURL, () => Promise.all(livePages().map(page => page.routing.update())));
   const downloads = new DownloadStore(client, browserContextId, livePages, settings);
@@ -772,7 +777,7 @@ async function createRunnerContext(client, browserValue, settings, activeDownloa
     });
   }
   const applySettings = page => Promise.all([
-    ...(har ? [har.addPage(page)] : []),
+    ...recordings?.addPage(page) ?? [],
     ...[...scripts].map(script => script.install(page)),
     ...(offline === undefined ? [] : [page.setOffline(offline)]),
     ...(geolocation ? [page.setGeolocation(geolocation)] : []),
@@ -890,6 +895,17 @@ async function createRunnerContext(client, browserValue, settings, activeDownloa
     route: (...args) => { touched = true; return routes.route(...args); },
     unroute: (...args) => { touched = true; return routes.unroute(...args); },
     unrouteAll: () => { touched = true; return routes.unrouteAll(); },
+    async routeFromHAR(path, options = {}) {
+      assertOpen();
+      touched = true;
+      if (options.update) await (await loadRecordings()).update(path, options);
+      else await routes.route(options.url ?? '**/*', await (await import('./runner-har-router.js')).harHandler(path, options));
+    },
+    recordHar: async (path, options, page) => (await loadRecordings()).update(path, options, page),
+    tracing: {
+      startHar: async (path, options) => { assertOpen(); touched = true; return (await loadRecordings()).startHar(path, options); },
+      stopHar: async () => (await loadRecordings()).stopHar(),
+    },
     async clearPermissions() {
       assertOpen();
       const operation = granting.then(async () => {
@@ -951,7 +967,7 @@ async function createRunnerContext(client, browserValue, settings, activeDownloa
       return closing ??= (async () => {
         await requestContext?.dispose();
         let harError;
-        if (har && !isDisconnected?.()) await har.save(client).catch(error => { harError = error; });
+        if (!isDisconnected?.()) await recordings?.saveAll().catch(error => { harError = error; });
         for (const page of pages) {
           page.closeReason ??= reason;
           page.dispose();

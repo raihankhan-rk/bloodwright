@@ -2,7 +2,7 @@ import { Buffer, isUtf8 } from 'node:buffer';
 import { createHash, randomUUID } from 'node:crypto';
 import { STATUS_CODES } from 'node:http';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, join, relative, resolve, sep } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { crc32, deflateRawSync } from 'node:zlib';
 import { globUrlMatcher } from './runner-route.js';
@@ -91,9 +91,13 @@ export class HarRecorder {
   #pending = new Set();
   #extras = new Set();
   #measures = [];
+  #stops = [];
+  #stopped = false;
 
-  constructor({ path, omitContent, content, mode = 'full', urlFilter }, baseURL) {
+  constructor({ path, omitContent, content, mode = 'full', urlFilter, resourcesDir }, baseURL) {
     this.path = resolve(path);
+    this.directory = resourcesDir ? resolve(resourcesDir) : dirname(this.path);
+    this.prefix = resourcesDir ? relative(dirname(this.path), this.directory).split(sep).join('/') : '';
     this.zipped = /\.zip$/i.test(path);
     this.content = content ?? (omitContent ? 'omit' : this.zipped ? 'attach' : 'embed');
     this.full = mode === 'full';
@@ -113,20 +117,20 @@ export class HarRecorder {
     const track = (promise, set = this.#pending) => {
       const settled = Promise.race([promise, stopped]).catch(() => {}).then(() => { set.delete(settled); });
       set.add(settled);
+      return settled;
     };
     const readTiming = (event, name) => {
       // An open dialog stops scripts, so it must not hold up the end of the recording.
-      const dialog = new Promise(done => page.on('protocol', function listen(method) {
-        if (method !== 'Page.javascriptDialogOpening') return;
-        page.off('protocol', listen);
-        done();
+      let listen;
+      const dialog = new Promise(done => page.on('protocol', listen = method => {
+        if (method === 'Page.javascriptDialogOpening') done();
       }));
       track(Promise.race([dialog, page.send('Runtime.evaluate', { returnByValue: true,
         expression: '[document.title, performance.timing.' + event + ']' }).then(({ result }) => {
         if (!Array.isArray(result?.value)) return;
         record.title = result.value[0];
         record.pageTimings[name] = result.value[1] > 0 ? result.value[1] - opened : -1;
-      })]));
+      })]).finally(() => page.off('protocol', listen)));
     };
     const requests = new Map(), paused = new Map(), sockets = new Map();
 
@@ -216,7 +220,7 @@ export class HarRecorder {
         entry.response.content.compression = Math.max(0, Math.max(0, entry.response.content.size) - entry.response.bodySize);
       };
       if (this.full) this.#measures.push(hop.measure);
-      if (body) track(page.send('Network.getResponseBody', { requestId: request.id }).then(result => {
+      if (body) page.holdNavigation(track(page.send('Network.getResponseBody', { requestId: request.id }).then(result => {
         const bytes = Buffer.from(result.body, result.base64Encoded ? 'base64' : 'utf8');
         const { content } = entry.response;
         if (this.full) content.size = bytes.length;
@@ -225,7 +229,7 @@ export class HarRecorder {
           if (textual.test(content.mimeType) && isUtf8(bytes)) content.text = bytes.toString();
           else Object.assign(content, { text: bytes.toString('base64'), encoding: 'base64' });
         }
-      }));
+      })));
     };
     const requestFor = requestId => {
       if (!requests.has(requestId)) requests.set(requestId, { id: requestId, hops: [], sent: [], received: [] });
@@ -316,7 +320,9 @@ export class HarRecorder {
       const message = { type, time: this.full ? time : -1, opcode, data };
       if (this.content === 'embed') (entry._webSocketMessages ??= []).push(message);
       else if (this.content === 'attach') {
-        const name = entry.response.content._file ??= randomUUID().replaceAll('-', '') + '.jsonl';
+        socket.file ??= randomUUID().replaceAll('-', '') + '.jsonl';
+        entry.response.content._file ??= this.#reference(socket.file);
+        const name = socket.file;
         this.#files.set(name, Buffer.concat([this.#files.get(name) ?? Buffer.alloc(0), Buffer.from(JSON.stringify(message) + '\n')]));
       }
       if (!this.full) return;
@@ -328,10 +334,13 @@ export class HarRecorder {
       }
     };
     // Ahead of the routes, which may answer a request as soon as they see it.
-    page.prependListener('protocol', (method, params) => handlers[method]?.(params));
+    const listener = (method, params) => handlers[method]?.(params);
+    page.prependListener('protocol', listener);
+    this.#stops.push(() => page.off('protocol', listener));
 
     const { routing } = page, { send } = routing;
     routing.send = (method, params) => {
+      if (this.#stopped) return send(method, params);
       const hop = requests.get(paused.get(params?.requestId))?.hops.at(-1);
       const flag = { 'Fetch.failRequest': '_wasAborted', 'Fetch.fulfillRequest': '_wasFulfilled', 'Fetch.continueRequest': '_wasContinued' }[method];
       if (hop && flag && !hop.ignored) {
@@ -358,12 +367,16 @@ export class HarRecorder {
   #store(bytes, type) {
     const name = createHash('sha1').update(bytes).digest('hex') + '.' + extension(type);
     this.#files.set(name, bytes);
-    return name;
+    return this.#reference(name);
   }
+
+  #reference(name) { return this.prefix ? this.prefix + '/' + name : name; }
 
   async save(client) {
     while (this.#pending.size) await Promise.all(this.#pending);
     if (this.#extras.size) await Promise.race([Promise.all(this.#extras), delay(1000, undefined, { ref: false })]);
+    this.#stopped = true;
+    for (const stop of this.#stops) stop();
     for (const measure of this.#measures) measure();
     const [{ product = '' }, { version }] = await Promise.all([client.send('Browser.getVersion').catch(() => ({})),
       readFile(new URL('./package.json', import.meta.url), 'utf8').then(JSON.parse)]);
@@ -372,10 +385,59 @@ export class HarRecorder {
     const har = Buffer.from(JSON.stringify({ log }));
     await mkdir(dirname(this.path), { recursive: true });
     if (this.zipped) return writeFile(this.path, zip(new Map([['har.har', har], ...this.#files])));
-    await Promise.all([writeFile(this.path, har), ...[...this.#files].map(([name, bytes]) => writeFile(join(dirname(this.path), name), bytes))]);
+    if (this.#files.size) await mkdir(this.directory, { recursive: true });
+    await Promise.all([writeFile(this.path, har), ...[...this.#files].map(([name, bytes]) => writeFile(join(this.directory, name), bytes))]);
   }
 }
 
 function httpVersion(protocol) {
   return !protocol || protocol === 'http/1.1' ? 'HTTP/1.1' : protocol === 'h2' ? 'HTTP/2.0' : protocol;
+}
+
+/** The HAR files that a context records: its recordHar option, tracing.startHar, and routeFromHAR with update. */
+export class HarRecordings {
+  #all = new Set();
+  #started;
+
+  constructor(pages, client, baseURL) {
+    this.pages = pages;
+    this.client = client;
+    this.baseURL = baseURL;
+  }
+
+  /** Records one page, or else every page of the context. */
+  async start(options, page) {
+    const recorder = new HarRecorder(options, this.baseURL);
+    this.#all.add({ recorder, page });
+    await Promise.all((page ? [page] : this.pages()).map(page => recorder.addPage(page)));
+    return recorder;
+  }
+  /** Adds a new page to the recordings of every page. */
+  addPage(page) { return [...this.#all].filter(entry => !entry.page).map(({ recorder }) => recorder.addPage(page)); }
+
+  update(path, { url, updateContent = 'attach', updateMode = 'minimal' }, page) {
+    return this.start({ path, content: updateContent, mode: updateMode, urlFilter: url }, page);
+  }
+
+  async startHar(path, { content, mode, urlFilter, resourcesDir } = {}) {
+    if (this.#started) throw new Error('HAR recording has already been started');
+    if (resourcesDir && /\.zip$/i.test(path)) throw new Error('resourcesDir option is not compatible with a .zip har file');
+    checkRecordHar({ path, content, mode });
+    this.#started = this.start({ path, content, mode, urlFilter, resourcesDir });
+    await this.#started;
+    const dispose = () => this.stopHar();
+    return { dispose, [Symbol.asyncDispose]: dispose };
+  }
+  async stopHar() {
+    if (!this.#started) throw new Error('HAR recording has not been started');
+    const started = this.#started;
+    this.#started = undefined;
+    await this.#save(await started);
+  }
+
+  async #save(recorder) {
+    for (const entry of this.#all) if (entry.recorder === recorder) this.#all.delete(entry);
+    await recorder.save(this.client);
+  }
+  async saveAll() { await Promise.all([...this.#all].map(({ recorder }) => this.#save(recorder))); }
 }

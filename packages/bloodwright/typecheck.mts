@@ -207,7 +207,13 @@ fastTest.describe('lightweight runner types', () => {
     await clock.setFixedTime(0);
     await clock.setSystemTime();
     await clock.resume();
-    const ready: number = await page.waitForFunction((n: number) => n, 1, { timeout: 1 });
+    const ready: number = await (await page.waitForFunction((n: number) => n, 1, { timeout: 1 })).jsonValue();
+    const object = await page.evaluateHandle(() => ({ count: 1 }));
+    const total: number = await page.evaluate(({ object, extra }) => object.count + extra, { object, extra: ready });
+    const count: number = await object.evaluate((value, extra) => value.count + extra, total);
+    const option = await page.locator('option').elementHandle();
+    const matching: boolean = await option.evaluate((element, count) => element.index === count, count);
+    void matching;
     await page.mouse.click(1, 2, { button: 'right' });
     await page.keyboard.type('a', { delay: 1 });
     await page.keyboard.insertText('b');

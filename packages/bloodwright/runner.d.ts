@@ -1,3 +1,4 @@
+import type { EventEmitter } from 'node:events';
 import type { Readable } from 'node:stream';
 import type { LaunchOptions } from './direct.js';
 
@@ -251,6 +252,8 @@ interface ContextEvents extends SharedEvents {
 
 type EventPredicate<Event> = (value: Event) => boolean | Promise<boolean>;
 
+type URLMatch = string | RegExp | ((url: URL) => boolean) | { test(url: string): boolean };
+
 interface ResponseMetadata {
   url(): string;
   status(): number;
@@ -314,6 +317,10 @@ export class Page implements Finders, AsyncDisposable, Bindings {
   clearPageErrors(): Promise<void>;
   readonly clock: Clock;
   readonly request: APIRequestContext;
+  readonly coverage: Coverage;
+  readonly localStorage: WebStorage;
+  readonly sessionStorage: WebStorage;
+  requestGC(): Promise<void>;
   keyboard: {
     down(key: string): Promise<void>;
     up(key: string): Promise<void>;
@@ -364,13 +371,17 @@ export class Page implements Finders, AsyncDisposable, Bindings {
   inputValue: SelectorAction<Locator['inputValue']>;
   getAttribute: SelectorAction<Locator['getAttribute']>;
   isVisible(selector: string, options?: Timed & { strict?: boolean }): Promise<boolean>;
-  setContent(html: string, options?: Timed): Promise<void>;
+  setContent(html: string, options?: NavigationOptions): Promise<void>;
   goto(url: string, options?: NavigationOptions & { referer?: string }): Promise<Response | null>;
   reload(options?: NavigationOptions): Promise<Response | null>;
   goBack(options?: NavigationOptions): Promise<Response | null>;
   goForward(options?: NavigationOptions): Promise<Response | null>;
   waitForLoadState(state?: 'load' | 'domcontentloaded' | 'networkidle', options?: Timed): Promise<void>;
-  waitForURL(url: string | RegExp | ((url: URL) => boolean), options?: NavigationOptions): Promise<void>;
+  waitForURL(url: URLMatch, options?: NavigationOptions): Promise<void>;
+  $(selector: string, options?: { strict?: boolean }): Promise<ElementHandle | null>;
+  $$(selector: string): Promise<ElementHandle[]>;
+  $eval<Result, Arg = undefined, E = any>(selector: string, fn: string | ((element: E, arg: Unboxed<Arg>) => Result), arg?: Arg): Promise<Awaited<Result>>;
+  $$eval<Result, Arg = undefined, E = any>(selector: string, fn: string | ((elements: E[], arg: Unboxed<Arg>) => Result), arg?: Arg): Promise<Awaited<Result>>;
   send<Result = Record<string, unknown>>(method: string, params?: Record<string, unknown>): Promise<Result>;
   title(): Promise<string>;
   url(): string;
@@ -403,6 +414,21 @@ export class Frame {
   frameElement(): Promise<ElementHandle>;
   title(): Promise<string>;
   waitForTimeout(timeout: number): Promise<void>;
+  content: Page['content'];
+  setContent: Page['setContent'];
+  goto(url: string, options?: Timed & { waitUntil?: WaitUntil; referer?: string }): Promise<Response | null>;
+  /** @deprecated Use `waitForURL()`. */
+  waitForNavigation(options?: Timed & { url?: URLMatch; waitUntil?: WaitUntil }): Promise<Response | null>;
+  waitForSelector(selector: string, options?: Timed & { strict?: boolean; state?: 'attached' | 'visible' }): Promise<ElementHandle>;
+  waitForSelector(selector: string, options: Timed & { strict?: boolean; state?: 'attached' | 'detached' | 'visible' | 'hidden' }): Promise<ElementHandle | null>;
+  addScriptTag(options: { url?: string; path?: string; content?: string; type?: string }): Promise<ElementHandle<HTMLScriptElement>>;
+  waitForLoadState: Page['waitForLoadState'];
+  waitForURL: Page['waitForURL'];
+  addStyleTag: Page['addStyleTag'];
+  $: Page['$'];
+  $$: Page['$$'];
+  $eval: Page['$eval'];
+  $$eval: Page['$$eval'];
   locator: Locator['locator'];
   frameLocator: Locator['frameLocator'];
   getByRole: Locator['getByRole'];
@@ -795,8 +821,38 @@ export interface RunnerUseOptions {
   /** The attribute that `getByTestId` reads. Separate several names with commas. */
   testIdAttribute?: string;
 }
-export interface Browser {
+export interface Coverage {
+  startJSCoverage(options?: { resetOnNavigation?: boolean; reportAnonymousScripts?: boolean }): Promise<void>;
+  stopJSCoverage(): Promise<{
+    url: string; scriptId: string; source?: string;
+    functions: { functionName: string; isBlockCoverage: boolean; ranges: { count: number; startOffset: number; endOffset: number }[] }[];
+  }[]>;
+  startCSSCoverage(options?: { resetOnNavigation?: boolean }): Promise<void>;
+  stopCSSCoverage(): Promise<{ url: string; text?: string; ranges: { start: number; end: number }[] }[]>;
+}
+export interface WebStorage {
+  items(): Promise<{ name: string; value: string }[]>;
+  getItem(name: string): Promise<string | null>;
+  setItem(name: string, value: string): Promise<void>;
+  removeItem(name: string): Promise<void>;
+  clear(): Promise<void>;
+}
+export interface CDPSession extends EventEmitter {
+  send(method: string, params?: object, options?: { timeout?: number; signal?: AbortSignal }): Promise<any>;
+  detach(): Promise<void>;
+}
+export interface BrowserType {
+  name(): string;
+}
+export const errors: { TimeoutError: new (message?: string) => Error };
+
+export interface Browser extends AsyncDisposable, EventSource<{ context: BrowserContext; disconnected: Browser }>, ListenerRemoval {
+  browserType(): BrowserType;
+  contexts(): BrowserContext[];
+  isConnected(): boolean;
   version(): string;
+  newBrowserCDPSession(): Promise<CDPSession>;
+  close(options?: { reason?: string }): Promise<void>;
   newContext(options?: Omit<RunnerUseOptions, 'headless' | 'launchOptions' | 'channel'>): Promise<BrowserContext>;
   newPage(options?: Omit<RunnerUseOptions, 'headless' | 'launchOptions' | 'channel'>): Promise<Page>;
 }
@@ -811,7 +867,7 @@ export interface RunnerLaunchOptions extends Pick<LaunchOptions, 'headless' | 'e
   chromiumSandbox?: boolean;
   proxy?: { server: string; bypass?: string; username?: string; password?: string };
 }
-export const chromium: {
+export const chromium: BrowserType & {
   name(): 'chromium';
   launch(options?: RunnerLaunchOptions): Promise<AttachedBrowser>;
   /** Attaches to an explicit HTTP(S) discovery URL or browser-level WS(S) endpoint. */
@@ -831,6 +887,9 @@ export interface BrowserContext extends Bindings, Routing, AsyncDisposable, Even
   readonly tracing: Tracing;
   readonly request: APIRequestContext;
   browser(): Browser;
+  newCDPSession(target: Page | Frame): Promise<CDPSession>;
+  /** @deprecated Chrome no longer has background pages, so this is always empty. */
+  backgroundPages(): Page[];
   newPage(): Promise<Page>;
   pages(): Page[];
   isClosed(): boolean;

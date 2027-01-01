@@ -1,7 +1,11 @@
+import { readFile } from 'node:fs/promises';
 import { argumentSource, decodeResult, encodeArgument, functionSource, resultSource } from './runner-serialize.js';
 import { Locator, poll, within } from './runner-page.js';
 import { operationTimeout } from './launcher.js';
 import { TimeoutError } from './runner-events.js';
+import {
+  DocumentState, checkWaitUntil, documentContent, gotoFrame, insertScriptTag, insertStyleTag, urlMatcher, waitForFrameNavigation, waitForFrameState, writeDocument,
+} from './runner-navigation.js';
 
 const lostContext = /Cannot find context|Could not find object with given id|Execution context was destroyed|Inspected target navigated or closed|Promise was collected/;
 
@@ -203,6 +207,8 @@ export class Frame {
   #url = '';
   #name = '';
   #detached = false;
+  document = new DocumentState();
+  observers = new Set();
 
   constructor(page, id, parent = null) {
     this.#page = page;
@@ -217,7 +223,9 @@ export class Frame {
   name() { return this.#name; }
   isDetached() { return this.#detached || this.#page.isClosed(); }
 
-  navigated({ url, urlFragment = '', name }) {
+  navigated({ url, urlFragment = '', name, loaderId, unreachableUrl }) {
+    if (loaderId) this.document.commit(loaderId);
+    for (const observe of this.observers) observe({ url, urlFragment, loaderId, unreachableUrl });
     this.#url = url + urlFragment;
     if (name !== undefined) this.#name = name;
   }
@@ -237,6 +245,13 @@ export class Frame {
     }, this.#page.options.timeout, 'Timed out waiting for the frame to load', this.#page.signal);
   }
 
+  /** The DevTools target of a frame that runs in a process of its own. */
+  async ownTargetId() {
+    if (!this.#parent) return this.#page.targetId;
+    if ((await this.#page.oopifSessions()).some(({ frameId }) => frameId === this.#id)) return this.#id;
+    throw new Error("browserContext.newCDPSession: This frame does not have a separate CDP session, it is a part of the parent frame's session");
+  }
+
   /** A locator for the whole document of the frame. */
   root() { return new Locator(this.#page, this.#path()); }
   #path() { return this.#parent ? [...this.#parent.#path(), { kind: 'frame', id: this.#id }] : []; }
@@ -251,6 +266,74 @@ export class Frame {
   }
 
   title() { return this.evaluate(() => document.title); }
+  content() { return this.evaluate(documentContent); }
+
+  goto(url, { timeout = this.#page.navigationTimeout, ...options } = {}) {
+    const { baseURL } = this.#page.options;
+    return gotoFrame(this, baseURL ? new URL(url, baseURL).href : url, { ...options, timeout });
+  }
+
+  async setContent(html, { timeout = this.#page.navigationTimeout, waitUntil = 'load' } = {}) {
+    checkWaitUntil('waitUntil', waitUntil);
+    this.document.reopen();
+    await this.evaluate(writeDocument, html);
+    await waitForFrameState(this, waitUntil, timeout);
+  }
+
+  async waitForLoadState(state = 'load', { timeout = this.#page.navigationTimeout } = {}) {
+    await waitForFrameState(this, state, timeout);
+  }
+
+  waitForNavigation({ timeout = this.#page.navigationTimeout, ...options } = {}) {
+    return waitForFrameNavigation(this, { ...options, timeout });
+  }
+
+  async waitForURL(url, { timeout = this.#page.navigationTimeout, waitUntil = 'load' } = {}) {
+    if (urlMatcher(url, this.#page.options.baseURL)(this.url())) await waitForFrameState(this, waitUntil, timeout);
+    else await waitForFrameNavigation(this, { url, waitUntil, timeout });
+  }
+
+  async addScriptTag({ url, path, content, type } = {}) {
+    if (path) content = await readFile(path, 'utf8') + '\n//# sourceURL=' + path.replace(/\n/g, '');
+    if (!url && !content) throw new Error('Provide an object with a `url`, `path` or `content` property');
+    return this.evaluateHandle(insertScriptTag, { url, content, type });
+  }
+
+  async addStyleTag({ url, path, content } = {}) {
+    if (path) content = await readFile(path, 'utf8') + '/*# sourceURL=' + path.replace(/\n/g, '') + '*/';
+    if (!url && !content) throw new Error('Provide an object with a `url`, `path` or `content` property');
+    return this.evaluateHandle(insertStyleTag, { url, content });
+  }
+
+  async waitForSelector(selector, { strict = this.#page.options.strictSelectors, state = 'visible', timeout = this.#page.options.timeout,
+    visibility, waitFor } = {}) {
+    if (visibility) throw new Error('options.visibility is not supported, did you mean options.state?');
+    if (waitFor && waitFor !== 'visible') throw new Error('options.waitFor is not supported, did you mean options.state?');
+    checkWaitUntil('state', state, ['attached', 'detached', 'visible', 'hidden']);
+    const all = this.locator(selector);
+    const locator = strict ? all : all.first();
+    await locator.waitFor({ state, timeout });
+    return state === 'attached' || state === 'visible' ? locator.elementHandle({ timeout }) : null;
+  }
+
+  async $(selector, { strict = this.#page.options.strictSelectors } = {}) {
+    const all = this.locator(selector);
+    const handles = await (strict ? all : all.first()).elementHandles();
+    if (handles.length > 1) {
+      await Promise.all(handles.map(handle => handle.dispose()));
+      throw new Error('strict mode violation: ' + selector + ' resolved to ' + handles.length + ' elements');
+    }
+    return handles[0] ?? null;
+  }
+  $$(selector) { return this.locator(selector).elementHandles(); }
+
+  async $eval(selector, fn, arg) {
+    const handle = await this.$(selector);
+    if (!handle) throw new Error('Failed to find element matching selector "' + selector + '"');
+    try { return await handle.evaluate(fn, arg); }
+    finally { await handle.dispose(); }
+  }
+  $$eval(selector, fn, arg) { return this.locator(selector).evaluateAll(fn, arg); }
   waitForTimeout(timeout) { return this.#page.waitForTimeout(timeout); }
 
   get id() { return this.#id ?? this.#page.sessionInfo().frameId; }

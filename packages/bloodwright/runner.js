@@ -15,7 +15,10 @@ import { operationTimeout } from './launcher.js';
 import { disposable, installBinding } from './runner-bindings.js';
 import { devices } from './runner-devices.js';
 import { cookieFilter, filterCookies, fromProtocolCookie, toProtocolCookie } from './runner-cookies.js';
+import { browserBase, connected } from './runner-browser.js';
+import { CDPSession } from './runner-cdp-session.js';
 import { closedMessage, manageListeners, TimeoutError, waitForEvent } from './runner-events.js';
+import { Frame } from './runner-handles.js';
 import { expect, setExpectScope } from './runner-expect.js';
 import { checkHeaders, DownloadStore, initScriptSource, Page, selectors } from './runner-page.js';
 import { Routes } from './runner-route.js';
@@ -41,6 +44,7 @@ export { FrameLocator, Locator, Page, selectors } from './runner-page.js';
 export { expect, mergeExpects } from './runner-expect.js';
 export { defineConfig } from './runner-config.js';
 export { devices, request };
+export const errors = { TimeoutError };
 
 const hookNames = ['beforeEach', 'afterEach', 'beforeAll', 'afterAll'];
 const permissionTypes = new Map([
@@ -798,6 +802,13 @@ async function createRunnerContext(client, browserValue, settings, activeDownloa
       context.emit('page', page);
       return page;
     },
+    async newCDPSession(target) {
+      if (!(target instanceof Page) && !(target instanceof Frame)) throw new Error('browserContext.newCDPSession: page: expected Page or Frame');
+      assertOpen();
+      touched = true;
+      return CDPSession.attach(client, target instanceof Page ? target.targetId : await target.ownTargetId());
+    },
+    backgroundPages: () => [],
     async setOffline(value) {
       assertOpen();
       offline = Boolean(value);
@@ -970,8 +981,14 @@ async function createRunnerContext(client, browserValue, settings, activeDownloa
       && Boolean(primary?.isRecyclable()) && primary.routing.errors.length === 0 };
 }
 
-function createBrowser(createContext) {
-  return {
+function createBrowser(open, connection) {
+  const browser = browserBase({ browserType: () => chromium, ...connection });
+  const createContext = async (...args) => {
+    const context = await open(...args);
+    browser.contextOpened(context);
+    return context;
+  };
+  return Object.assign(browser, {
     async newContext(pageOptions) {
       checkContextOptions(pageOptions);
       return createContext(pageOptions, false);
@@ -985,7 +1002,7 @@ function createBrowser(createContext) {
         throw error;
       }
     },
-  };
+  });
 }
 
 const attachments = new AsyncLocalStorage();
@@ -1004,9 +1021,7 @@ export const chromium = {
     const signal = AbortSignal.any([runtime.getStore()?.signal, worker?.controller.signal].filter(Boolean));
     const client = await launchDirect({ ...launchSettings({ launchOptions: settings }), engine: settings.engine, headless: settings.headless }, signal);
     const baseTimeout = worker?.timeout === undefined ? 30_000 : worker.timeout && Math.max(worker.timeout, 30_000);
-    const { product } = await client.send('Browser.getVersion');
-    return Object.assign(attachedBrowser(logProtocol(client, settings.logger), baseTimeout, worker?.browsers, launchContext(settings)),
-      { version: () => product.split('/').at(-1) });
+    return attachedBrowser(logProtocol(client, settings.logger), baseTimeout, worker?.browsers, launchContext(settings));
   },
   async connectOverCDP(endpoint, options = {}) {
     if (typeof endpoint !== 'string' || !endpoint.trim()) throw new TypeError('Expected a CDP endpoint URL string');
@@ -1040,7 +1055,7 @@ export const chromium = {
     } finally {
       signal.removeEventListener('abort', abort);
     }
-    return attachedBrowser(client, baseTimeout, worker?.browsers);
+    return await attachedBrowser(client, baseTimeout, worker?.browsers);
   },
 };
 
@@ -1049,18 +1064,18 @@ const unavailable = name => ({
   launch: async () => { throw new Error('bloodwright test does not launch ' + name + '. Run this suite with playwright test'); },
 });
 /** The value of the `playwright` fixture. */
-const playwright = { chromium, firefox: unavailable('firefox'), webkit: unavailable('webkit'), devices, request, selectors, errors: { TimeoutError } };
+const playwright = { chromium, firefox: unavailable('firefox'), webkit: unavailable('webkit'), devices, request, selectors, errors };
 
-function attachedBrowser(client, timeout, workerBrowsers, launched) {
+async function attachedBrowser(client, timeout, workerBrowsers, launched) {
   const contexts = new Set();
   const downloads = new Set();
-  let disconnected = false;
+  const state = {};
   let closing;
   const browser = createBrowser(async (pageOptions, ownsPage) => {
     if (closing) throw new Error('CDP browser connection is closed');
     const settings = { timeout, ...launched, ...defined({ ...runtime.getStore()?.pageOptions, ...pageOptions }) };
     const { context } = await createRunnerContext(client, browser, { ...settings, ...contextTimeouts(settings) }, downloads, {
-      ownsPage, onClosed: context => contexts.delete(context), isDisconnected: () => disconnected,
+      ownsPage, onClosed: context => contexts.delete(context), isDisconnected: () => state.disconnected,
     });
     if (closing) {
       await context.close().catch(() => {});
@@ -1068,7 +1083,7 @@ function attachedBrowser(client, timeout, workerBrowsers, launched) {
     }
     contexts.add(context);
     return context;
-  });
+  }, { getClient: () => client, state });
   browser.close = () => closing ??= (async () => {
     try {
       const results = await Promise.allSettled([...contexts].map(context => context.close()));
@@ -1078,8 +1093,8 @@ function attachedBrowser(client, timeout, workerBrowsers, launched) {
       workerBrowsers?.delete(browser);
     }
   })();
+  await connected(browser, state, client);
   client.once('disconnect', () => {
-    disconnected = true;
     void browser.close().catch(() => {});
   });
   workerBrowsers?.add(browser);
@@ -1136,7 +1151,15 @@ async function executeWorker(jobs, options, slot, shutdown, report, shared) {
       const createContext = (pageOptions, ownsPage) => newContext(browser, target, {
         ...(runtime.getStore()?.pageOptions ?? configured), ...pageOptions,
       }, { ownsPage }).then(result => result.context);
-      const browser = Object.assign(createBrowser(createContext), { version: () => versions.get(target) });
+      const state = {};
+      const browser = createBrowser(createContext, { getClient: () => getBrowser(target), state });
+      browser.opened = () => state.opening ??= getBrowser(target).then(client => connected(browser, state, client));
+      browser.close = async options => {
+        await Promise.allSettled(browser.contexts().map(context => context.close(options)));
+        await disposeRecycled(recycled);
+        recycled = null;
+        await (await getBrowser(target)).close();
+      };
       browserFixtures.set(target, browser);
     }
     return browserFixtures.get(target);
@@ -1170,12 +1193,6 @@ async function executeWorker(jobs, options, slot, shutdown, report, shared) {
   const workerInstances = [];
   const { config } = options.config;
   const workerInfo = { config, project: options.config.projects[options.projectIndex].project, workerIndex, parallelIndex };
-  const versions = new Map();
-  async function startBrowser(target) {
-    const client = await getBrowser(target);
-    if (!versions.has(target)) versions.set(target, (await client.send('Browser.getVersion')).product.split('/').at(-1));
-    return browserFor(target);
-  }
   const started = new Map();
   let isStopped = false; // Set when the worker must not run another test.
   let fatalError, failedSuite;
@@ -1211,12 +1228,14 @@ async function executeWorker(jobs, options, slot, shutdown, report, shared) {
           if (slot && slot.target === target && sameEmulationOptions(slot.pageOptions, pageOptions)) {
             try {
               managedContext = await newContext(defaultBrowser, target, pageOptions, { slot });
+              defaultBrowser.contextOpened(managedContext.context);
               return context = managedContext.context;
             } catch {
               await disposeRecycled(slot);
             }
           } else if (slot) void disposeRecycled(slot);
           managedContext = await newContext(defaultBrowser, target, pageOptions);
+          defaultBrowser.contextOpened(managedContext.context);
           return context = managedContext.context;
         }
         return context = await browserFixture.newContext(pageOptions);
@@ -1237,7 +1256,8 @@ async function executeWorker(jobs, options, slot, shutdown, report, shared) {
           return { instance: value, value };
         }
         if (name === 'browser') {
-          const browserValue = await runtime.getStore().withoutDeadline(() => runtime.exit(() => startBrowser(target)));
+          await runtime.getStore().withoutDeadline(() => runtime.exit(() => browserFor(target).opened()));
+          const browserValue = browserFor(target);
           return { instance: browserValue, value: browserValue };
         }
         if (name === 'request' || name === 'context') {
@@ -1348,6 +1368,7 @@ async function executeWorker(jobs, options, slot, shutdown, report, shared) {
           const primary = managedContext.getPrimary();
           const desc = primary.recycleDescriptor();
           primary.dispose();
+          defaultBrowser.contextReleased(managedContext.context);
           const ready = Page.resetForRecycle(
             managedContext.client, managedContext.browserContextId,
             desc.targetId, desc.sessionId, desc.frameId, desc.origins,

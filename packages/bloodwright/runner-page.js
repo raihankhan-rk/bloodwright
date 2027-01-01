@@ -1922,21 +1922,21 @@ export class Page extends DirectPage {
         commands.push(['Emulation.setEmulatedMedia', mediaParams(page.media)]);
       }
       commands.push(...page.frameCommands());
-      const attached = page.attach(commands);
-      created?.(page);
-      await attached;
-      const { timezoneId } = options;
-      if (timezoneId) {
-        try { await page.send('Emulation.setTimezoneOverride', { timezoneId }); }
-        catch (error) {
-          if (error.message.includes('Invalid timezone')) throw new Error('Invalid timezone ID: ' + timezoneId, { cause: error });
-          if (!error.message.includes('Timezone override is already in effect')) throw error;
-        }
+      const setup = async () => {
+        const attached = page.attach(commands);
+        created?.(page);
+        await attached;
+        const { timezoneId } = options;
+        if (timezoneId) await page.overrideTimezone(timezoneId);
+        if (options.extraHTTPHeaders) await page.updateExtraHeaders();
+        await page.routing.update();
+        await prepare?.(page);
+      };
+      if (prepare) await page.setUpPopup(setup);
+      else {
+        await setup();
+        await page.send('Runtime.runIfWaitingForDebugger');
       }
-      if (options.extraHTTPHeaders) await page.updateExtraHeaders();
-      await page.routing.update();
-      await prepare?.(page);
-      await page.send('Runtime.runIfWaitingForDebugger');
       return page;
     } catch (error) {
       page.dispose();

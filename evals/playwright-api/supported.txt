@@ -179,6 +179,7 @@ CLI.--pass-with-no-tests
 CLI.--project
 CLI.--quiet
 CLI.--repeat-each
+CLI.--reporter
 CLI.--retries
 CLI.--shard
 CLI.--shuffle

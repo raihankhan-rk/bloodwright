@@ -1,8 +1,8 @@
 # Playwright API coverage
 
-This measures `bloodwright test`, the standalone runner that works without Playwright, on `main` at commit `d734c4d` against Playwright `1.66.1`. `main` can have runner APIs that the latest npm release lacks. It does not measure the `bloodwright-core/compat` and `bloodwright-core/test` adapters, which run on an installed Playwright.
+This measures `bloodwright test`, the standalone runner that works without Playwright, on `main` at commit `8f89c34` against Playwright `1.66.1`. `main` can have runner APIs that the latest npm release lacks. It does not measure the `bloodwright-core/compat` and `bloodwright-core/test` adapters, which run on an installed Playwright.
 
-**Of 1,010 public APIs and behaviors checked, Bloodwright supports 965, partly supports 3, and lacks 42.**
+**Of 1,010 public APIs and behaviors checked, Bloodwright supports 966, partly supports 2, and lacks 42.**
 
 On Playwright's own page tests, run at commit dfdecc9, 512 of the 2,440 that pass on stock Playwright pass on Bloodwright (21%).
 
@@ -20,8 +20,8 @@ On Playwright's own page tests, run at commit dfdecc9, 512 of the 2,440 that pas
 | Assertions | 81 | 0 | 0 | 81 |
 | Test declarations, testInfo, fixtures | 77 | 0 | 0 | 77 |
 | Config, projects, use options, loading | 99 | 1 | 11 | 111 |
-| CLI and reporters | 52 | 1 | 4 | 57 |
-| **Total** | **965** | **3** | **42** | **1010** |
+| CLI and reporters | 53 | 0 | 4 | 57 |
+| **Total** | **966** | **2** | **42** | **1010** |
 
 <!-- counts:end -->
 
@@ -150,15 +150,14 @@ The [page-tests](page-tests) directory holds the scripts for the cross-check abo
 - **Loader:** `cjs-require`, `ts-decorators`, `json-import`, `jsx-type-module-js`
 - **CLI:** `--list`, `--trace`, `--tsconfig`, `--only-changed`
 
-### Partial (3)
+### Partial (2)
 
 | API | Failed checks |
 |---|---|
 | `BrowserType.connect` | exposeNetwork |
 | `UseOption.reuseContext` | carries-permissions-offline-and-headers |
-| `CLI.--reporter` | blob, html |
 
-### Supported (965)
+### Supported (966)
 
 - **Locator:** `click`, `dblclick`, `hover`, `tap`, `check`, `uncheck`, `setChecked`, `fill`, `focus`, `press`, `type`, `selectOption`, `setInputFiles`, `dispatchEvent`, `getAttribute`, `innerHTML`, `innerText`, `textContent`, `inputValue`, `isChecked`, `isDisabled`, `isEditable`, `isEnabled`, `isHidden`, `isVisible`, `screenshot`, `boundingBox`, `scrollIntoViewIfNeeded`, `selectText`, `page`, `count`, `all`, `allInnerTexts`, `allTextContents`, `first`, `last`, `nth`, `and`, `or`, `filter`, `locator`, `within`, `visible`, `normalize`, `describe`, `description`, `toString`, `pressSequentially`, `elementHandle`, `elementHandles`, `evaluate`, `evaluateAll`, `evaluateHandle`, `highlight`, `hideHighlight`, `waitFor`, `contentFrame`, `frameLocator`, `getByAltText`, `getByLabel`, `getByPlaceholder`, `getByTitle`, `getByText`, `getByTestId`, `getByRole`
 - **FrameLocator:** `getByAltText`, `getByLabel`, `getByPlaceholder`, `getByTitle`, `getByText`, `getByTestId`, `getByRole`, `frameLocator`, `locator`, `first`, `last`, `nth`, `owner`
@@ -222,7 +221,7 @@ The [page-tests](page-tests) directory holds the scripts for the cross-check abo
 - **TestConfig:** `grep`, `grepInvert`, `timeout`, `retries`, `repeatEach`, `workers`, `fullyParallel`, `forbidOnly`, `maxFailures`, `expect`, `testMatch`, `testIgnore`, `testDir`, `globalSetup`, `globalTeardown`, `webServer`, `metadata`, `name`, `outputDir`, `preserveOutput`, `quiet`, `globalTimeout`, `respectGitIgnore`, `retryStrategy`, `snapshotDir`, `snapshotPathTemplate`, `tag`, `updateSnapshots`, `updateSourceMethod`, `ignoreSnapshots`, `failOnFlakyTests`, `captureGitInfo`, `reporter`, `shard`
 - **TestProject:** `name`, `use`, `dependencies`, `teardown`, `retries`, `timeout`, `repeatEach`, `fullyParallel`, `testIgnore`, `testMatch`, `testDir`, `metadata`, `outputDir`, `expect`, `snapshotDir`, `snapshotPathTemplate`, `ignoreSnapshots`, `respectGitIgnore`, `workers`, `grep`, `grepInvert`, `webServer`, `default`
 - **Loader:** `ts-extensionless`, `ts-index-dir`, `ts-param-props`, `namespace-enum`, `type-import`, `import-playwright`
-- **CLI:** `--grep-invert`, `--workers`, `--grep`, `--retries`, `--timeout`, `--max-failures`, `--project`, `-x`, `--repeat-each`, `--forbid-only`, `--fully-parallel`, `--pass-with-no-tests`, `--shard`, `--global-timeout`, `--quiet`, `--output`, `--no-deps`, `--update-snapshots`, `--ignore-snapshots`, `--fail-on-flaky-tests`, `--browser`, `--shuffle`, `--test-list`, `--last-failed`, `file-filter`, `file:line`
+- **CLI:** `--grep-invert`, `--workers`, `--grep`, `--retries`, `--timeout`, `--max-failures`, `--project`, `-x`, `--repeat-each`, `--forbid-only`, `--fully-parallel`, `--pass-with-no-tests`, `--shard`, `--global-timeout`, `--quiet`, `--output`, `--no-deps`, `--update-snapshots`, `--ignore-snapshots`, `--fail-on-flaky-tests`, `--browser`, `--shuffle`, `--test-list`, `--last-failed`, `file-filter`, `file:line`, `--reporter`
 - **Reporter:** `onBegin`, `onTestBegin`, `onTestEnd`, `onStepBegin`, `onStepEnd`, `onStdOut`, `onStdErr`, `onEnd`, `onExit`, `printsToStdio`, `preprocess`, `onError`
 - **Suite:** `allTests`, `entries`, `project`, `titlePath`
 - **TestCase:** `ok`, `outcome`, `titlePath`

@@ -11,7 +11,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { availableParallelism, tmpdir } from 'node:os';
-import { delimiter, join, resolve } from 'node:path';
+import { delimiter, dirname, join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { projectChecks, runProject } from './lib/project.mjs';
 import { startServers } from './lib/server.mjs';
@@ -103,7 +103,7 @@ async function runFile(engine, setup, { file, shard, only, ids }) {
   for (let before = -1; results.size > before; ) {
     before = results.size;
     const plan = { only, ids, shard, shards, output: records, done: [...results.keys()] };
-    const output = await runCommand(engine, setup, file, plan);
+    const output = await runCommand(engine, setup, file, plan, records);
     if (!existsSync(records) && /error/i.test(output) && !/no tests/i.test(output))
       console.error(`${engine.name} ran no check in ${file}: ${output.slice(-500)}`);
     for (const { id, status, error } of readRecords(records)) {
@@ -119,8 +119,8 @@ async function runFile(engine, setup, { file, shard, only, ids }) {
   return [...results.values()];
 }
 
-/** @param {Engine} engine @param {Setup} setup @param {string} file @param {object} plan */
-async function runCommand(engine, setup, file, plan) {
+/** @param {Engine} engine @param {Setup} setup @param {string} file @param {object} plan @param {string} records */
+async function runCommand(engine, setup, file, plan, records) {
   const args = [
     ...engine.command,
     ...engine.browserArguments,
@@ -130,7 +130,7 @@ async function runCommand(engine, setup, file, plan) {
   ];
   const child = spawn(process.execPath, args, {
     cwd: setup.work,
-    env: { ...setup.env, CONFORMANCE_PLAN: JSON.stringify(plan) },
+    env: { ...setup.env, CONFORMANCE_PLAN: JSON.stringify(plan), CONFORMANCE_OUTPUT: join(dirname(records), 'output') },
     stdio: ['ignore', 'pipe', 'pipe'],
     detached: true,
   });
@@ -239,7 +239,9 @@ function createEngines({ work, browser }, target) {
   };
   for (const { name, launchOptions } of Object.values(engines)) {
     const config = { testDir: './checks', timeout: 15_000, workers: 1, retries: 0, use: { launchOptions } };
-    writeFileSync(join(work, `${name}.config.mjs`), `export default ${JSON.stringify(config)};\n`);
+    // Each run clears its output folder when it starts, so runs at the same time cannot share one.
+    const source = `export default { ...${JSON.stringify(config)}, outputDir: process.env.CONFORMANCE_OUTPUT };\n`;
+    writeFileSync(join(work, `${name}.config.mjs`), source);
   }
   return engines;
 }

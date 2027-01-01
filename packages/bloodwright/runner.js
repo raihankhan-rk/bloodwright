@@ -22,13 +22,15 @@ import { Frame } from './runner-handles.js';
 import { expect, setExpectScope } from './runner-expect.js';
 import { checkHeaders, DownloadStore, initScriptSource, Page, selectors } from './runner-page.js';
 import { Routes } from './runner-route.js';
+import { logProtocol, observeContext, observePage } from './runner-observe.js';
+import { contextProxyParams } from './runner-proxy.js';
 import { WebSocketRoutes } from './runner-websocket.js';
 import { APIRequestContext, createRequestContext, request } from './runner-request.js';
 import { applyStorageState, saveStorageState } from './runner-storage.js';
 import { withLocation } from './runner-location.js';
 import { runStep } from './runner-steps.js';
 import { currentTestInfo, modifierAnnotation, recorded, serializeError, setCurrentTestInfo, SkipTest, TestInfo, TestTimeout } from './runner-test-info.js';
-import { canIgnoreUse, checkChoices, checkContextOptions, contextTimeouts, launchSettings, mergeUse } from './runner-options.js';
+import { canIgnoreUse, checkChoices, checkContextOptions, checkFileLaunchOptions, contextTimeouts, defined, launchContext, launchSettings, mergeUse } from './runner-options.js';
 import { watchTargets } from './runner-targets.js';
 import { assertions, decodeConfig, encodeConfig, fullConfig, loadConfig, projectOptions, startWebServers, workerCount } from './runner-config.js';
 
@@ -150,13 +152,13 @@ const builtInOptions = new Set(['viewport', 'testIdAttribute', 'baseURL', 'color
   'timezoneId', 'isMobile', 'javaScriptEnabled', 'defaultBrowserType', 'ignoreHTTPSErrors', 'geolocation', 'permissions', 'userAgent',
   'locale', 'offline', 'deviceScaleFactor', 'hasTouch', 'screen', 'httpCredentials', 'navigationTimeout',
   'actionTimeout', 'acceptDownloads', 'bypassCSP', 'contrast', 'forcedColors', 'locateOnlyVisible', 'serviceWorkers', 'reuseContext',
-  'contextOptions']);
+  'contextOptions', 'proxy', 'clientCertificates', 'launchOptions', 'channel']);
 const optionDefaults = { viewport: { width: 1280, height: 720 }, colorScheme: 'light', isMobile: false, javaScriptEnabled: true,
   defaultBrowserType: 'chromium', ignoreHTTPSErrors: false, locale: 'en-US', offline: false, hasTouch: false,
   testIdAttribute: 'data-testid', actionTimeout: 0, navigationTimeout: 0, acceptDownloads: true, bypassCSP: false,
-  serviceWorkers: 'allow', contextOptions: {} };
+  serviceWorkers: 'allow', contextOptions: {}, launchOptions: {} };
 /** The fixtures that exist once per worker without a definition in the suite. */
-const workerBuiltIns = new Set(['browser', 'browserName', 'playwright', 'headless', 'defaultBrowserType']);
+const workerBuiltIns = new Set(['browser', 'browserName', 'playwright', 'headless', 'defaultBrowserType', 'launchOptions', 'channel']);
 
 function createTest(fixtures = new Map()) {
   const definer = options => withLocation((location, ...args) => define(fixtures, options, location, ...args));
@@ -244,8 +246,22 @@ function createTest(fixtures = new Map()) {
     if (timeout !== undefined) configuration.timeout = operationTimeout(timeout);
     if (lock !== undefined) group.locks.push(...parseDetails({ lock }, location).locks);
   });
-  test.use = options => {
-    const { viewport, baseURL, timezoneId } = options;
+  test.use = given => {
+    // Playwright also takes [value, { option: true }].
+    const options = Object.fromEntries(Object.entries(given).map(([key, value]) =>
+      [key, Array.isArray(value) && value.length === 2 && value[1]?.option === true ? value[0] : value]));
+    const { viewport, baseURL, timezoneId, launchOptions } = options;
+    const group = activeSuite();
+    // launchOptions and channel force a new browser, so Playwright rejects them inside a describe group.
+    if (!group.isRoot) {
+      for (const key of ['launchOptions', 'channel']) {
+        if (options[key] !== undefined) {
+          throw new Error('Cannot use({ ' + key + ' }) in a describe group, because it forces a new worker.\n'
+            + 'Make it top-level in the test file or put in the configuration file.');
+        }
+      }
+    }
+    if (launchOptions !== undefined) checkFileLaunchOptions(launchOptions);
     const builtIn = [];
     const overrides = [];
     for (const [key, value] of Object.entries(options)) {
@@ -267,7 +283,6 @@ function createTest(fixtures = new Map()) {
     }
     if (baseURL !== undefined) new URL(baseURL);
     if (timezoneId !== undefined && typeof timezoneId !== 'string') throw new TypeError('timezoneId must be a string');
-    const group = activeSuite();
     Object.assign(group.options, Object.fromEntries(builtIn));
     for (const [optionKey, override] of overrides) group.fixtureOptions.set(optionKey, override);
   };
@@ -281,6 +296,7 @@ function createTest(fixtures = new Map()) {
   test.extend = definitions => {
     const extended = new Map(fixtures);
     for (const [name, value] of Object.entries(definitions)) {
+      if (['launchOptions', 'channel'].includes(name)) throw new Error('bloodwright test cannot override ' + name + ' in test.extend(). Set it in test.use() or the config.');
       const inherited = fixtures.get(name);
       const options = Array.isArray(value) && value[1];
       const isTuple = Array.isArray(value) && value.length === 2 && options
@@ -645,6 +661,7 @@ async function withSignalCleanup(run, worker = false) {
   }
   const interrupt = () => stop('SIGINT', 130);
   const terminate = () => stop('SIGTERM', 143);
+  const hangUp = () => stop('SIGTERM', 129);
   function onMessage(message) {
     if (message?.type !== 'shutdown') return;
     if (message.signal === 'SIGINT') interrupt();
@@ -652,6 +669,7 @@ async function withSignalCleanup(run, worker = false) {
   }
   process.on('SIGINT', interrupt);
   process.on('SIGTERM', terminate);
+  process.on('SIGHUP', hangUp);
   if (worker) process.on('message', onMessage);
   try {
     return await run({ signal: controller.signal, cleanups });
@@ -659,6 +677,7 @@ async function withSignalCleanup(run, worker = false) {
     await stopping;
     process.off('SIGINT', interrupt);
     process.off('SIGTERM', terminate);
+    process.off('SIGHUP', hangUp);
     if (worker) process.off('message', onMessage);
   }
 }
@@ -686,9 +705,9 @@ function checkGeolocation(value) {
 }
 
 // A recycled page keeps its emulation, so a context with one of these gets a page of its own.
-const ownPageOptions = ['storageState', 'extraHTTPHeaders', 'geolocation', 'permissions', 'locale', 'httpCredentials'];
+const ownPageOptions = ['storageState', 'extraHTTPHeaders', 'geolocation', 'permissions', 'locale', 'httpCredentials', 'proxy'];
 const canRecycleOptions = options => ownPageOptions.every(key => options[key] === undefined) && options.javaScriptEnabled !== false
-  && !options.ignoreHTTPSErrors && !options.offline && !options.bypassCSP && options.serviceWorkers !== 'block';
+  && !options.clientCertificates?.length && !options.ignoreHTTPSErrors && !options.offline && !options.bypassCSP && options.serviceWorkers !== 'block';
 
 function sameEmulationOptions(a = {}, b = {}) {
   const va = a.viewport, vb = b.viewport;
@@ -705,13 +724,20 @@ async function createRunnerContext(client, browserValue, settings, activeDownloa
 } = {}) {
   let geolocation = checkGeolocation(settings.geolocation);
   const { frameId } = slot ? await slot.ready : {};
-  const { browserContextId } = slot ?? await client.send('Target.createBrowserContext', { disposeOnDetach: true });
+  // Loaded on demand, because few suites use certificates and every worker would pay for the import.
+  const { certificateProxy, loadCertificates } = settings.clientCertificates ? await import('./runner-certificates.js') : {};
+  const certificates = settings.certificates = await loadCertificates?.(settings.clientCertificates);
+  const tunnel = certificates && await certificateProxy({ contexts: certificates, ignoreHTTPSErrors: settings.ignoreHTTPSErrors, proxy: settings.proxy });
+  const { browserContextId } = slot ?? await client.send('Target.createBrowserContext',
+    { disposeOnDetach: true, ...tunnel?.params ?? contextProxyParams(settings.proxy) }).catch(error => { tunnel?.close(); throw error; });
+  // The tunnel checks the server's certificate itself.
+  const pageSettings = tunnel ? Object.create(settings, { ignoreHTTPSErrors: { value: true, enumerable: true } }) : settings;
   const getScope = () => runtime.getStore();
   const pages = new Set();
   const livePages = () => [...pages].filter(page => !page.isClosed());
   const webSocketRoutes = new WebSocketRoutes(settings.baseURL);
   const routes = new Routes(settings.baseURL, () => Promise.all(livePages().map(page => page.routing.update())));
-  const downloads = new DownloadStore(client, browserContextId, livePages, settings.acceptDownloads);
+  const downloads = new DownloadStore(client, browserContextId, livePages, settings);
   const scripts = new Set();
   const bindings = new Map();
   const grantedPermissions = new Map();
@@ -723,9 +749,10 @@ async function createRunnerContext(client, browserValue, settings, activeDownloa
   const restoredOrigins = new Set();
   const storageOrigins = () => new Set([...restoredOrigins, ...[...pages].flatMap(page => page.sessionInfo().origins)]);
   // Reading and restoring storage needs scripts.
-  const createStoragePage = () => Page.create(client, browserContextId, { ...settings, javaScriptEnabled: true }, getScope);
+  const createStoragePage = () => Page.create(client, browserContextId, { ...settings, ...(tunnel && { ignoreHTTPSErrors: true }), javaScriptEnabled: true }, getScope);
   const assertOpen = () => { if (closing) throw new Error(closedMessage(closeReason)); };
   function adopt(page) {
+    if (settings.slowMo || settings.logger) observePage(page);
     pages.add(page);
     page.context = () => context;
     page.enableDownloads = () => {
@@ -754,7 +781,7 @@ async function createRunnerContext(client, browserValue, settings, activeDownloa
   async function openPopup({ targetId, sessionId, openerId }) {
     touched = true;
     const opener = [...pages].find(page => page.targetId === openerId);
-    const page = await Page.open(client, { targetId, session: sessionId }, settings, getScope, routes, undefined, page => {
+    const page = await Page.open(client, { targetId, session: sessionId }, pageSettings, getScope, routes, undefined, page => {
       page.setOpener(opener);
       adopt(page);
       return applySettings(page);
@@ -794,9 +821,9 @@ async function createRunnerContext(client, browserValue, settings, activeDownloa
       if (ownsPage && opened) throw new Error('Please use browser.newContext()');
       const first = opened++ === 0;
       const page = first && slot
-        ? Page.fromSession(client, slot.targetId, slot.sessionId, frameId, settings, getScope, routes,
+        ? Page.fromSession(client, slot.targetId, slot.sessionId, frameId, pageSettings, getScope, routes,
           slot.motionEv, slot.motionPromise, slot.isoWorld, slot.isoInstalled)
-        : await Page.create(client, browserContextId, settings, getScope, routes, ownsPage ? () => context.close() : undefined);
+        : await Page.create(client, browserContextId, pageSettings, getScope, routes, ownsPage ? () => context.close() : undefined);
       if (first) primary = page;
       if (closing) {
         page.dispose();
@@ -939,6 +966,7 @@ async function createRunnerContext(client, browserValue, settings, activeDownloa
         } finally {
           targets.unwatch(browserContextId);
           activeDownloads.delete(downloads);
+          tunnel?.close();
           try { await downloads.close(); }
           finally {
             onClosed?.(context);
@@ -950,6 +978,7 @@ async function createRunnerContext(client, browserValue, settings, activeDownloa
     },
     async [Symbol.asyncDispose]() { await context.close(); },
   }));
+  if (settings.logger) observeContext(context, settings);
   context.on('newListener', event => {
     if (event !== 'download') return;
     touched = true;
@@ -1000,18 +1029,21 @@ function createBrowser(open, connection) {
 
 const attachments = new AsyncLocalStorage();
 
-const launchOptions = ['headless', 'executablePath', 'args', 'channel', 'env', 'timeout', 'ignoreDefaultArgs', 'chromiumSandbox', 'proxy'];
+const launchOptionNames = new Set(['args', 'artifactsDir', 'channel', 'chromiumSandbox', 'downloadsPath', 'env', 'executablePath',
+  'handleSIGHUP', 'handleSIGINT', 'handleSIGTERM', 'headless', 'ignoreDefaultArgs', 'logger', 'proxy', 'slowMo', 'timeout', 'tracesDir']);
 
 export const chromium = {
   name: () => 'chromium',
+  /** Launches another browser. Options left out come from `use.launchOptions`, as in Playwright Test. */
   async launch(options = {}) {
-    const unsupported = Object.keys(options).find(key => options[key] !== undefined && !launchOptions.includes(key));
-    if (unsupported) throw new TypeError('Unsupported browser launch option: ' + unsupported);
+    const unknown = Object.keys(options).filter(key => !launchOptionNames.has(key));
+    if (unknown.length) throw new Error('Unsupported browser launch options: ' + unknown.join(', '));
     const worker = attachments.getStore();
-    const { engine, executablePath } = worker?.launch ?? {};
-    const launch = { engine: engine ?? 'chromium', headless: true, ...(options.channel ? {} : { executablePath }), ...options };
-    const client = await launchDirect(launch, worker?.controller.signal);
-    return attachedBrowser(client, operationTimeout(options.timeout), worker?.browsers);
+    const settings = { ...worker?.launchDefaults?.(), ...defined(options) };
+    const signal = AbortSignal.any([runtime.getStore()?.signal, worker?.controller.signal].filter(Boolean));
+    const client = await launchDirect({ ...launchSettings({ launchOptions: settings }), engine: settings.engine, headless: settings.headless }, signal);
+    const baseTimeout = worker?.timeout === undefined ? 30_000 : worker.timeout && Math.max(worker.timeout, 30_000);
+    return attachedBrowser(logProtocol(client, settings.logger), baseTimeout, worker?.browsers, launchContext(settings));
   },
   async connectOverCDP(endpoint, options = {}) {
     if (typeof endpoint !== 'string' || !endpoint.trim()) throw new TypeError('Expected a CDP endpoint URL string');
@@ -1056,14 +1088,14 @@ const unavailable = name => ({
 /** The value of the `playwright` fixture. */
 const playwright = { chromium, firefox: unavailable('firefox'), webkit: unavailable('webkit'), devices, request, selectors, errors };
 
-async function attachedBrowser(client, timeout, workerBrowsers) {
+async function attachedBrowser(client, timeout, workerBrowsers, launched) {
   const contexts = new Set();
   const downloads = new Set();
   const state = {};
   let closing;
   const browser = createBrowser(async (pageOptions, ownsPage) => {
     if (closing) throw new Error('CDP browser connection is closed');
-    const settings = { timeout, ...runtime.getStore()?.pageOptions, ...pageOptions };
+    const settings = { timeout, ...launched, ...defined({ ...runtime.getStore()?.pageOptions, ...pageOptions }) };
     const { context } = await createRunnerContext(client, browser, { ...settings, ...contextTimeouts(settings) }, downloads, {
       ownsPage, onClosed: context => contexts.delete(context), isDisconnected: () => state.disconnected,
     });
@@ -1094,7 +1126,7 @@ async function attachedBrowser(client, timeout, workerBrowsers) {
 function execute(units, options, workerIndex, shutdown, report, shared = false) {
   const controller = new AbortController();
   const browsers = new Set();
-  return attachments.run({ controller, browsers, timeout: options.timeout, launch: browserOptions(options) },
+  return attachments.run({ controller, browsers, timeout: options.timeout },
     () => executeWorker(units, options, workerIndex, shutdown, report, shared));
 }
 
@@ -1106,44 +1138,59 @@ async function executeWorker(units, options, workerIndex, shutdown, report, shar
   const browserFixtures = new Map();
   const activeDownloads = new Set();
   let recycled = null;
-  function getBrowser(headless) {
-    if (!browsers.has(headless)) {
-      const launch = { ...browserOptions(options), headless };
-      browsers.set(headless, shared && headless === (options.headless ?? true)
-        ? Promise.resolve(sharedBrowserClient(launch.timeout))
-        : launchDirect(launch, shutdown.signal));
-    }
-    return browsers.get(headless);
+  const targets = [];
+  /** The browser that these options launch. Tests with equal launch options share one. */
+  function targetFor({ headless, channel, launchOptions = {} }) {
+    const known = targets.find(target => target.headless === headless && target.channel === channel
+      && isDeepStrictEqual(target.launchOptions, launchOptions));
+    if (known) return known;
+    const target = { headless, channel, launchOptions };
+    targets.push(target);
+    return target;
   }
+  const configured = mergeUse(options.use);
+  const configTarget = targetFor({ ...configured, headless: options.headless ?? true });
+  function getBrowser(target) {
+    if (!browsers.has(target)) {
+      const { headless, channel, launchOptions } = target;
+      const launch = { ...browserOptions({ ...options, use: { channel, launchOptions } }), headless };
+      const client = shared && target === configTarget
+        ? Promise.resolve(sharedBrowserClient(launch.timeout))
+        : launchDirect(launch, shutdown.signal);
+      browsers.set(target, launchOptions.logger ? client.then(client => logProtocol(client, launchOptions.logger)) : client);
+    }
+    return browsers.get(target);
+  }
+  attached.launchDefaults = () => ({ ...browserOptions(options), headless: configTarget.headless, ...launchContext(configTarget.launchOptions) });
   const disposeRecycled = async slot => {
     if (!slot) return;
     await slot.ready.catch(() => {});
-    const client = await browsers.get(slot.headless)?.catch(() => {});
+    const client = await browsers.get(slot.target)?.catch(() => {});
     await client?.send('Target.disposeBrowserContext', { browserContextId: slot.browserContextId }).catch(() => {});
   };
-  function browserFor(headless) {
-    if (!browserFixtures.has(headless)) {
-      const createContext = (pageOptions, ownsPage) => newContext(browser, headless, {
-        ...(runtime.getStore()?.pageOptions ?? mergeUse(options.use)), ...pageOptions,
+  function browserFor(target) {
+    if (!browserFixtures.has(target)) {
+      const createContext = (pageOptions, ownsPage) => newContext(browser, target, {
+        ...(runtime.getStore()?.pageOptions ?? configured), ...pageOptions,
       }, { ownsPage }).then(result => result.context);
       const state = {};
-      const browser = createBrowser(createContext, { getClient: () => getBrowser(headless), state });
-      browser.opened = () => state.opening ??= getBrowser(headless).then(client => connected(browser, state, client));
+      const browser = createBrowser(createContext, { getClient: () => getBrowser(target), state });
+      browser.opened = () => state.opening ??= getBrowser(target).then(client => connected(browser, state, client));
       browser.close = async options => {
         await Promise.allSettled(browser.contexts().map(context => context.close(options)));
         await disposeRecycled(recycled);
         recycled = null;
-        await (await getBrowser(headless)).close();
+        await (await getBrowser(target)).close();
       };
-      browserFixtures.set(headless, browser);
+      browserFixtures.set(target, browser);
     }
-    return browserFixtures.get(headless);
+    return browserFixtures.get(target);
   }
-  async function newContext(browser, headless, pageOptions, contextOptions) {
-    const client = await getBrowser(headless);
-    const settings = { engine: options.engine, executablePath: options.executablePath, ...pageOptions,
-      ...contextTimeouts({ timeout, ...pageOptions }) };
-    return { ...await createRunnerContext(client, browser, settings, activeDownloads, contextOptions), headless };
+  async function newContext(browser, target, pageOptions, contextOptions) {
+    const client = await getBrowser(target);
+    const settings = { engine: options.engine, executablePath: options.executablePath, ...launchContext(target.launchOptions),
+      ...defined(pageOptions), ...contextTimeouts({ timeout, ...pageOptions }) };
+    return { ...await createRunnerContext(client, browser, settings, activeDownloads, contextOptions), target };
   }
   let closeError;
   const closeBrowser = async () => {
@@ -1164,7 +1211,7 @@ async function executeWorker(units, options, workerIndex, shutdown, report, shar
   };
   shutdown.cleanups.push(closeBrowser);
   const workerCache = new Map();
-  const configured = new Map();
+  const configuredFixtures = new Map();
   const workerInstances = [];
   const { config } = options.config;
   const workerInfo = { config, project: options.config.projects[options.projectIndex].project, workerIndex, parallelIndex: workerIndex };
@@ -1189,8 +1236,9 @@ async function executeWorker(units, options, workerIndex, shutdown, report, shar
     const baseOptions = { ...optionDefaults, ...pageOptions };
     const fixtureOptions = new Map(entry.groups.flatMap(group => [...group.fixtureOptions]));
     selectors.setTestIdAttribute(pageOptions.testIdAttribute || 'data-testid');
-    const headless = options.cliHeadless ?? pageOptions.headless ?? options.headless ?? true;
-    const defaultBrowser = browserFor(headless);
+    const headless = options.cliHeadless ?? pageOptions.headless ?? pageOptions.launchOptions?.headless ?? true;
+    const target = targetFor({ ...pageOptions, headless });
+    const defaultBrowser = browserFor(target);
     function getContext(browserFixture) {
       return opening ??= runtime.getStore().withoutDeadline(() => runtime.exit(async () => {
         shutdown.signal.throwIfAborted();
@@ -1198,16 +1246,16 @@ async function executeWorker(units, options, workerIndex, shutdown, report, shar
         if (browserFixture === defaultBrowser && recyclableOpts) {
           const slot = recycled;
           recycled = null;
-          if (slot && slot.headless === headless && sameEmulationOptions(slot.pageOptions, pageOptions)) {
+          if (slot && slot.target === target && sameEmulationOptions(slot.pageOptions, pageOptions)) {
             try {
-              managedContext = await newContext(defaultBrowser, headless, pageOptions, { slot });
+              managedContext = await newContext(defaultBrowser, target, pageOptions, { slot });
               defaultBrowser.contextOpened(managedContext.context);
               return context = managedContext.context;
             } catch {
               await disposeRecycled(slot);
             }
           } else if (slot) void disposeRecycled(slot);
-          managedContext = await newContext(defaultBrowser, headless, pageOptions);
+          managedContext = await newContext(defaultBrowser, target, pageOptions);
           defaultBrowser.contextOpened(managedContext.context);
           return context = managedContext.context;
         }
@@ -1229,8 +1277,8 @@ async function executeWorker(units, options, workerIndex, shutdown, report, shar
           return { instance: value, value };
         }
         if (name === 'browser') {
-          await runtime.getStore().withoutDeadline(() => runtime.exit(() => browserFor(headless).opened()));
-          const browserValue = browserFor(headless);
+          await runtime.getStore().withoutDeadline(() => runtime.exit(() => browserFor(target).opened()));
+          const browserValue = browserFor(target);
           return { instance: browserValue, value: browserValue };
         }
         if (name === 'request' || name === 'context') {
@@ -1247,8 +1295,8 @@ async function executeWorker(units, options, workerIndex, shutdown, report, shar
         if (name === 'request') {
           let instance = cache.get('request');
           if (!instance) {
-            const { baseURL, extraHTTPHeaders, storageState, userAgent, ignoreHTTPSErrors, httpCredentials } = pageOptions;
-            const value = createRequestContext({ baseURL, extraHTTPHeaders, storageState, userAgent, ignoreHTTPSErrors, httpCredentials }, () => runtime.getStore()?.signal);
+            const { baseURL, extraHTTPHeaders, storageState, userAgent, ignoreHTTPSErrors, httpCredentials, proxy, clientCertificates } = pageOptions;
+            const value = createRequestContext({ baseURL, extraHTTPHeaders, storageState, userAgent, ignoreHTTPSErrors, httpCredentials, proxy, clientCertificates }, () => runtime.getStore()?.signal);
             instance = { value, close: async () => (await value.catch(() => {}))?.dispose() };
             cache.set('request', instance);
             instances.push(instance);
@@ -1274,8 +1322,8 @@ async function executeWorker(units, options, workerIndex, shutdown, report, shar
       const override = fixtureOptions.get(definition.optionKey);
       if (override?.value !== undefined) return { instance: override, value: override.value };
       if (definition.configurable && options.use?.[name] !== undefined) {
-        if (!configured.has(name)) configured.set(name, { instance: {}, value: options.use[name] });
-        return configured.get(name);
+        if (!configuredFixtures.has(name)) configuredFixtures.set(name, { instance: {}, value: options.use[name] });
+        return configuredFixtures.get(name);
       }
       if (chain.some(item => item.definition === definition)) {
         throw new Error('Fixture dependency cycle: ' + [...chain.map(item => item.name), name].join(' -> '));
@@ -1349,7 +1397,7 @@ async function executeWorker(units, options, workerIndex, shutdown, report, shar
           void ready.catch(() => {});
           recycled = {
             browserContextId: managedContext.browserContextId,
-            headless: managedContext.headless,
+            target: managedContext.target,
             pageOptions,
             ...desc,
             ready,

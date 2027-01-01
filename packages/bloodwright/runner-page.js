@@ -5,15 +5,14 @@ import inspector from 'node:inspector';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { inspect as formatValue, isDeepStrictEqual } from 'node:util';
+import { isDeepStrictEqual } from 'node:util';
 import { DirectPage, modifierMask, navigationWaitUntil } from './direct-session.js';
 import { operationTimeout } from './launcher.js';
-import { matchesAriaSnapshot, parseAriaSnapshot } from './runner-aria.js';
-import { debuggable, subtitle } from './runner-debugger.js';
 import { closedMessage, manageListeners, TimeoutError, waitForEvent } from './runner-events.js';
 import { mimeType } from './runner-mime.js';
 import { PageRoutes } from './runner-route.js';
 import { userAgentMetadata } from './runner-emulation.js';
+import { plainRoles, readElement } from './runner-read-element.js';
 import { answerBinding, bindingChannel, disposable, installBinding } from './runner-bindings.js';
 import { Clock } from './runner-clock.js';
 import { enginesSource, parseSelector, visitAllSelectorParts } from './playwright-selectors.js';
@@ -280,15 +279,6 @@ function buildMotionTrackerSource(ev) {
 
 const normalize = value => String(value ?? '').replace(/\s+/g, ' ').trim();
 
-function matches(actual, expected, contains = false) {
-  if (expected instanceof RegExp) return new RegExp(expected).test(actual);
-  return contains ? normalize(actual).includes(normalize(expected)) : normalize(actual) === normalize(expected);
-}
-
-function matchesExact(actual, expected) {
-  return expected instanceof RegExp ? new RegExp(expected).test(actual) : actual === expected;
-}
-
 // The error of an action that its `signal` option stopped, as in Playwright.
 function abortError({ reason }, message = reason instanceof Error ? reason.message : String(reason)) {
   return Object.assign(new Error(message, { cause: reason }), { name: 'AbortError' });
@@ -318,7 +308,7 @@ function hideNextMouseMove(el) {
   }, true);
 }
 
-const contextLost = /Could not find object with given id|Cannot find context with|context was destroyed|navigated or closed|No node found for given backend id|Document is not active/i;
+export const contextLost = /Could not find object with given id|Cannot find context with|context was destroyed|navigated or closed|No node found for given backend id|Document is not active/i;
 
 /** Resolves with undefined when a navigation replaces the document that the probe was reading. */
 async function unlessNavigated(probe) {
@@ -345,7 +335,7 @@ export async function poll(probe, timeout, message, signal, strict = false) {
   throw new TimeoutError(typeof message === 'function' ? message() : message);
 }
 
-async function inspect({ selectors, operation, value, remaining, previous, motionEv, readKey, position, frame, engineCount, force, scroll }, element) {
+async function inspect({ selectors, operation, value, remaining, previous, motionEv, readKey, position, frame, engineCount, force, scroll, roleRules, readElement, plainRoles }, element) {
   const normalize = text => String(text ?? '').replace(/\s+/g, ' ').trim();
   const match = (text, query) => {
     text = normalize(text);
@@ -404,7 +394,19 @@ async function inspect({ selectors, operation, value, remaining, previous, motio
       const rect = node.getBoundingClientRect();
       return styleOf(node).visibility === 'visible' && rect.width > 0 && rect.height > 0 && !skipped(node);
     };
-    return (frame ? frame.visible : true) && visibleRect(el) && frameChain(el).every(visibleRect);
+    // An element with display: contents has no box of its own, but its content can have one.
+    function rendered(node) {
+      if (styleOf(node).display !== 'contents') return visibleRect(node);
+      return [...node.childNodes].some(child => {
+        if (child.nodeType === Node.ELEMENT_NODE) return rendered(child);
+        if (child.nodeType !== Node.TEXT_NODE) return false;
+        const range = node.ownerDocument.createRange();
+        range.selectNode(child);
+        const { width, height } = range.getBoundingClientRect();
+        return width > 0 && height > 0;
+      });
+    }
+    return (frame ? frame.visible : true) && rendered(el) && frameChain(el).every(visibleRect);
   }
   const enabled = el => !el.matches(':disabled') && !el.closest('[aria-disabled="true"]');
   const checked = el => el.matches(':checked') || el.getAttribute('aria-checked') === 'true';
@@ -539,7 +541,9 @@ async function inspect({ selectors, operation, value, remaining, previous, motio
           }
         });
       } else {
-        nodes = [...new Set(nodes.flatMap(el => queryOpenRoots(el, '*')))].filter(el => {
+        // As in Playwright, getByText() can also match the element it starts from.
+        const candidates = el => [...(kind === 'text' && el.nodeType === Node.ELEMENT_NODE ? [el] : []), ...queryOpenRoots(el, '*')];
+        nodes = [...new Set(nodes.flatMap(candidates))].filter(el => {
           if (kind === 'label') return match(label(el), query) && (el.labels?.length
             || el.hasAttribute('aria-label') || el.hasAttribute('aria-labelledby'));
           if (kind === 'placeholder') return el.hasAttribute('placeholder') && match(el.getAttribute('placeholder'), query);
@@ -575,8 +579,21 @@ async function inspect({ selectors, operation, value, remaining, previous, motio
   if (operation === 'elements') return nodes;
   if (operation === 'count') return nodes.length;
   if (operation === 'texts') return nodes.map(textOf);
-  if (operation === 'assertion-texts') return nodes.map(assertionText);
-  if (operation === 'classes') return nodes.map(el => el.getAttribute('class') ?? '');
+  if (operation === 'expect-all') {
+    if (value.expression === 'class') return nodes.map(el => el.classList.toString());
+    return nodes.map(el => value.useInnerText ? el.innerText : assertionText(el));
+  }
+  if (operation === 'expect') {
+    if (!nodes.length) return { count: 0 };
+    const needsRoles = Symbol('needs roles');
+    try {
+      return readElement(nodes.length > 1 ? nodes : nodes[0], value,
+        { roles: roleRules ?? plainRoles(needsRoles), visible, textOf: assertionText });
+    } catch (error) {
+      if (error !== needsRoles) throw error;
+      return { needsRoles: true };
+    }
+  }
   if (operation === 'state') return { count: nodes.length, visible: nodes.length === 1 && visible(nodes[0]) };
   if (operation === 'element') return nodes.length === 1 ? nodes[0] : nodes.length;
   if (operation === 'file-input') {
@@ -594,7 +611,6 @@ async function inspect({ selectors, operation, value, remaining, previous, motio
   }
   if (nodes.length !== 1) return { count: nodes.length };
   let [el] = nodes;
-  if (operation === 'assertion-text') return { count: 1, text: assertionText(el) };
   const doc = el.ownerDocument;
   const view = doc.defaultView;
   if (operation === 'viewport-ratio') {
@@ -613,24 +629,10 @@ async function inspect({ selectors, operation, value, remaining, previous, motio
     });
     return { count: 1, ratio };
   }
-  if (operation === 'css') {
-    const style = styleOf(el);
-    return { count: 1, css: style.getPropertyValue(value) || String(style[value] ?? '') };
-  }
   if (operation === 'read') {
     if (readKey === 'elementState') return { count: 1, elementState: await elementState(el, value) };
-    if (readKey === 'editable') {
-      const control = el.matches('input,textarea,select');
-      const content = el.isContentEditable;
-      const aria = el.getAttribute('aria-readonly');
-      if (!control && !content && aria === null) throw new Error('Locator does not point to an editable control');
-      return { count: 1, editable: enabled(el) && !el.readOnly && aria !== 'true' };
-    }
     if (readKey === 'text') return { count: 1, text: textOf(el) };
     if (readKey === 'checked') return { count: 1, checked: checked(el) };
-    if (readKey === 'enabled') return { count: 1, enabled: enabled(el) };
-    if (readKey === 'focused') return { count: 1, focused: el.getRootNode().activeElement === el };
-    if (readKey === 'empty') return { count: 1, empty: el.matches('input,textarea') ? el.value === '' : !el.textContent?.trim() };
     if (readKey === 'value') return { count: 1, value: el.matches('input,textarea,select') ? el.value : undefined };
     if (readKey === 'attribute') return { count: 1, attribute: value === undefined ? undefined : el.getAttribute(value) };
     if (readKey === 'innerText') return { count: 1, innerText: el.innerText ?? textOf(el) };
@@ -1313,7 +1315,7 @@ export async function initScriptSource(script, arg) {
 }
 
 /** Calls a function with an object that `Page.inspect()` or a handle returned. */
-function callElement(page, { objectId, sessionId, frameId }, fn, arg, byValue = true) {
+export function callElement(page, { objectId, sessionId, frameId }, fn, arg, byValue = true) {
   const frame = page.frameById(frameId);
   const handle = createHandle(page, frame, sessionId, { type: 'object', objectId });
   return byValue ? handle.evaluate(fn, arg) : handle.evaluateHandle(fn, arg);
@@ -1372,9 +1374,16 @@ export function checkHeaders(headers) {
   return Object.fromEntries(entries);
 }
 
-const inspectSource = '(' + inspect + ')';
+/** The inspector, with the role rules that only some assertions need. */
+export const inspectorSource = roleRules => `(() => {
+  const inspect = ${inspect}, readElement = ${readElement}, plainRoles = ${plainRoles}, roleRules = ${roleRules};
+  const run = (args, element) => inspect({ ...args, roleRules, readElement, plainRoles }, element);
+  return Object.defineProperty(run, 'engines', { set(engines) { inspect.engines = engines; } });
+})()`;
+const inspectSource = inspectorSource();
 const needsEngines = 'bloodwright: needs engines';
 const isoInspectorSource = "if(typeof location!=='undefined'&&location.href==='about:blank'){}else{globalThis.__bwInspect=" + inspectSource + ';}';
+const defaultInspector = { name: '__bwInspect', script: inspectSource };
 const callInspector = 'function (args) { return (0, this)(args); }';
 
 function mediaParams({ media, colorScheme, reducedMotion, forcedColors, contrast }) {
@@ -1489,7 +1498,7 @@ export class Page extends DirectPage {
   #clock;
   #closeContext;
   #geolocation;
-  #inspector;
+  #inspectors = new Map();
   #viewport;
   #motionEv = '_m' + randomBytes(5).toString('hex');
   #motionPromise;
@@ -1556,16 +1565,12 @@ export class Page extends DirectPage {
         }
       } else if (method === 'Runtime.executionContextsCleared') {
         this.#frameContexts.clear();
-        const inspector = this.#inspector;
-        this.#inspector = undefined;
+        this.#dropInspectors();
         this.#isoContextId = undefined;
         this.#isoCreating = undefined;
-        if (inspector) void inspector.then(id => this.release(id), () => {});
       } else if (method === 'Page.frameNavigated' && !params.frame.parentId) {
         this.#domContentLoaded = false;
-        const inspector = this.#inspector;
-        this.#inspector = undefined;
-        if (inspector) void inspector.then(id => this.release(id), () => {});
+        this.#dropInspectors();
       }
       this.#trackFrames(method, params);
       if (method === 'Page.lifecycleEvent' && params.name === 'init') {
@@ -2009,7 +2014,8 @@ export class Page extends DirectPage {
     return this.#motionPromise;
   }
 
-  async close() {
+  async close({ reason } = {}) {
+    this.closeReason ??= reason;
     this.#tainted = true;
     return this.#closeContext ? this.#closeContext() : super.close();
   }
@@ -2124,8 +2130,13 @@ export class Page extends DirectPage {
     return decodeResult(result);
   }
 
-  async #installInspector() {
-    const { result, exceptionDetails } = await this.send('Runtime.evaluate', { expression: inspectSource });
+  #dropInspectors() {
+    for (const inspector of this.#inspectors.values()) void inspector.then(id => this.release(id), () => {});
+    this.#inspectors.clear();
+  }
+
+  async #installInspector({ script }) {
+    const { result, exceptionDetails } = await this.send('Runtime.evaluate', { expression: script });
     if (exceptionDetails) throw thrown(exceptionDetails);
     return result.objectId;
   }
@@ -2187,6 +2198,7 @@ export class Page extends DirectPage {
     return this.#frameContexts.get(key);
   }
 
+  /** `source` is the script that answers, with the name it is kept under in the page. */
   // One-shot reads have no retry loop of their own, and a redirect can replace several documents in a row.
   async inspect(args, options) {
     const invalid = selectorError(args.selectors);
@@ -2200,24 +2212,26 @@ export class Page extends DirectPage {
     }
   }
 
-  #installIsoEngines(contextId) {
+  #installIsoEngines(contextId, source = defaultInspector) {
     return this.send('Runtime.evaluate', {
-      contextId, expression: '(' + installEngines() + ').call(globalThis.__bwInspect)', returnByValue: true,
+      contextId, expression: '(' + installEngines() + ').call(globalThis.' + source.name + ')', returnByValue: true,
     });
   }
 
-  async #inspect(args, { returnByValue = true, userGesture = true } = {}) {
+  async #inspect(args, { returnByValue = true, userGesture = true, source = defaultInspector } = {}) {
     const payload = { ...args, engineCount: customEngines.size,
       ...(this.options.locateOnlyVisible && { selectors: onlyVisible(args.selectors) }),
       ...(this.#motionPromise && { motionEv: this.#motionEv }) };
     const mainWorld = !returnByValue || inMainWorld(args.selectors);
     if (hasFrameSelector(args.selectors)) {
       return inspectAcrossFrames(this, payload, { returnByValue, userGesture, mainWorld }, {
-        inspectSource, decode: remoteValue, thrown, needsEngines, installEngines,
+        source, decode: remoteValue, thrown, needsEngines, installEngines,
       });
     }
     if (!mainWorld && this.#isoInstalled && this.#isChromium() && this.url() !== 'about:blank') {
-      const expr = 'globalThis.__bwInspect ? globalThis.__bwInspect(' + JSON.stringify(payload) + ') : { __needIso: true }';
+      const installed = 'globalThis.' + source.name;
+      const expr = installed + ' ? ' + installed + '(' + JSON.stringify(payload) + ') : { __needIso: true }';
+      const install = source === defaultInspector ? isoInspectorSource : installed + ' = ' + source.script + '; undefined';
       for (let attempt = 0; attempt < 2; attempt++) {
         let contextId = this.#isoContextId;
         if (contextId === undefined) {
@@ -2225,7 +2239,7 @@ export class Page extends DirectPage {
           catch { break; }
         }
         // Sent ahead of the query so that the first one in a document costs no extra round trips.
-        if (contextId !== this.#enginesContextId && args.selectors.some(({ kind }) => kind === 'engine')) {
+        if (source === defaultInspector && contextId !== this.#enginesContextId && args.selectors.some(({ kind }) => kind === 'engine')) {
           this.#enginesContextId = contextId;
           this.#installIsoEngines(contextId).catch(() => {});
         }
@@ -2246,7 +2260,7 @@ export class Page extends DirectPage {
         if (val && typeof val === 'object' && val.__needIso) {
           if (this.#isoContextId === contextId) this.#isoContextId = undefined;
           try {
-            await this.send('Runtime.evaluate', { contextId, expression: isoInspectorSource, returnByValue: true });
+            await this.send('Runtime.evaluate', { contextId, expression: install, returnByValue: true });
             if (this.#isoContextId === undefined) this.#isoContextId = contextId;
           } catch {
             if (this.#isoContextId === contextId) this.#isoContextId = undefined;
@@ -2254,7 +2268,7 @@ export class Page extends DirectPage {
           continue;
         }
         if (val === needsEngines) {
-          const installed = await this.#installIsoEngines(contextId);
+          const installed = await this.#installIsoEngines(contextId, source);
           if (installed.exceptionDetails) throw thrown(installed.exceptionDetails);
           attempt--;
           continue;
@@ -2263,7 +2277,8 @@ export class Page extends DirectPage {
       }
     }
     for (let attempt = 0; ; attempt++) {
-      const inspector = this.#inspector ??= this.#installInspector();
+      let inspector = this.#inspectors.get(source.name);
+      if (!inspector) this.#inspectors.set(source.name, inspector = this.#installInspector(source));
       let response;
       try {
         response = await this.send('Runtime.callFunctionOn', {
@@ -2271,7 +2286,7 @@ export class Page extends DirectPage {
           arguments: [{ value: payload }], awaitPromise: true, returnByValue, userGesture,
         });
       } catch (error) {
-        if (this.#inspector === inspector) this.#inspector = undefined;
+        if (this.#inspectors.get(source.name) === inspector) this.#inspectors.delete(source.name);
         if (attempt || !contextLost.test(error.message)) {
           throw error;
         }
@@ -2749,46 +2764,67 @@ export class Page extends DirectPage {
   }
 }
 
+const quote = text => "'" + JSON.stringify(text).slice(1, -1).replaceAll('\\"', '"').replaceAll("'", "\\'") + "'";
+const literal = value => value instanceof RegExp ? String(value) : quote(String(value));
+const call = (method, value, { exact } = {}) => `${method}(${literal(value)}${exact && !(value instanceof RegExp) ? ', { exact: true }' : ''})`;
+
+const roleStates = ['checked', 'disabled', 'selected', 'expanded', 'includeHidden', 'level', 'pressed'];
+
 export class Locator {
-  constructor(page, selectors = []) {
+  #description;
+  /** `description` is the code that makes this locator, as Playwright prints it. */
+  constructor(page, selectors = [], description = '') {
     this.page = page;
     this.selectors = selectors;
+    this.#description = description;
   }
 
-  #add(kind, query, options) {
-    return new Locator(this.page, [...this.selectors, { kind, query, ...options }]);
+  toString() { return this.#description; }
+  #describe(step) { return (this.#description && this.#description + '.') + step; }
+
+  #add(step, kind, query, options) {
+    return new Locator(this.page, [...this.selectors, { kind, query, ...options }], this.#describe(step));
   }
+  #select(selector, step) { return new Locator(this.page, [...this.selectors, ...compileSelector(selector)], this.#describe(step)); }
 
   first() { return this.nth(0); }
   last() { return this.nth(-1); }
-  nth(index) { return this.#add('nth', undefined, { index }); }
+  nth(index) { return this.#add(index === 0 ? 'first()' : index === -1 ? 'last()' : `nth(${index})`, 'nth', undefined, { index }); }
   #steps(other, what) {
     if (!(other instanceof Locator) || other.page !== this.page) throw new Error(what + ' must belong to the same frame.');
     return other.selectors;
   }
-  or(other) { return this.#add('or', this.#steps(other, 'Locators')); }
-  and(other) { return this.#add('and', this.#steps(other, 'Locators')); }
+  or(other) { return this.#add(`or(${other})`, 'or', this.#steps(other, 'Locators')); }
+  and(other) { return this.#add(`and(${other})`, 'and', this.#steps(other, 'Locators')); }
   filter({ hasText, hasNotText, has, hasNot, visible } = {}) {
     let located = this;
-    if (hasText) located = located.#add('filter', textQuery(hasText));
-    if (hasNotText) located = located.#add('filter', textQuery(hasNotText), { negate: true });
-    if (has) located = located.#add('has', this.#steps(has, 'Inner "has" locator'));
-    if (hasNot) located = located.#add('has', this.#steps(hasNot, 'Inner "hasNot" locator'), { negate: true });
-    return visible === undefined ? located : located.locator('visible=' + (visible ? 'true' : 'false'));
+    if (hasText) located = located.#add(`filter({ hasText: ${literal(hasText)} })`, 'filter', textQuery(hasText));
+    if (hasNotText) located = located.#add(`filter({ hasNotText: ${literal(hasNotText)} })`, 'filter', textQuery(hasNotText), { negate: true });
+    if (has) located = located.#add(`filter({ has: ${has} })`, 'has', this.#steps(has, 'Inner "has" locator'));
+    if (hasNot) located = located.#add(`filter({ hasNot: ${hasNot} })`, 'has', this.#steps(hasNot, 'Inner "hasNot" locator'), { negate: true });
+    return visible === undefined ? located : located.#select('visible=' + Boolean(visible), visible ? 'visible()' : 'filter({ visible: false })');
   }
   locator(selector, options) {
-    const located = selector instanceof Locator ? this.#add('chain', this.#steps(selector, 'Locators'))
-      : new Locator(this.page, [...this.selectors, ...compileSelector(selector)]);
+    const located = selector instanceof Locator ? this.#add(`locator(${selector})`, 'chain', this.#steps(selector, 'Locators'))
+      : this.#select(selector, call('locator', String(selector).replace(/^css=/, '')));
     return options ? located.filter(options) : located;
   }
   frameLocator(selector) { return this.locator(selector).contentFrame(); }
-  contentFrame() { return new FrameLocator(this.page, this.selectors); }
-  getByRole(role, options) { return this.locator(roleSelector(role, options)); }
-  getByLabel(text, { exact } = {}) { return this.#add('label', textQuery(text, exact)); }
-  getByText(text, { exact } = {}) { return this.#add('text', textQuery(text, exact)); }
-  getByPlaceholder(text, { exact } = {}) { return this.#add('placeholder', textQuery(text, exact)); }
+  contentFrame() { return new FrameLocator(this.page, this.selectors, this.#description); }
+  getByRole(role, options = {}) {
+    const { name, description, exact } = options;
+    const shown = [
+      ...['name', 'description'].filter(key => options[key] !== undefined).map(key => key + ': ' + literal(options[key])),
+      ...(exact && [name, description].some(text => typeof text === 'string') ? ['exact: true'] : []),
+      ...roleStates.filter(key => options[key] !== undefined).map(key => key + ': ' + options[key]),
+    ].join(', ');
+    return this.#select(roleSelector(role, options), `getByRole(${quote(role)}${shown && `, { ${shown} }`})`);
+  }
+  getByLabel(text, { exact } = {}) { return this.#add(call('getByLabel', text, { exact }), 'label', textQuery(text, exact)); }
+  getByText(text, { exact } = {}) { return this.#add(call('getByText', text, { exact }), 'text', textQuery(text, exact)); }
+  getByPlaceholder(text, { exact } = {}) { return this.#add(call('getByPlaceholder', text, { exact }), 'placeholder', textQuery(text, exact)); }
   getByTestId(id) {
-    return this.#add('testId', id instanceof RegExp ? textQuery(id) : { text: id }, { attributes: testIdAttribute.split(',') });
+    return this.#add(call('getByTestId', id), 'testId', id instanceof RegExp ? textQuery(id) : { text: id }, { attributes: testIdAttribute.split(',') });
   }
 
   inspect(operation, value, options) {
@@ -3175,16 +3211,18 @@ export class Locator {
 }
 
 export class FrameLocator {
-  constructor(page, hostSelectors) {
+  #description;
+  constructor(page, hostSelectors, description) {
     this.page = page;
     this.hostSelectors = hostSelectors;
+    this.#description = description;
   }
 
   first() { return this.nth(0); }
   last() { return this.nth(-1); }
   nth(index) { return this.owner().nth(index).contentFrame(); }
-  owner() { return new Locator(this.page, this.hostSelectors); }
-  #inside() { return new Locator(this.page, [...this.hostSelectors, { kind: 'frame' }]); }
+  owner() { return new Locator(this.page, this.hostSelectors, this.#description); }
+  #inside() { return new Locator(this.page, [...this.hostSelectors, { kind: 'frame' }], this.#description + '.contentFrame()'); }
   frameLocator(selector) { return this.#inside().frameLocator(selector); }
   locator(css, options) { return this.#inside().locator(css, options); }
   getByRole(role, options) { return this.#inside().getByRole(role, options); }
@@ -3192,116 +3230,4 @@ export class FrameLocator {
   getByText(text, options) { return this.#inside().getByText(text, options); }
   getByPlaceholder(text, options) { return this.#inside().getByPlaceholder(text, options); }
   getByTestId(id) { return this.#inside().getByTestId(id); }
-}
-
-const format = value => value instanceof RegExp ? String(value) : JSON.stringify(value) ?? String(value);
-
-function bindWebMatchers(actual, negated, defaultTimeout) {
-  const locator = actual instanceof Locator;
-  const page = actual instanceof Page ? actual : locator ? actual.page : undefined;
-  const message = (name, expected) => 'Expected ' + (locator ? 'locator' : page ? 'page' : format(actual))
-    + ' ' + (negated ? 'not ' : '') + name + (expected === undefined ? '' : ' ' + format(expected));
-  function retry(name, expected, timeout, probe) {
-    const scope = page.getScope();
-    const title = () => 'Expect "' + name.replace(/[A-Z]/g, letter => '.' + letter.toLowerCase()) + '"' + (locator ? subtitle(actual) : '');
-    return debuggable(page, title, () => page.trackStep('expect(' + (locator ? 'locator' : 'page') + ').' + name + '()', () => poll(async remaining => {
-      if (page.hasLocatorHandlers) await page.runLocatorHandlers(remaining);
-      const pass = await unlessNavigated(probe);
-      return pass !== undefined && Boolean(pass) !== negated || undefined;
-    }, timeout ?? defaultTimeout, message(name, expected), scope?.signal).catch(error => {
-      if (!scope?.finished) throw error;
-    })));
-  }
-  const web = (name, probe) => (expected, { timeout } = {}) => retry(name, expected, timeout, () => probe(expected));
-  const state = (name, probe) => ({ timeout } = {}) => retry(name, undefined, timeout, probe);
-  async function read(probe, attribute, operation = 'read') {
-    const result = await actual.inspect(operation, attribute);
-    if (result.count > 1) throw new Error('strict mode violation: locator resolved to ' + result.count + ' elements');
-    return result.count ? probe(result) : undefined;
-  }
-  return {
-    ...(locator ? {
-      toBeAttached: ({ attached = true, timeout } = {}) => retry('toBeAttached', attached, timeout, async () => {
-        const { count } = await actual.inspect('state');
-        if (count > 1) throw new Error('strict mode violation: locator resolved to ' + count + ' elements');
-        return (count === 1) === attached;
-      }),
-      toBeVisible: state('toBeVisible', () => actual.isVisible()),
-      toBeHidden: state('toBeHidden', async () => !(await actual.isVisible())),
-      toBeEmpty: state('toBeEmpty', () => read(result => result.empty)),
-      toHaveClass: web('toHaveClass', async expected => {
-        const classes = await actual.inspect('classes');
-        if (Array.isArray(expected)) {
-          return classes.length === expected.length && expected.every((value, i) => matchesExact(classes[i], value));
-        }
-        if (classes.length > 1) throw new Error('strict mode violation: locator resolved to ' + classes.length + ' elements');
-        return classes.length ? matchesExact(classes[0], expected) : undefined;
-      }),
-      toMatchAriaSnapshot: (expected, { timeout } = {}) => {
-        const template = parseAriaSnapshot(expected);
-        return retry('toMatchAriaSnapshot', expected, timeout, async () => {
-          const tree = await actual.ariaNodes();
-          return tree && matchesAriaSnapshot(tree, template);
-        });
-      },
-      toHaveText: web('toHaveText', async expected => Array.isArray(expected)
-        ? compareTexts(await actual.inspect('assertion-texts'), expected, false)
-        : read(result => matches(result.text, expected), undefined, 'assertion-text')),
-      toContainText: web('toContainText', async expected => Array.isArray(expected)
-        ? compareTexts(await actual.inspect('assertion-texts'), expected, true)
-        : read(result => matches(result.text, expected, true), undefined, 'assertion-text')),
-      toHaveValue: web('toHaveValue', expected => read(result => result.value === undefined ? undefined : matchesExact(result.value, expected))),
-      toHaveCount: web('toHaveCount', async expected => await actual.count() === expected),
-      toHaveAttribute: (name, expected, { timeout } = {}) => retry('toHaveAttribute', name, timeout,
-        () => read(({ attribute }) => attribute !== null && (expected === undefined || matchesExact(attribute, expected)), name)),
-      toBeChecked: state('toBeChecked', () => read(result => result.checked)),
-      toBeDisabled: state('toBeDisabled', () => read(result => !result.enabled)),
-      toBeEnabled: state('toBeEnabled', () => read(result => result.enabled)),
-      toBeEditable: ({ editable = true, timeout } = {}) => retry('toBeEditable', editable, timeout, async () => {
-        const result = await actual.inspect('read', undefined, { readKey: 'editable' });
-        if (result.count > 1) throw new Error('strict mode violation: locator resolved to ' + result.count + ' elements');
-        return result.count ? result.editable === editable : undefined;
-      }),
-      toBeFocused: state('toBeFocused', () => read(result => result.focused)),
-      toBeInViewport: ({ ratio = 0, timeout } = {}) => retry('toBeInViewport', ratio || undefined, timeout, async () => {
-        const visible = await read(result => result.ratio, undefined, 'viewport-ratio');
-        if (visible === null) return undefined;
-        // As in Playwright, a missing element is not in the viewport.
-        return visible > 0 && visible > ratio - 1e-9;
-      }),
-      toHaveCSS: (name, expected, { timeout } = {}) => retry('toHaveCSS', expected, timeout,
-        () => read(({ css }) => matchesExact(css, expected), name, 'css')),
-    } : page ? {
-      toHaveTitle: web('toHaveTitle', async expected => matches(await actual.title(), expected)),
-      toHaveURL: web('toHaveURL', expected => matches(actual.url(),
-        typeof expected === 'string' && page.options.baseURL ? new URL(expected, page.options.baseURL).href : expected)),
-    } : {}),
-  };
-}
-
-const pageMatcherNames = ['toHaveTitle', 'toHaveURL'];
-const locatorMatcherNames = Object.keys(bindWebMatchers(new Locator(), false, 0));
-
-export const webMatchers = Object.fromEntries([...pageMatcherNames, ...locatorMatcherNames].map(name => [name, async function (actual, ...args) {
-  const [type, label] = pageMatcherNames.includes(name) ? [Page, 'Page'] : [Locator, 'Locator'];
-  if (!(actual instanceof type)) {
-    const received = actual !== null && typeof actual === 'object'
-      ? actual.constructor?.name + ' ' + formatValue(actual) : String(actual);
-    throw new Error(name + ' can be only used with ' + label + ' object, was called with ' + received);
-  }
-  const { page } = actual instanceof Page ? { page: actual } : actual;
-  try {
-    await bindWebMatchers(actual, this.isNot, this.timeout)[name](...args);
-    return { pass: !this.isNot, message: () => '' };
-  } catch (error) {
-    page.signal?.throwIfAborted();
-    return { pass: this.isNot, message: () => error.message };
-  }
-}]));
-
-function compareTexts(actual, expected, contains) {
-  if (!contains) return actual.length === expected.length && expected.every((text, index) => matches(actual[index], text));
-  let index = 0;
-  for (const text of actual) if (index < expected.length && matches(text, expected[index], true)) index++;
-  return index === expected.length;
 }

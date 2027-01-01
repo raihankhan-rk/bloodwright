@@ -53,10 +53,11 @@ const frameHostMetaFn = `function (parentFrame) {
   });
 }`;
 
-const scrollAncestorIfOffscreenFn = `function () {
+const scrollAncestorIfOffscreenFn = `function (scroll) {
   const view = this.ownerDocument.defaultView;
   let rect = this.getBoundingClientRect();
-  if (rect.bottom <= 0 || rect.top >= view.innerHeight || rect.right <= 0 || rect.left >= view.innerWidth) {
+  if (scroll !== 'none'
+      && (rect.bottom <= 0 || rect.top >= view.innerHeight || rect.right <= 0 || rect.left >= view.innerWidth)) {
     this.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
     rect = this.getBoundingClientRect();
   }
@@ -67,7 +68,7 @@ const scrollAncestorIfOffscreenFn = `function () {
   };
 }`;
 
-const hitTestAncestorFn = `function (x, y) {
+const hitTestAncestorFn = `function (x, y, force, scroll) {
   const doc = this.ownerDocument;
   const view = doc.defaultView;
   const measure = () => {
@@ -78,17 +79,19 @@ const hitTestAncestorFn = `function (x, y) {
     return { px: x + ox, py: y + oy };
   };
   let { px, py } = measure();
-  if (px < 0 || py < 0 || px >= view.innerWidth || py >= view.innerHeight) {
+  if (scroll !== 'none' && (px < 0 || py < 0 || px >= view.innerWidth || py >= view.innerHeight)) {
     this.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'instant' });
     ({ px, py } = measure());
     if (px < 0 || py < 0 || px >= view.innerWidth || py >= view.innerHeight) {
       view.scrollBy(px - view.innerWidth / 2, py - view.innerHeight / 2);
       ({ px, py } = measure());
     }
-    if (px < 0 || py < 0 || px >= view.innerWidth || py >= view.innerHeight) {
-      return { blocked: 'element outside the viewport' };
-    }
   }
+  if (px < 0 || py < 0 || px >= view.innerWidth || py >= view.innerHeight) {
+    if (force) throw new Error('Element is outside of the viewport');
+    return { blocked: 'element outside the viewport' };
+  }
+  if (force) return { x: px, y: py };
   const isShadowRoot = node => node.nodeType === Node.DOCUMENT_FRAGMENT_NODE && node.host;
   const elementAtPoint = (target, px, py) => {
     const roots = [];
@@ -132,8 +135,8 @@ function splitFrameSegments(selectors) {
   return segments;
 }
 
-export async function inspectAcrossFrames(page, args, { returnByValue = true, userGesture = true }, helpers) {
-  const { inspectSource, decode, thrown } = helpers;
+export async function inspectAcrossFrames(page, args, { returnByValue = true, userGesture = true, mainWorld = false }, helpers) {
+  const { inspectSource, decode, thrown, needsEngines, installEngines } = helpers;
   const toRelease = [];
 
   async function resolveContextId(frameCtx, wantMainWorld) {
@@ -157,6 +160,7 @@ export async function inspectAcrossFrames(page, args, { returnByValue = true, us
         const res = await page.sendTo(ancestor.sessionId, 'Runtime.callFunctionOn', {
           objectId: ancestor.objectId,
           functionDeclaration: scrollAncestorIfOffscreenFn,
+          arguments: [{ value: frameArgs.scroll }],
           returnByValue: true,
         });
         if (res.exceptionDetails) throw thrown(res.exceptionDetails);
@@ -166,8 +170,8 @@ export async function inspectAcrossFrames(page, args, { returnByValue = true, us
       }
       if (frameMeta) frameMeta = { ...frameMeta, offsetX, offsetY };
     }
-    const payload = frameMeta ? { ...frameArgs, frame: frameMeta } : frameArgs;
-    const contextId = await resolveContextId(frameCtx, !byValue);
+    const payload = { ...frameArgs, engineCount: args.engineCount, ...(frameMeta && { frame: frameMeta }) };
+    const contextId = await resolveContextId(frameCtx, mainWorld || !byValue);
     const params = {
       expression: inspectSource + '(' + JSON.stringify(payload) + ')',
       awaitPromise: true,
@@ -175,7 +179,12 @@ export async function inspectAcrossFrames(page, args, { returnByValue = true, us
       userGesture: gesture,
     };
     if (contextId !== undefined) params.contextId = contextId;
-    const response = await page.sendTo(frameCtx.sessionId, 'Runtime.evaluate', params);
+    let response = await page.sendTo(frameCtx.sessionId, 'Runtime.evaluate', params);
+    if (response.result.value === needsEngines) {
+      params.expression = '(() => { const inspect = ' + inspectSource + '; (' + installEngines() + ').call(inspect);'
+        + 'return inspect(' + JSON.stringify(payload) + '); })()';
+      response = await page.sendTo(frameCtx.sessionId, 'Runtime.evaluate', params);
+    }
     if (response.exceptionDetails) throw thrown(response.exceptionDetails);
     if (!byValue) return { ...response.result, sessionId: frameCtx.sessionId, frameId: frameCtx.frameId };
     const value = decode(response.result);
@@ -186,7 +195,7 @@ export async function inspectAcrossFrames(page, args, { returnByValue = true, us
         const hitRes = await page.sendTo(ancestor.sessionId, 'Runtime.callFunctionOn', {
           objectId: ancestor.objectId,
           functionDeclaration: hitTestAncestorFn,
-          arguments: [{ value: x }, { value: y }],
+          arguments: [{ value: x }, { value: y }, { value: frameArgs.force }, { value: frameArgs.scroll }],
           returnByValue: true,
         });
         if (hitRes.exceptionDetails) throw thrown(hitRes.exceptionDetails);

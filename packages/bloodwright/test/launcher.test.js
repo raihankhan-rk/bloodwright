@@ -345,11 +345,25 @@ test('persistent CDP close saves localStorage from every page before Chrome quit
     return (await client.send('Runtime.evaluate', { expression }, sessionId)).result.value;
   };
   client = await launchDirect({ ...chromeOptions, profile });
-  for (const url of origins) await visit(url, 'localStorage.setItem("kept", location.hostname)');
-  await pauseStorage(profile);
+  // A page holding this much memory takes long enough to exit for Chrome to report it closed first.
+  const save = 'globalThis.held = Array.from({ length: 8 }, () => new Uint8Array(50 << 20).fill(1)); localStorage.setItem("kept", "saved-" + location.hostname)';
+  for (const url of origins) await visit(url, save);
+  const send = client.send.bind(client);
+  let saved;
+  client.send = async (method, ...rest) => {
+    if (method === 'Browser.close') {
+      const directory = join(profile, 'Default', 'Local Storage', 'leveldb');
+      const files = (await readdir(directory)).filter(name => /\.(log|ldb)$/.test(name));
+      const stored = (await Promise.all(files.map(name => readFile(join(directory, name), 'latin1')))).join('');
+      saved = origins.map(url => stored.includes('saved-' + new URL(url).hostname));
+    }
+    return send(method, ...rest);
+  };
+  await pauseStorage(profile, 20);
   await client.close();
+  assert.deepEqual(saved, [true, true]);
   client = await launchDirect({ ...chromeOptions, profile });
-  for (const url of origins) assert.equal(await visit(url, 'localStorage.getItem("kept")'), new URL(url).hostname);
+  for (const url of origins) assert.equal(await visit(url, 'localStorage.getItem("kept")'), 'saved-' + new URL(url).hostname);
 });
 
 test('forced WebSocket transport launches and evaluates over direct CDP', chromeTest, async (t) => {

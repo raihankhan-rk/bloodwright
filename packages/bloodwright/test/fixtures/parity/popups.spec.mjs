@@ -9,6 +9,7 @@ const headers = [];
 test.beforeAll(async () => {
   site = createServer((request, response) => {
     if (request.url === '/popup') headers.push(request.headers['x-test']);
+    if (request.url === '/download') return response.writeHead(200, { 'content-disposition': 'attachment; filename=a.txt' }).end('file');
     response.writeHead(200, { 'content-type': 'text/html' })
       .end(request.url === '/' ? '<a target=_blank href=/popup>link</a><form target=_blank method=post action=/popup></form>' : popup);
   });
@@ -35,7 +36,7 @@ for (const [kind, open] of Object.entries(kinds)) {
     headers.length = 0;
     for (let i = 0; i < 5; i++) {
       const [opened] = await Promise.all([context.waitForEvent('page'), page.evaluate(open)]);
-      await opened.waitForURL('**/popup');
+      expect(opened.url()).toBe(origin + '/popup');
       await opened.waitForLoadState();
       expect(await opened.evaluate(() => window.seen)).toEqual(['early', 'popups', 'Asia/Tokyo', 'fr-FR', true]);
       expect(await opened.title()).toBe('popup');
@@ -54,3 +55,16 @@ for (const [kind, open] of Object.entries(kinds)) {
     expect(opened.url()).toBe(origin + '/popup');
   });
 }
+
+test('popups that close at once are reported', async () => {
+  const context = await browser.newContext();
+  const page = await context.newPage();
+  await page.goto(origin);
+  const closing = [() => void window.open('/popup').close(), () => void window.open('/download'), () => void window.open('/download', '', 'noopener')];
+  for (const open of closing) {
+    for (let i = 0; i < 5; i++) {
+      const [opened] = await Promise.all([context.waitForEvent('page'), page.evaluate(open)]);
+      expect(opened.url()).toBe('');
+    }
+  }
+});

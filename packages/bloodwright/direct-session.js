@@ -350,15 +350,31 @@ export class DirectPage extends EventEmitter {
     ];
     const held = this.#held;
     const url = this.#url;
-    const ready = this.#clientSendBatch(batch, { settled: true }).then(results => {
+    const navigated = held && this.#firstNavigation();
+    const ready = this.#clientSendBatch(batch, { settled: true }).then(async results => {
       const { frame } = this.#checkAttached(batch, results);
       this.#frameId = frame.id;
+      // Like Playwright, wait until a new page has left its initial empty document.
+      if (held && (frame.url === '' || frame.url === ':')) await navigated;
       // A held page can navigate before all replies are in.
-      if (!held || this.#url === url) this.#url = (frame.url || url) + (frame.urlFragment ?? '');
+      else if (!held || this.#url === url) this.#url = frame.url + (frame.urlFragment ?? '');
     });
     if (held) this.#hold(ready);
     else await ready;
     return sessionId;
+  }
+
+  #firstNavigation() {
+    return new Promise(resolve => {
+      const done = () => {
+        this.off('protocol', onProtocol);
+        this.closedSignal.removeEventListener('abort', done);
+        resolve();
+      };
+      const onProtocol = (method, params) => { if (method === 'Page.frameNavigated' && !params.frame.parentId) done(); };
+      this.on('protocol', onProtocol);
+      this.closedSignal.addEventListener('abort', done);
+    });
   }
 
   #checkAttached(batch, results) {
@@ -385,13 +401,21 @@ export class DirectPage extends EventEmitter {
    */
   async setUpPaused(setup) {
     this.#held = [];
+    this.#url = '';
     const done = setup();
     void done.catch(() => {});
     // By now `setup` has sent all it can without a reply.
     await new Promise(resolve => setImmediate(resolve));
     const held = this.#held;
     this.#held = undefined;
-    await Promise.all([this.client.send('Runtime.runIfWaitingForDebugger', {}, this.#sessionIdValue), done, ...held]);
+    const running = Promise.all([this.client.send('Runtime.runIfWaitingForDebugger', {}, this.#sessionIdValue), done, ...held]);
+    // A popup can close at once, for example when it starts a download. Chrome then drops replies, and Playwright still reports it.
+    const closed = new Promise(resolve => {
+      if (this.isClosed()) resolve();
+      else this.closedSignal.addEventListener('abort', resolve, { once: true });
+    });
+    try { await Promise.race([running, closed]); }
+    catch (error) { if (!this.isClosed()) throw error; }
   }
 
   attachExisting(sessionId, frameId, url = 'about:blank') {

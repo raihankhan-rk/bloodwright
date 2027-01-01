@@ -245,6 +245,13 @@ export class Frame {
     }, this.#page.options.timeout, 'Timed out waiting for the frame to load', this.#page.signal);
   }
 
+  /** The DevTools target of a frame that runs in a process of its own. */
+  async ownTargetId() {
+    if (!this.#parent) return this.#page.targetId;
+    if ((await this.#page.oopifSessions()).some(({ frameId }) => frameId === this.#id)) return this.#id;
+    throw new Error("browserContext.newCDPSession: This frame does not have a separate CDP session, it is a part of the parent frame's session");
+  }
+
   /** A locator for the whole document of the frame. */
   root() { return new Locator(this.#page, this.#path()); }
   #path() { return this.#parent ? [...this.#parent.#path(), { kind: 'frame', id: this.#id }] : []; }

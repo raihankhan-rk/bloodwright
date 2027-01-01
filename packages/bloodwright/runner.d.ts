@@ -1,3 +1,4 @@
+import type { EventEmitter } from 'node:events';
 import type { Readable } from 'node:stream';
 import type { LaunchOptions } from './direct.js';
 
@@ -316,6 +317,10 @@ export class Page implements Finders, AsyncDisposable, Bindings {
   clearPageErrors(): Promise<void>;
   readonly clock: Clock;
   readonly request: APIRequestContext;
+  readonly coverage: Coverage;
+  readonly localStorage: WebStorage;
+  readonly sessionStorage: WebStorage;
+  requestGC(): Promise<void>;
   keyboard: {
     down(key: string): Promise<void>;
     up(key: string): Promise<void>;
@@ -816,8 +821,38 @@ export interface RunnerUseOptions {
   /** The attribute that `getByTestId` reads. Separate several names with commas. */
   testIdAttribute?: string;
 }
-export interface Browser {
+export interface Coverage {
+  startJSCoverage(options?: { resetOnNavigation?: boolean; reportAnonymousScripts?: boolean }): Promise<void>;
+  stopJSCoverage(): Promise<{
+    url: string; scriptId: string; source?: string;
+    functions: { functionName: string; isBlockCoverage: boolean; ranges: { count: number; startOffset: number; endOffset: number }[] }[];
+  }[]>;
+  startCSSCoverage(options?: { resetOnNavigation?: boolean }): Promise<void>;
+  stopCSSCoverage(): Promise<{ url: string; text?: string; ranges: { start: number; end: number }[] }[]>;
+}
+export interface WebStorage {
+  items(): Promise<{ name: string; value: string }[]>;
+  getItem(name: string): Promise<string | null>;
+  setItem(name: string, value: string): Promise<void>;
+  removeItem(name: string): Promise<void>;
+  clear(): Promise<void>;
+}
+export interface CDPSession extends EventEmitter {
+  send(method: string, params?: object, options?: { timeout?: number; signal?: AbortSignal }): Promise<any>;
+  detach(): Promise<void>;
+}
+export interface BrowserType {
+  name(): string;
+}
+export const errors: { TimeoutError: new (message?: string) => Error };
+
+export interface Browser extends AsyncDisposable, EventSource<{ context: BrowserContext; disconnected: Browser }>, ListenerRemoval {
+  browserType(): BrowserType;
+  contexts(): BrowserContext[];
+  isConnected(): boolean;
   version(): string;
+  newBrowserCDPSession(): Promise<CDPSession>;
+  close(options?: { reason?: string }): Promise<void>;
   newContext(options?: Omit<RunnerUseOptions, 'headless' | 'launchOptions' | 'channel'>): Promise<BrowserContext>;
   newPage(options?: Omit<RunnerUseOptions, 'headless' | 'launchOptions' | 'channel'>): Promise<Page>;
 }
@@ -832,7 +867,7 @@ export interface RunnerLaunchOptions extends Pick<LaunchOptions, 'headless' | 'e
   chromiumSandbox?: boolean;
   proxy?: { server: string; bypass?: string; username?: string; password?: string };
 }
-export const chromium: {
+export const chromium: BrowserType & {
   name(): 'chromium';
   launch(options?: RunnerLaunchOptions): Promise<AttachedBrowser>;
   /** Attaches to an explicit HTTP(S) discovery URL or browser-level WS(S) endpoint. */
@@ -852,6 +887,9 @@ export interface BrowserContext extends Bindings, Routing, AsyncDisposable, Even
   readonly tracing: Tracing;
   readonly request: APIRequestContext;
   browser(): Browser;
+  newCDPSession(target: Page | Frame): Promise<CDPSession>;
+  /** @deprecated Chrome no longer has background pages, so this is always empty. */
+  backgroundPages(): Page[];
   newPage(): Promise<Page>;
   pages(): Page[];
   isClosed(): boolean;

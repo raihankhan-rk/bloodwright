@@ -18,7 +18,7 @@ import { checkHeaders, DownloadStore, initScriptSource, Page, selectors } from '
 import { Routes } from './runner-route.js';
 import { APIRequestContext, createRequestContext, request } from './runner-request.js';
 import { applyStorageState, saveStorageState } from './runner-storage.js';
-import { checkContextOptions, checkFileLaunchOptions, launchSettings, canIgnoreUse } from './runner-options.js';
+import { canIgnoreUse, checkChoices, checkContextOptions, checkFileLaunchOptions, contextTimeouts, launchSettings, mergeUse } from './runner-options.js';
 import { watchTargets } from './runner-targets.js';
 import { assertions, loadConfig, projectOptions, startWebServers, workerCount } from './runner-config.js';
 
@@ -145,7 +145,7 @@ function createTest(fixtures = new Map()) {
     if (timeout !== undefined) configuration.timeout = operationTimeout(timeout);
   };
   test.use = options => {
-    const { viewport, baseURL, colorScheme, reducedMotion, timezoneId, launchOptions } = options;
+    const { viewport, baseURL, timezoneId, launchOptions } = options;
     const group = activeSuite();
     // launchOptions and channel force a new browser, so Playwright rejects them inside a describe group.
     if (!group.isRoot) {
@@ -169,12 +169,8 @@ function createTest(fixtures = new Map()) {
       const isBuiltIn = ['viewport', 'baseURL', 'colorScheme', 'reducedMotion', 'storageState', 'extraHTTPHeaders',
         'headless', 'timezoneId', 'isMobile', 'javaScriptEnabled', 'defaultBrowserType', 'ignoreHTTPSErrors',
         'geolocation', 'permissions', 'userAgent', 'locale', 'offline', 'deviceScaleFactor', 'hasTouch', 'screen',
-        'httpCredentials', 'navigationTimeout', 'testIdAttribute', 'launchOptions', 'channel'].includes(key);
-      // As in Playwright, undefined goes back to the config's value.
-      if (value === undefined && ['launchOptions', 'channel'].includes(key)) {
-        delete group.options[key];
-        continue;
-      }
+        'httpCredentials', 'navigationTimeout', 'actionTimeout', 'acceptDownloads', 'bypassCSP', 'contrast', 'forcedColors',
+        'locateOnlyVisible', 'serviceWorkers', 'reuseContext', 'contextOptions', 'testIdAttribute', 'launchOptions', 'channel'].includes(key);
       const ignorable = optionKey ? undefined : canIgnoreUse(key, value);
       if (ignorable && !isBuiltIn) continue;
       if (ignorable === false || !isBuiltIn && !optionKey) {
@@ -183,12 +179,8 @@ function createTest(fixtures = new Map()) {
       if (isBuiltIn) builtIn.push([key, value]);
       if (optionKey) overrides.push([optionKey, { value }]);
     }
-    if (![undefined, null, 'light', 'dark', 'no-preference'].includes(colorScheme)) {
-      throw new TypeError('colorScheme must be light, dark, no-preference, or null');
-    }
-    if (![undefined, null, 'reduce', 'no-preference'].includes(reducedMotion)) {
-      throw new TypeError('reducedMotion must be reduce, no-preference, or null');
-    }
+    checkChoices(options);
+    checkContextOptions(options.contextOptions);
     if (viewport !== undefined && viewport !== null
         && !['width', 'height'].every(key => Number.isInteger(viewport[key]) && viewport[key] > 0)) {
       throw new TypeError('viewport must contain positive integer width and height, or be null');
@@ -570,12 +562,13 @@ function checkGeolocation(value) {
 // A recycled page keeps its emulation, so a context with one of these gets a page of its own.
 const ownPageOptions = ['storageState', 'extraHTTPHeaders', 'geolocation', 'permissions', 'locale', 'httpCredentials'];
 const canRecycleOptions = options => ownPageOptions.every(key => options[key] === undefined) && options.javaScriptEnabled !== false
-  && !options.ignoreHTTPSErrors && !options.offline;
+  && !options.ignoreHTTPSErrors && !options.offline && !options.bypassCSP && options.serviceWorkers !== 'block';
 
 function sameEmulationOptions(a = {}, b = {}) {
   const va = a.viewport, vb = b.viewport;
   const sameVp = (va === vb) || (Boolean(va && vb) && va.width === vb.width && va.height === vb.height);
   return sameVp && a.colorScheme === b.colorScheme && a.reducedMotion === b.reducedMotion && a.timezoneId === b.timezoneId
+    && a.contrast === b.contrast && a.forcedColors === b.forcedColors
     && a.userAgent === b.userAgent && Boolean(a.isMobile) === Boolean(b.isMobile) && Boolean(a.hasTouch) === Boolean(b.hasTouch)
     && (a.deviceScaleFactor ?? 1) === (b.deviceScaleFactor ?? 1)
     && a.screen?.width === b.screen?.width && a.screen?.height === b.screen?.height;
@@ -591,7 +584,7 @@ async function createRunnerContext(client, browserValue, settings, activeDownloa
   const pages = new Set();
   const livePages = () => [...pages].filter(page => !page.isClosed());
   const routes = new Routes(settings.baseURL, () => Promise.all(livePages().map(page => page.routing.update())));
-  const downloads = new DownloadStore(client, browserContextId, livePages);
+  const downloads = new DownloadStore(client, browserContextId, livePages, settings.acceptDownloads);
   const scripts = [];
   const grantedPermissions = new Map();
   let granting = Promise.resolve();
@@ -599,7 +592,6 @@ async function createRunnerContext(client, browserValue, settings, activeDownloa
   let closing, closeReason;
   let requestContext;
   let opened = 0;
-  settings.navigationTimeout ??= settings.timeout;
   const restoredOrigins = new Set();
   const storageOrigins = () => new Set([...restoredOrigins, ...[...pages].flatMap(page => page.sessionInfo().origins)]);
   // Reading and restoring storage needs scripts.
@@ -880,9 +872,8 @@ function attachedBrowser(client, timeout, workerBrowsers) {
   let closing;
   const browser = createBrowser(async (pageOptions, ownsPage) => {
     if (closing) throw new Error('CDP browser connection is closed');
-    const { context } = await createRunnerContext(client, browser, {
-      timeout, ...runtime.getStore()?.pageOptions, ...pageOptions,
-    }, downloads, {
+    const settings = { timeout, ...runtime.getStore()?.pageOptions, ...pageOptions };
+    const { context } = await createRunnerContext(client, browser, { ...settings, ...contextTimeouts(settings) }, downloads, {
       ownsPage, onClosed: context => contexts.delete(context), isDisconnected: () => disconnected,
     });
     if (closing) {
@@ -949,7 +940,7 @@ async function executeWorker(units, options, workerIndex, shutdown, report, shar
     const { key } = launchInfo;
     if (!browserFixtures.has(key)) {
       const createContext = (pageOptions, ownsPage) => newContext(browser, launchInfo, {
-        ...options.use, ...runtime.getStore()?.pageOptions, ...pageOptions,
+        ...(runtime.getStore()?.pageOptions ?? mergeUse(options.use)), ...pageOptions,
       }, { ownsPage }).then(result => result.context);
       const browser = createBrowser(createContext);
       browserFixtures.set(key, browser);
@@ -958,7 +949,8 @@ async function executeWorker(units, options, workerIndex, shutdown, report, shar
   }
   async function newContext(browser, launchInfo, pageOptions, contextOptions) {
     const client = await getBrowser(launchInfo);
-    const settings = { timeout, engine: options.engine, executablePath: options.executablePath, ...pageOptions };
+    const settings = { engine: options.engine, executablePath: options.executablePath, ...pageOptions,
+      ...contextTimeouts({ timeout, ...pageOptions }) };
     return { ...await createRunnerContext(client, browser, settings, activeDownloads, contextOptions), key: launchInfo.key };
   }
   let closeError;
@@ -998,7 +990,7 @@ async function executeWorker(units, options, workerIndex, shutdown, report, shar
     let context, opening, page;
     let managedContext = null;
 
-    const pageOptions = Object.assign({ timeout: info.timeout }, options.use, ...entry.groups.map(group => group.options));
+    const pageOptions = { timeout: info.timeout, ...mergeUse(options.use, entry.groups.map(group => group.options)) };
     const fixtureOptions = new Map(entry.groups.flatMap(group => [...group.fixtureOptions]));
     selectors.setTestIdAttribute(pageOptions.testIdAttribute || 'data-testid');
     const launchInfo = launchFor(pageOptions);

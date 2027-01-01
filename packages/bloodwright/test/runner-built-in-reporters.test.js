@@ -29,6 +29,8 @@ for (const name of ['list', 'line', 'dot', 'failures', 'github', 'null', 'json',
 check('list prints steps and failures inline', [['list', { printSteps: true, printFailuresInline: true }]]);
 check('json and junit write files', [['json', { outputFile: 'out/report.json' }], ['junit', { outputFile: 'out/report.xml', includeRetries: true }]],
   { outputs: ['out/report.json', 'out/report.xml'] });
+check('the html, blob and perfetto reports', [['html', { open: 'never' }], ['blob'], ['perfetto', { outputFile: 'out/perfetto.json' }]],
+  { outputs: ['playwright-report/index.html', 'blob-report/report.zip', 'out/perfetto.json'] });
 check('reporters read their output from the environment', 'json', { env: { PLAYWRIGHT_JSON_OUTPUT_NAME: 'env.json' }, outputs: ['env.json'] });
 check('--reporter replaces the reporters of the config', 'json', { args: ['--reporter=dot,junit'], env: { PLAYWRIGHT_JUNIT_OUTPUT_FILE: 'env.xml' }, outputs: ['env.xml'] });
 check('--add-reporter adds to them', 'dot', { args: ['--add-reporter', 'json'] });

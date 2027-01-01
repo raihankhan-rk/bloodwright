@@ -29,6 +29,8 @@ export class MultiMap {
     if (!this.#map.has(key)) this.#map.set(key, []);
     this.#map.get(key).push(value);
   }
+  get(key) { return this.#map.get(key) ?? []; }
+  keys() { return this.#map.keys(); }
   [Symbol.iterator]() { return this.#map[Symbol.iterator](); }
 }
 

@@ -22,7 +22,7 @@ function extractReport(archive) {
     const file = path.resolve(folder, name);
     if (name.endsWith('/') || !isInside(folder, file)) continue;
     fs.mkdirSync(path.dirname(file), { recursive: true });
-    fs.writeFileSync(file, content);
+    fs.writeFileSync(file, content());
   }
   return folder;
 }

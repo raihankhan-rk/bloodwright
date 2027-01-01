@@ -680,7 +680,7 @@ const sameReuseOptions = ({ pageOptions, remote }, options) => {
   return isDeepStrictEqual(fixed(pageOptions), fixed(options));
 };
 const canRecycleOptions = options => ownPageOptions.every(key => options[key] === undefined) && options.javaScriptEnabled !== false
-  && !options.clientCertificates?.length && !options.recordHar && !options.ignoreHTTPSErrors && !options.offline && !options.bypassCSP && options.serviceWorkers !== 'block';
+  && !options.clientCertificates?.length && !options.recordHar && !options.recordVideo && !options.ignoreHTTPSErrors && !options.offline && !options.bypassCSP && options.serviceWorkers !== 'block';
 
 function sameEmulationOptions(a = {}, b = {}) {
   const va = a.viewport, vb = b.viewport;
@@ -696,6 +696,7 @@ async function createRunnerContext(client, browserValue, settings, activeDownloa
   ownsPage, slot, existing, onClosed, isDisconnected,
 } = {}) {
   let geolocation = checkGeolocation(settings.geolocation);
+  checkContextOptions(settings);
   const { frameId } = slot ? await slot.ready : {};
   // Certificates and HAR files load on demand, because few suites use them and every worker would pay for the import.
   const { checkRecordHar } = settings.recordHar ? await import('./runner-har.js') : {};
@@ -768,6 +769,7 @@ async function createRunnerContext(client, browserValue, settings, activeDownloa
   }
   const applySettings = page => Promise.all([
     ...recordings?.addPage(page) ?? [],
+    ...(settings.recordVideo ? [page.screencast.startVideo(settings.recordVideo)] : []),
     ...[...scripts].map(script => script.install(page)),
     ...(offline === undefined ? [] : [page.setOffline(offline)]),
     ...(geolocation ? [page.setGeolocation(geolocation)] : []),
@@ -985,6 +987,7 @@ async function createRunnerContext(client, browserValue, settings, activeDownloa
         await requestContext?.dispose();
         let harError;
         if (!isDisconnected?.()) await recordings?.saveAll().catch(error => { harError = error; });
+        const videoResults = await Promise.allSettled([...pages].map(page => page.closeRecordings()));
         for (const page of pages) {
           page.closeReason ??= reason;
           page.dispose();
@@ -994,6 +997,8 @@ async function createRunnerContext(client, browserValue, settings, activeDownloa
             await (remote ? remote.close() : client.send('Target.disposeBrowserContext', { browserContextId }));
           }
           if (harError) throw harError;
+          const videoError = videoResults.find(result => result.status === 'rejected');
+          if (videoError) throw videoError.reason;
         } finally {
           targets.unwatch(browserContextId);
           tunnel?.close();
@@ -2240,8 +2245,9 @@ async function runPhases({ resolved, overrides, known, suites, phases, options, 
 }
 
 async function run(paths, { config: configPath, list = false, lastFailed, lastFailedFile, testList, testListInvert, passWithNoTests, onlyChanged, noDeps,
-  project: selected, grep, grepInvert, shardWeights, durations = false, headless: cliHeadless, overrides: given = {}, workers, timeout, ...launch }, shutdown) {
-  const overrides = { ...given, ...defined({ workers, timeout }) };
+  project: selected, grep, grepInvert, shardWeights, durations = false, headless: cliHeadless, overrides: given = {}, workers, timeout,
+  updateSnapshots, ignoreSnapshots, ...launch }, shutdown) {
+  const overrides = { ...given, ...defined({ workers, timeout, updateSnapshots, ignoreSnapshots }) };
   const loaded = await loadConfig(configPath, setLoaderActive);
   const resolved = resolveConfig(loaded, overrides);
   resolved.repeatEach = overrides.repeatEach;

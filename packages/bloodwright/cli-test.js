@@ -12,7 +12,7 @@ const flags = {
   'repeat-each': { value: 'required' }, retries: { value: 'required' }, shard: { value: 'required' },
   'share-browser': {}, shuffle: { value: 'optional', preset: '' }, 'test-list': { value: 'required' }, 'test-list-invert': { value: 'required' },
   timeout: { value: 'required' }, trace: { value: 'required', choices: traceModes }, tsconfig: { value: 'required' },
-  'update-snapshots': { value: 'optional', preset: 'changed', short: 'u', choices: ['all', 'changed', 'missing', 'none', 'default'] },
+  'update-snapshots': { value: 'optional', preset: 'all', short: 'u', choices: ['all', 'changed', 'missing', 'none', 'default'] },
   'update-source-method': { value: 'required', choices: ['overwrite', '3way', 'patch'] }, workers: { value: 'required', short: 'j' }, x: { short: 'x' },
 };
 const byShort = Object.fromEntries(Object.entries(flags).filter(([, { short }]) => short).map(([name, { short }]) => [short, name]));

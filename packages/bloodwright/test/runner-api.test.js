@@ -246,7 +246,7 @@ test('page.waitForResponse matches by URL, glob, RegExp and predicate and reads 
 
       // Unawaited timeout must not trigger an unhandled rejection.
       void page.waitForResponse('${origin}/never', { timeout: 50 });
-      await assert.rejects(page.waitForResponse('${origin}/never', { timeout: 200 }), /Timed out waiting for event: response/);
+      await assert.rejects(page.waitForResponse('${origin}/never', { timeout: 200 }), /Timeout 200ms exceeded while waiting for event "response"/);
       assert.throws(() => page.waitForResponse(42), /waitForResponse expects/);
     });
 
@@ -763,7 +763,7 @@ test('page waits for events, downloads and timeout', live, async t => {
       assert.equal(file.suggestedFilename(), 'fixture.txt');
       assert.equal(await file.failure(), null);
       assert.equal(await readFile(await file.path(), 'utf8'), 'hello');
-      await assert.rejects(page.waitForEvent('console', { timeout: 20 }), /Timed out waiting for event: console/);
+      await assert.rejects(page.waitForEvent('console', { timeout: 20 }), /Timeout 20ms exceeded while waiting for event "console"/);
       const rejected = page.waitForEvent('console', () => { throw new Error('bad predicate'); });
       await page.evaluate(() => console.log('predicate'));
       await assert.rejects(rejected, /bad predicate/);
@@ -774,7 +774,7 @@ test('page waits for events, downloads and timeout', live, async t => {
       const unfinished = page.waitForEvent('console', { timeout: 0 });
       await page.close();
       assert.equal(await closing, page);
-      await assert.rejects(unfinished, /Page closed while waiting for event: console/);
+      await assert.rejects(unfinished, /page, context or browser has been closed/);
     });
     test('another page downloads independently', async ({ page }) => {
       await page.setContent('<a download="other.txt" href="data:text/plain,world">Save</a>');
@@ -1349,7 +1349,7 @@ test('browser.newPage uses context options and owns an independent context', liv
       await assert.rejects(context.newPage(), /Please use browser.newContext/);
       await page.close();
       await page.close();
-      await assert.rejects(context.newPage(), /Browser context is closed/);
+      await assert.rejects(context.newPage(), /context or browser has been closed/);
       assert.deepEqual(await contexts(), before);
       await assert.rejects(browser.newPage({ timezoneId: 'Not/A_Zone' }), { message: 'Invalid timezone ID: Not/A_Zone' });
       assert.deepEqual(await contexts(), before);

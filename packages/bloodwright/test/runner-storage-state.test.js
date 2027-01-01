@@ -20,7 +20,7 @@ test('overwriting a storage state file restricts its permissions', { skip: proce
   await writeFile(path, '{}');
   await chmod(path, 0o644);
   const client = { send: async () => ({ cookies: [] }) };
-  const state = await saveStorageState(client, 'context', [], { path });
+  const state = await saveStorageState(client, 'context', { pages: [], origins: [] }, { path });
   assert.deepEqual(JSON.parse(await readFile(path, 'utf8')), state);
   assert.equal((await stat(path)).mode & 0o777, 0o600);
 });
@@ -62,7 +62,7 @@ test('storage state round-trips cookies and origin values without reapplying the
       ]);
       expect(JSON.parse(await readFile(statePath, 'utf8'))).toEqual(state);
       const restored = await browser.newContext({ storageState: statePath });
-      expect(await restored.storageState()).toEqual({ cookies: state.cookies, origins: [] });
+      expect(await restored.storageState()).toEqual(state);
       await mock(restored);
       const next = await restored.newPage();
       await next.goto(origin);

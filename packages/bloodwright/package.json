@@ -98,6 +98,8 @@
     "runner-test-info.js",
     "runner-aria.js",
     "runner-clock.js",
+    "runner-cookies.js",
+    "runner-events.js",
     "runner-frames.js",
     "runner-page.js",
     "runner-route.js",

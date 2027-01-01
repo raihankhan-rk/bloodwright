@@ -93,8 +93,15 @@ const headers = values => Object.entries(values ?? {}).filter(([, value]) => val
   .map(([name, value]) => ({ name: name.toLowerCase(), value: String(value) }));
 const encode = value => Buffer.from(value).toString('base64');
 
+export function findCredentials(credentials, url) {
+  const origin = new URL(url).origin.toLowerCase();
+  return [credentials ?? []].flat().find(entry => !entry.origin || entry.origin.toLowerCase() === origin);
+}
+
 export class PageRoutes {
   #enabled = false;
+  #handlesAuth = false;
+  #answered = new Set();
   #networkEnabled = false;
   #updating = Promise.resolve();
   #pending = new Set();
@@ -127,6 +134,8 @@ export class PageRoutes {
         const timer = setTimeout(start, 25).unref();
         this.#waiting.set(params.networkId, { start, timer, url: params.request.url });
       }
+    } else if (method === 'Fetch.authRequired') {
+      void this.#authenticate(params);
     } else if (this.#enabled && method === 'Network.requestWillBeSent') {
       const wait = this.#waiting.get(params.requestId);
       if (wait?.url === params.request.url) wait.start(params);
@@ -136,11 +145,22 @@ export class PageRoutes {
     }
   };
 
+  async #authenticate({ requestId, request, authChallenge }) {
+    const credentials = authChallenge.source === 'Proxy' ? undefined : findCredentials(this.page.options.httpCredentials, request.url);
+    const answer = this.#answered.has(requestId) ? { response: 'CancelAuth' }
+      : credentials ? { response: 'ProvideCredentials', username: credentials.username, password: credentials.password }
+        : { response: 'Default' };
+    if (credentials) this.#answered.add(requestId);
+    await this.send('Fetch.continueWithAuth', { requestId, authChallengeResponse: answer }).catch(() => {});
+  }
+
   update() {
     const operation = this.#updating.then(async () => {
       if (this.page.isClosed()) return;
-      const enabled = Boolean(this.routes.entries.length || this.context?.entries.length || this.#pending.size);
-      if (enabled === this.#enabled) return;
+      const handlesAuth = Boolean([this.page.options.httpCredentials ?? []].flat().length);
+      const enabled = handlesAuth
+        || Boolean(this.routes.entries.length || this.context?.entries.length || this.#pending.size);
+      if (enabled === this.#enabled && handlesAuth === this.#handlesAuth) return;
       if (enabled) {
         if (!this.#networkEnabled) {
           await this.send('Network.enable');
@@ -149,7 +169,8 @@ export class PageRoutes {
         this.#enabled = true;
         try {
           await this.send('Network.setCacheDisabled', { cacheDisabled: true });
-          await this.send('Fetch.enable', { patterns: [{ urlPattern: '*' }] });
+          await this.send('Fetch.enable', { patterns: [{ urlPattern: '*' }], handleAuthRequests: handlesAuth });
+          this.#handlesAuth = handlesAuth;
         } catch (error) {
           this.#enabled = false;
           await this.send('Network.setCacheDisabled', { cacheDisabled: false }).catch(() => {});
@@ -158,6 +179,8 @@ export class PageRoutes {
       } else {
         await this.send('Fetch.disable');
         this.#enabled = false;
+        this.#handlesAuth = false;
+        this.#answered.clear();
         this.#requests.clear();
         await this.send('Network.setCacheDisabled', { cacheDisabled: false });
       }

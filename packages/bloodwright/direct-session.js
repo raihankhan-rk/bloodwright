@@ -228,7 +228,7 @@ export class DirectPage extends EventEmitter {
         const frameUrl = params.frame?.url;
         if (typeof frameUrl === 'string' && frameUrl !== '' && frameUrl !== 'about:blank') {
           const m = /^(https?:\/\/[^/?#]+)/i.exec(frameUrl);
-          if (m) this.#visitedOrigins.add(m[1].toLowerCase());
+          if (m) this.#visitedOrigins.add(new URL(frameUrl).origin);
           else this.#sawNonHttpOrigin = true;
         }
         if (params.frame.parentId) {
@@ -424,8 +424,10 @@ export class DirectPage extends EventEmitter {
       else events.push([method, params]);
     };
     const onAbort = () => {
-      reject(signal.reason);
-      cancelled.reject(signal.reason);
+      const reason = this.isClosed() ? signal.reason
+        : Object.assign(new Error('Timeout ' + milliseconds + 'ms exceeded'), { name: 'TimeoutError' });
+      reject(reason);
+      cancelled.reject(reason);
     };
     this.on('protocol', onProtocol);
     signal.addEventListener('abort', onAbort, { once: true });

@@ -57,6 +57,14 @@ Checks live in two places. Any new file in either is picked up, so a new file al
 
 The id before `#` must be in [apis.json](apis.json), the list of the mapped APIs.
 
+## Intended differences
+
+Bloodwright differs from Playwright 1.66.1 here on purpose, so `UseOption.reuseContext` counts as partial. All three apply only with `reuseContext: true`:
+
+- **State between tests:** Playwright carries granted permissions, offline mode and the headers of `context.setExtraHTTPHeaders()` into the next test. Bloodwright clears them.
+- **Shared browsers:** with `connectOptions`, Playwright's server keeps the page for the next worker or run that connects. Bloodwright keeps it only for the tests of one worker's connection. No check covers this one.
+- **Playwright servers:** in a browser of a Playwright server, a test whose `viewport`, `userAgent`, `screen` or media options differ from the previous test's gets a new page. Playwright keeps the page. No check covers this one.
+
 ## Gaps most likely to break real suites
 
 This section and the next describe commit dfdecc9. Later commits close some of these gaps; the list of [every API](#every-api) is current.

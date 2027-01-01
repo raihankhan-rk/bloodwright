@@ -1936,6 +1936,26 @@ export class Page extends DirectPage {
     return page;
   }
 
+  /** Resets a page for reuseContext and returns its new session. The browser undoes what the old session set when it detaches. */
+  static async resetForReuse(client, browserContextId, targetId, oldSessions, origins) {
+    await Promise.allSettled(oldSessions.map(sessionId => client.send('Target.detachFromTarget', { sessionId })));
+    const targets = watchTargets(client);
+    const attached = targets.session(targetId);
+    await client.send('Target.attachToTarget', { targetId, flatten: true });
+    const sessionId = await attached;
+    const otherPages = async () => (await client.send('Target.getTargets')).targetInfos
+      .filter(target => target.type === 'page' && target.browserContextId === browserContextId && target.targetId !== targetId);
+    await Promise.allSettled((await otherPages()).map(({ targetId }) => client.send('Target.closeTarget', { targetId })));
+    for (let tries = 0; (await otherPages()).length; tries++) {
+      if (tries === 100) throw new Error('A page of the previous test did not close');
+      await delay(10);
+    }
+    await client.send('Page.enable', {}, sessionId);
+    await client.send('Page.setLifecycleEventsEnabled', { enabled: true }, sessionId);
+    await Page.resetForRecycle(client, browserContextId, targetId, sessionId, targetId, origins, { keepName: true });
+    return sessionId;
+  }
+
   static async resetForRecycle(client, browserContextId, targetId, sessionId, frameId, origins = [], { keepName = false } = {}) {
     let currentFrameId = frameId;
     const { promise: loaded, resolve: onLoaded, reject: onLoadErr } = Promise.withResolvers();
@@ -2001,7 +2021,7 @@ export class Page extends DirectPage {
         ];
         const results = await runBatch(clearBatch);
         const targets = results.at(-1)?.targetInfos ?? [];
-        const ctxTargets = targets.filter(t => t.browserContextId === browserContextId && t.type !== 'browser_ui');
+        const ctxTargets = targets.filter(t => t.browserContextId === browserContextId && (keepName ? t.type === 'page' : t.type !== 'browser_ui'));
         if (ctxTargets.length !== 1 || ctxTargets[0].targetId !== targetId || ctxTargets[0].type !== 'page') {
           throw new Error('BrowserContext had unexpected targets during recycle');
         }

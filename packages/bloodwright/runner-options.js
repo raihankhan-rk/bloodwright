@@ -1,32 +1,28 @@
+import { checkRecordVideo } from './runner-video.js';
+
 // Playwright settings `bloodwright test` does not implement. A setting that could change which tests run or
 // whether they pass is an error. One that only changes reports or output files is a warning.
 // Each value is the setting's Playwright default, which needs neither.
 const isDefault = (value, fallback) => value === undefined || value === fallback
   || Array.isArray(fallback) && Array.isArray(value) && !value.length;
 
-// Browser context options that have no effect yet, under `use.contextOptions` and browser.newContext().
-const context = { recordVideo: undefined };
 const errors = {
   use: { browserName: 'chromium', defaultBrowserType: 'chromium' },
   launch: {},
   config: { build: undefined, tsconfig: undefined },
   project: {},
-  expect: { toMatchAriaSnapshot: undefined },
   webServer: { ignoreHTTPSErrors: false, wait: undefined },
 };
 /** Playwright's own reporters that this runner does not have. */
 export const missingReporters = ['blob', 'perfetto', 'html', 'coverage'];
-const artifacts = { ignoreSnapshots: false };
 const warnings = {
   use: { screenshot: 'off', trace: 'off', video: 'off' },
   launch: { tracesDir: undefined },
-  config: { ...artifacts, reporter: undefined, reportSlowTests: null, updateSnapshots: undefined, updateSourceMethod: undefined },
-  project: artifacts,
-  expect: { toHaveScreenshot: undefined, toMatchSnapshot: undefined },
+  config: { reporter: undefined, reportSlowTests: null, updateSourceMethod: undefined },
   webServer: { gracefulShutdown: undefined, name: undefined, stderr: 'pipe', stdout: 'ignore' },
 };
 
-function unsupported(table, settings, prefix) {
+function unsupported(table = {}, settings, prefix) {
   return Object.keys(table).filter(key => !isDefault(settings?.[key], table[key])).map(key => prefix + key);
 }
 
@@ -83,8 +79,7 @@ export function checkChoices(options = {}) {
 }
 
 export function checkContextOptions(options) {
-  const failed = unsupported(context, options, '');
-  if (failed.length) throw new Error('Unsupported browser context options: ' + failed.join(', '));
+  checkRecordVideo(options?.recordVideo);
   checkChoices(options);
 }
 
@@ -122,7 +117,6 @@ export function checkSettings(config, projects, hasReporter = Boolean(config.rep
     ...[config.webServer ?? []].flat().flatMap(server => unsupported(table.webServer, server, 'webServer.')),
     ...projects.flatMap(({ use }) => [
       ...unsupported(table.use, use, 'use.'),
-      ...unsupported(context, table === errors ? use?.contextOptions : undefined, 'use.contextOptions.'),
       ...unsupported(table.launch, use?.launchOptions, 'use.launchOptions.'),
     ]),
     ...projects.flatMap(project => [

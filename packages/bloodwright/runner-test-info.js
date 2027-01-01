@@ -55,7 +55,7 @@ export class TestInfo {
   status = 'passed';
   expectedStatus = 'passed';
   snapshotSuffix = process.platform;
-  /** Whether a failure can be retried. An aborted test cannot. */
+  /** Whether a failure can be retried. Aborts and missing snapshots in the default mode cannot. */
   canRetry = true;
   /** Whether an error outside any awaited promise hit the test, after which its worker is not used again. */
   hasStrayError = false;
@@ -68,6 +68,7 @@ export class TestInfo {
   #configDir;
   #expect;
   #snapshotPathTemplate;
+  #snapshotNames = [{ anonymous: 0, named: new Map() }, { anonymous: 0, named: new Map() }];
 
   constructor(entry, { config, projectIndex, workerIndex, parallelIndex, timeout }, { testId, tags, annotations, retry, repeatEachIndex }) {
     const { project, id, expect, snapshotPathTemplate } = config.projects[projectIndex];
@@ -212,24 +213,43 @@ export class TestInfo {
   }
 
   snapshotPath(...name) {
-    const options = typeof name.at(-1) === 'object' ? name.pop() : undefined;
+    const options = name.at(-1) && !Array.isArray(name.at(-1)) && typeof name.at(-1) === 'object' ? name.pop() : undefined;
     const kind = options?.kind ?? 'snapshot';
     if (!['snapshot', 'screenshot', 'aria'].includes(kind)) {
       throw new Error('testInfo.snapshotPath: unknown kind "' + kind + '", must be one of "snapshot", "screenshot" or "aria"');
     }
+    return this.resolveSnapshot(kind, name.length <= 1 ? name[0] : name).path;
+  }
+
+  snapshotOptions(kind) {
+    return this.#expect?.[{ snapshot: 'toMatchSnapshot', screenshot: 'toHaveScreenshot', aria: 'toMatchAriaSnapshot' }[kind]] ?? {};
+  }
+
+  resolveSnapshot(kind, name, { increment, anonymousExtension } = {}) {
     const titles = this.titlePath.slice(1);
-    const expect = { screenshot: this.#expect?.toHaveScreenshot, aria: this.#expect?.toMatchAriaSnapshot }[kind];
+    const expect = this.snapshotOptions(kind);
+    const names = this.#snapshotNames[Number(kind === 'aria')];
     const extensionOf = path => kind === 'aria' && path.endsWith('.aria.yml') ? '.aria.yml' : extname(path);
-    let path, extension;
-    if (name.length > 1) {
-      path = join(...name);
+    let path, output, extension;
+    if (Array.isArray(name)) {
+      output = path = join(...name);
       extension = extensionOf(path);
-    } else if (name.length && name[0]) {
-      extension = extensionOf(name[0]);
-      path = sanitizeStem(name[0], extension);
+    } else if (name) {
+      extension = extensionOf(name);
+      path = sanitizeStem(name, extension);
+      output = sanitizeStem(shorten(name, pathLength), extension);
     } else {
-      extension = { aria: '.aria.yml', screenshot: '.' + (expect?.type ?? 'png'), snapshot: '.txt' }[kind];
-      path = sanitizeStem(shorten([...titles, 1].join(' ')) + extension, extension);
+      const index = names.anonymous + 1;
+      if (increment) names.anonymous = index;
+      const title = [...titles, index].join(' ');
+      extension = anonymousExtension ?? { aria: '.aria.yml', screenshot: '.' + (expect.type ?? 'png'), snapshot: '.txt' }[kind];
+      path = sanitize(shorten(title)) + extension;
+      output = sanitize(shorten(title, pathLength)) + extension;
+    }
+    if (name) {
+      const index = (names.named.get(output) ?? 0) + 1;
+      if (increment) names.named.set(output, index);
+      if (index > 1) output = snapshotSuffix(output, '-' + (index - 1));
     }
     const file = relative(this.project.testDir, this.#requireFile);
     const values = {
@@ -239,8 +259,15 @@ export class TestInfo {
       testFilePath: file, arg: join(dirname(path), basename(path, extension)), ext: extension,
     };
     const optional = ['snapshotSuffix', 'projectName', 'ext'];
-    const template = expect?.pathTemplate || this.#snapshotPathTemplate || (kind === 'aria' ? ariaTemplate : snapshotTemplate);
-    return normalize(resolve(this.#configDir, template.replace(new RegExp('\\{(.)?(' + Object.keys(values).join('|') + ')\\}', 'g'),
-      (_, prefix = '', key) => optional.includes(key) && !values[key] ? '' : prefix + values[key])));
+    const template = (kind !== 'snapshot' && expect.pathTemplate) || this.#snapshotPathTemplate || (kind === 'aria' ? ariaTemplate : snapshotTemplate);
+    return {
+      output,
+      path: normalize(resolve(this.#configDir, template.replace(new RegExp('\\{(.)?(' + Object.keys(values).join('|') + ')\\}', 'g'),
+        (_, prefix = '', key) => optional.includes(key) && !values[key] ? '' : prefix + values[key]))),
+    };
   }
+}
+
+export function snapshotSuffix(file, suffix, extension = extname(file)) {
+  return file.slice(0, file.length - extension.length) + suffix + extension;
 }

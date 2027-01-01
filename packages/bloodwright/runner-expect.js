@@ -1,3 +1,4 @@
+import { sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { callerLocation, subtitle } from './runner-debugger.js';
 import { Locator } from './runner-page.js';
@@ -10,6 +11,7 @@ import {
   stringMatching, stringNotContaining, stringNotMatching, getUtils, validateMatcherResult,
 } from './runner-expect-library.js';
 import { assertions } from './runner-config.js';
+import { toMatchSnapshot } from './runner-snapshots.js';
 import { webMatchers } from './runner-web-expect.js';
 
 const packageDirectory = fileURLToPath(new URL('.', import.meta.url));
@@ -110,6 +112,7 @@ async function toPass(callback, options = {}) {
 const asyncMatchers = { ...webMatchers, toPass };
 const builtinMatchers = {
   ...valueMatchers,
+  toMatchSnapshot,
   toThrow: createThrowMatcher('toThrow'),
   toThrowError: createThrowMatcher('toThrowError'),
   ...asyncMatchers,
@@ -124,6 +127,7 @@ function invoke(name, info, matcher, actual, args, promise) {
   const context = {
     customTesters: [], isNot, promise: promise ?? '', get utils() { return getUtils(); }, equals: unsupportedEquals,
     timeout: info.timeout ?? assertions.getStore()?.timeout ?? 5_000,
+    get testInfo() { return getScope()?.info; },
     title: info.message, isSoft: info.isSoft,
   };
   if (!promise) return matcher.call(context, actual, ...args);
@@ -158,12 +162,18 @@ async function invokePoll(name, info, matcher, actual, args, promise) {
     : { pass: !info.isNot, message: () => '' };
 }
 
+function screenshotSuffix(nameOrOptions) {
+  const name = nameOrOptions?.constructor === Object ? nameOrOptions.name : nameOrOptions;
+  return name?.length ? '(' + [name].flat().join(sep) + ')' : '';
+}
+
 /** The step that reporters receive for an assertion, with Playwright's title. */
 function beginStep(name, info, actual, args) {
   const steps = currentTestInfo()?.steps;
   if (!steps) return;
-  const locator = actual instanceof Locator ? subtitle(actual).trim() : undefined;
-  const title = info.message || 'Expect "' + (info.poll ? 'poll ' : '') + (info.isSoft ? 'soft ' : '') + (info.isNot ? 'not ' : '') + name + '"';
+  const isScreenshot = name === 'toHaveScreenshot';
+  const locator = actual instanceof Locator && !isScreenshot ? subtitle(actual).trim() : undefined;
+  const title = info.message || 'Expect "' + (info.poll ? 'poll ' : '') + (info.isSoft ? 'soft ' : '') + (info.isNot ? 'not ' : '') + name + (isScreenshot ? screenshotSuffix(args[0]) : '') + '"';
   const params = { ...locator && { locator }, ...args[0] && { expected: args[0] } };
   const location = callerLocation();
   return steps.begin({ category: 'expect', title, subtitle: locator, params: Object.keys(params).length ? params : undefined, location: location.line ? location : undefined });
@@ -180,6 +190,13 @@ function call(name, info, actual, matcher, args, promise, caller = call) {
   }
   function finish(result) {
     validateMatcherResult(result);
+    if (result.softError) {
+      const testInfo = getScope()?.info;
+      if (testInfo) {
+        if (result.shouldNotRetry) testInfo.canRetry = false;
+        testInfo.record(result.softError);
+      }
+    }
     if (result.pass !== Boolean(info.isNot)) {
       step?.end();
       return;

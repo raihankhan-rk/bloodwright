@@ -80,6 +80,12 @@ test('expect', async ({ page, request, browser }) => {
   await test.step('s', async () => { await page.title(); expect(1).toBe(1); });
   expect.soft(1).toBe(2);
 });
+test('snapshots', async ({ page }) => {
+  await page.setContent('<b>hi</b>');
+  expect('a').toMatchSnapshot('a.txt'); expect('a').toMatchSnapshot('a.txt');
+  await expect(page.locator('b')).toHaveScreenshot('b.png'); await expect(page).toHaveScreenshot(['d', 'p.png']); await expect(page).toHaveScreenshot({ name: 'q.png' }); await expect(page).toHaveScreenshot();
+  await expect(page.locator('b')).toMatchAriaSnapshot('- text: hi');
+});
 test('values that are not JSON', async ({ page }) => {
   const circular: any = {}; circular.self = circular;
   expect(circular).toBe(circular);

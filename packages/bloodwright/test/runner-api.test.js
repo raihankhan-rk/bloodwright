@@ -102,6 +102,118 @@ test('implicit contentinfo and banner roles only apply outside sectioning landma
   assert.match((await run(path, '--executable-path', executablePath)).stdout, /1 passed, 0 failed, 0 skipped/);
 });
 
+test('role locators use author-provided names for landmarks and dialogs', live, async t => {
+  const path = await spec(t, `
+    import { expect, test } from '@playwright/test';
+    test('landmark names', async ({ page }) => {
+      await page.setContent(
+        '<section aria-label="Overview">Introduction</section>'
+        + '<h2 id="details">Details</h2><section aria-labelledby="details" aria-label="Fallback">More info</section>'
+        + '<section title="Results"><p>Found three</p></section>'
+        + '<section>Unnamed section</section>'
+        + '<section aria-labelledby="missing" aria-label=" ">Unresolved section</section>'
+        + '<div role="region" aria-label="Summary">Recap</div>'
+        + '<div role="region"><p>Inner region text</p></div>'
+        + '<form aria-label="Feedback">Send comments</form><form>Unnamed form</form>'
+        + '<search title="Site search">Find pages</search>'
+        + '<fieldset><legend>Contact details</legend><label>Name <input></label></fieldset>'
+        + '<dialog open title="Confirmation">Are you sure?</dialog>'
+      );
+      await expect(page.getByRole('region', { name: 'Overview' })).toHaveText('Introduction');
+      await expect(page.getByRole('region', { name: 'Details' })).toHaveText('More info');
+      await expect(page.getByRole('region', { name: 'Results' })).toHaveText('Found three');
+      await expect(page.getByRole('region', { name: 'Summary' })).toHaveText('Recap');
+      await expect(page.getByRole('region', { name: 'Inner region text' })).toHaveCount(0);
+      await expect(page.getByRole('region')).toHaveCount(5);
+      await expect(page.getByRole('form', { name: 'Feedback' })).toHaveText('Send comments');
+      await expect(page.getByRole('form')).toHaveCount(1);
+      await expect(page.getByRole('search', { name: 'Site search' })).toHaveText('Find pages');
+      await expect(page.getByRole('group', { name: 'Contact details', exact: true })).toHaveCount(1);
+      await expect(page.getByRole('group', { name: 'Name' })).toHaveCount(0);
+      await expect(page.getByRole('dialog', { name: 'Confirmation' })).toHaveText('Are you sure?');
+    });
+  `);
+  assert.match((await run(path, '--executable-path', executablePath)).stdout, /1 passed, 0 failed, 0 skipped/);
+});
+
+test('frame locators find and act inside positioned and nested same-origin frames', live, async t => {
+  const path = await spec(t, `
+    import assert from 'node:assert/strict';
+    import { expect, test } from '@playwright/test';
+    test('frame locators', async ({ page }) => {
+      await page.setContent('<main><iframe id="outer" style="margin:80px 0 0 120px;border:10px solid;width:380px;height:280px"></iframe>'
+        + '<iframe id="other"></iframe></main><iframe id="opaque" sandbox></iframe>');
+      await page.evaluate(() => {
+        const outer = document.querySelector('#outer').contentDocument;
+        outer.body.innerHTML = '<label>Name <input placeholder="Name here"></label>'
+          + '<div contenteditable="true">Original</div>'
+          + '<button>Save</button>'
+          + '<input type="checkbox" aria-label="Enabled">'
+          + '<iframe id="inner" style="margin:25px 0 0 45px;border:6px solid"></iframe>';
+        const save = outer.querySelector('button');
+        save.onclick = () => { save.textContent = outer.querySelector('input').value; };
+        const inner = outer.querySelector('#inner').contentDocument;
+        inner.body.innerHTML = '<button data-testid="nested" style="color:red">Nested</button>';
+        const nested = inner.querySelector('button');
+        nested.onclick = () => { nested.textContent = 'Nested clicked'; };
+        document.querySelector('#other').contentDocument.body.innerHTML = '<button>Other</button>';
+      });
+      await page.evaluate(() => new Promise(resolve => {
+        const frame = document.querySelector('#opaque');
+        frame.onload = resolve;
+        frame.srcdoc = '<button>Opaque</button>';
+      }));
+      const outer = page.frameLocator('#outer');
+      const save = outer.getByRole('button', { name: 'Save' });
+      await expect(save).toBeVisible();
+      await expect(outer.getByText('Save', { exact: true })).toHaveText('Save');
+      await outer.getByLabel('Name').fill('Updated');
+      await expect(outer.getByPlaceholder('Name here')).toHaveValue('Updated');
+      const editable = outer.locator('[contenteditable]');
+      await editable.fill('Edited');
+      await expect(editable).toHaveText('Edited');
+      await editable.press('End');
+      await expect(editable).toBeFocused();
+      await save.click({ position: { x: 8, y: 8 } });
+      await expect(outer.locator('button', { hasText: 'Updated' })).toHaveText('Updated');
+      const checkbox = outer.getByRole('checkbox', { name: 'Enabled' });
+      await checkbox.check();
+      await expect(checkbox).toBeChecked();
+      await checkbox.uncheck();
+      await expect(checkbox).not.toBeChecked();
+
+      const nested = outer.frameLocator('#inner').getByTestId('nested');
+      await expect(nested).toHaveCSS('color', 'rgb(255, 0, 0)');
+      const expectedBox = await page.evaluate(() => {
+        const outer = document.querySelector('#outer');
+        const inner = outer.contentDocument.querySelector('#inner');
+        const button = inner.contentDocument.querySelector('button').getBoundingClientRect();
+        return {
+          x: outer.getBoundingClientRect().left + outer.clientLeft + inner.getBoundingClientRect().left + inner.clientLeft + button.x,
+          y: outer.getBoundingClientRect().top + outer.clientTop + inner.getBoundingClientRect().top + inner.clientTop + button.y,
+          width: button.width, height: button.height,
+        };
+      });
+      assert.deepEqual(await nested.boundingBox(), expectedBox);
+      await nested.click();
+      await expect(nested).toHaveText('Nested clicked');
+
+      const frames = page.frameLocator('main > iframe');
+      await expect(frames.first().owner()).toHaveAttribute('id', 'outer');
+      await expect(frames.last().getByRole('button')).toHaveText('Other');
+      await expect(frames.nth(1).owner()).toHaveAttribute('id', 'other');
+      await expect(frames.nth(1).getByRole('button')).toHaveText('Other');
+      const main = page.locator('main');
+      await expect(main.frameLocator('#outer').getByPlaceholder('Name here')).toHaveValue('Updated');
+      await expect(main.locator('#other').contentFrame().getByText('Other')).toBeVisible();
+      await expect(page.frameLocator('#opaque').getByRole('button')).toHaveCount(0);
+      await expect(page.frameLocator('main').locator('button')).toHaveCount(0);
+      await expect(frames.nth(2).locator('button')).toHaveCount(0);
+    });
+  `);
+  assert.match((await run(path, '--executable-path', executablePath)).stdout, /1 passed, 0 failed, 0 skipped/);
+});
+
 test('a locator can act on an earlier page while another tab is open', live, async t => {
   const path = await spec(t, `
     import { expect, test } from '@playwright/test';

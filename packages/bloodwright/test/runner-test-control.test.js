@@ -235,6 +235,12 @@ parity('built-in fixtures and options can be overridden and injected', `
     await page.setContent('<p data-qa="x">qa</p>');
     log(testIdAttribute, await page.getByTestId('x').textContent());
   });
+  test.extend<any>({ contextOptions: { reducedMotion: 'reduce' } })('context options', async ({ page, contextOptions }) => {
+    log(contextOptions, await page.evaluate(() => matchMedia('(prefers-reduced-motion: reduce)').matches));
+  });
+  test('option defaults', async ({ actionTimeout, navigationTimeout, acceptDownloads, bypassCSP, serviceWorkers, contextOptions }) => {
+    log(actionTimeout, navigationTimeout, acceptDownloads, bypassCSP, serviceWorkers, contextOptions);
+  });
   test('default test id', async ({ page, testIdAttribute }) => {
     await page.setContent('<p data-testid="x">default</p>');
     log(testIdAttribute, await page.getByTestId('x').textContent());

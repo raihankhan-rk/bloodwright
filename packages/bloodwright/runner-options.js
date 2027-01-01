@@ -6,12 +6,10 @@ const isDefault = (value, fallback) => value === undefined || value === fallback
 
 const shared = { repeatEach: 1, respectGitIgnore: false };
 // Browser context options that have no effect yet, under `use`, `use.contextOptions` and browser.newContext().
-const context = { acceptDownloads: true, bypassCSP: false, clientCertificates: [], contrast: null, forcedColors: null,
-  locateOnlyVisible: false, proxy: undefined, serviceWorkers: 'allow' };
+const context = { clientCertificates: [], proxy: undefined };
 const contextOutput = { logger: undefined, recordHar: undefined, recordVideo: undefined };
 const errors = {
-  use: { ...context, actionTimeout: 0, browserName: 'chromium', connectOptions: undefined, defaultBrowserType: 'chromium',
-    reuseContext: false },
+  use: { ...context, browserName: 'chromium', connectOptions: undefined, defaultBrowserType: 'chromium' },
   launch: { proxy: undefined, slowMo: 0 },
   config: { ...shared, build: undefined, failOnFlakyTests: false, globalSetup: undefined, globalTeardown: undefined, globalTimeout: 0,
     maxFailures: 0, retryStrategy: undefined, shard: null, tag: [], tsconfig: undefined },
@@ -43,12 +41,45 @@ export function launchSettings({ channel, launchOptions = {} } = {}) {
   return channel === undefined ? picked : { ...picked, channel };
 }
 
+export const defined = (options = {}) => Object.fromEntries(Object.entries(options).filter(([, value]) => value !== undefined));
+
+/** Merges config `use` with each suite's. As in Playwright, undefined in a suite restores the config value. */
+export function mergeUse(config = {}, suites = []) {
+  const merged = defined(config);
+  for (const [key, value] of suites.flatMap(Object.entries)) {
+    if (value !== undefined) merged[key] = value;
+    else if (config[key] !== undefined) merged[key] = config[key];
+    else delete merged[key];
+  }
+  return { ...merged.contextOptions, ...merged };
+}
+
+/** The timeouts of a context that a test creates. Actions and navigation have separate ones, as in Playwright Test. */
+export function contextTimeouts({ timeout, actionTimeout, navigationTimeout }) {
+  return { timeout: actionTimeout || timeout, navigationTimeout: navigationTimeout || timeout };
+}
+
+const choices = {
+  colorScheme: ['light', 'dark', 'no-preference'], contrast: ['no-preference', 'more'], forcedColors: ['active', 'none'],
+  reducedMotion: ['reduce', 'no-preference'],
+};
+export function checkChoices(options = {}) {
+  for (const [key, allowed] of Object.entries(choices)) {
+    const value = options[key];
+    if (value !== undefined && value !== null && !allowed.includes(value)) {
+      throw new TypeError(key + ' must be ' + allowed.join(', ') + ', or null');
+    }
+  }
+  if (![undefined, 'allow', 'block'].includes(options.serviceWorkers)) throw new TypeError('serviceWorkers must be allow or block');
+}
+
 export function checkContextOptions(options) {
   const failed = unsupported({ ...context, ...contextOutput }, options, '');
   if (failed.length) throw new Error('Unsupported browser context options: ' + failed.join(', '));
+  checkChoices(options);
 }
 
-const configOnly = { launchOptions: undefined, channel: undefined, contextOptions: undefined };
+const configOnly = { launchOptions: undefined, channel: undefined };
 const warned = new Set();
 
 /** Whether `test.use()` can go on without a known option it cannot apply. Undefined when the option is not one of those. */

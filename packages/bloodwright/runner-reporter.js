@@ -44,8 +44,10 @@ class Reporters {
   }
   async #wait(method, args, handle) {
     for (const reporter of this.#reporters) {
-      try { handle?.(await reporting.run(true, () => reporter[method]?.(...args))); }
-      catch (error) { this.#fail(error); }
+      try {
+        const result = await reporting.run(true, () => reporter[method]?.(...args));
+        handle?.(result);
+      } catch (error) { this.#fail(error); }
     }
   }
   #fail(error, redispatches = true) {

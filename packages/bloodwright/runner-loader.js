@@ -22,9 +22,8 @@ let isExternal = () => false;
 let singleTsconfig;
 const importedBy = new Map();
 
-const belongsToNodeModules = path => path.includes(nodeModules) || path.startsWith(packageRoot) && /\.m?js$/.test(path);
-const babelBundle = fileURLToPath(new URL('./babel-bundle.cjs', import.meta.url));
-const isProjectFile = path => path !== babelBundle && !belongsToNodeModules(path) && !isExternal(path);
+const belongsToNodeModules = path => path.includes(nodeModules) || path.startsWith(packageRoot) && /\.[cm]?js$/.test(path);
+const isProjectFile = path => !belongsToNodeModules(path) && !isExternal(path);
 const tsconfigsOf = path => singleTsconfig ?? closestTsconfig(dirname(path));
 
 /** Sets what `require('@playwright/test')` returns, which then needs no support for ES modules in `require()`. */

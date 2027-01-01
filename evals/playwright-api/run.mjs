@@ -212,6 +212,7 @@ function prepare(browser) {
   const env = {
     ...process.env,
     CONFORMANCE_BROWSER: browser,
+    CONFORMANCE_PLAYWRIGHT: join(workspacePackage, 'node_modules/playwright-core'),
     CONFORMANCE_CERTIFICATES: certificates,
     NODE_NO_WARNINGS: '1',
   };

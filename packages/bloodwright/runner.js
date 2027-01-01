@@ -2,7 +2,7 @@ import { AsyncLocalStorage, createHook } from 'node:async_hooks';
 import { fork } from 'node:child_process';
 import { EventEmitter, once } from 'node:events';
 import { existsSync, statSync } from 'node:fs';
-import { rm } from 'node:fs/promises';
+import { readFile, rm } from 'node:fs/promises';
 import nodeModule, { register } from 'node:module';
 import { join, relative, resolve } from 'node:path';
 import { setImmediate as settled } from 'node:timers/promises';
@@ -17,11 +17,14 @@ import { devices } from './runner-devices.js';
 import { cookieFilter, filterCookies, fromProtocolCookie, toProtocolCookie } from './runner-cookies.js';
 import { browserBase, connected } from './runner-browser.js';
 import { CDPSession } from './runner-cdp-session.js';
+import { Credentials } from './runner-credentials.js';
+import { Debugger } from './runner-debugger.js';
 import { closedMessage, manageListeners, TimeoutError, waitForEvent } from './runner-events.js';
 import { Frame } from './runner-handles.js';
 import { expect, setExpectScope } from './runner-expect.js';
 import { checkHeaders, DownloadStore, initScriptSource, Page, selectors } from './runner-page.js';
 import { Routes } from './runner-route.js';
+import { ServiceWorkers } from './runner-service-worker.js';
 import { logProtocol, observeContext, observePage } from './runner-observe.js';
 import { contextProxyParams } from './runner-proxy.js';
 import { WebSocketRoutes } from './runner-websocket.js';
@@ -755,7 +758,10 @@ async function createRunnerContext(client, browserValue, settings, activeDownloa
     opener?.emit('popup', page);
   }
   const targets = watchTargets(client);
-  targets.watch(browserContextId, target => { if (!closing) void openPopup(target).catch(() => {}); });
+  targets.watch(browserContextId, target => { if (!closing) void openPopup(target).catch(() => {}); }, worker => {
+    touched = true;
+    if (!closing) serviceWorkers.attached(worker);
+  });
   const context = Object.defineProperties(manageListeners(new EventEmitter()), Object.getOwnPropertyDescriptors({
     browser: () => browserValue,
     pages: livePages,
@@ -810,6 +816,9 @@ async function createRunnerContext(client, browserValue, settings, activeDownloa
       return CDPSession.attach(client, target instanceof Page ? target.targetId : await target.ownTargetId());
     },
     backgroundPages: () => [],
+    serviceWorkers: () => serviceWorkers.list(),
+    get debugger() { return contextDebugger; },
+    get credentials() { return credentials; },
     async setOffline(value) {
       assertOpen();
       offline = Boolean(value);
@@ -944,6 +953,7 @@ async function createRunnerContext(client, browserValue, settings, activeDownloa
           if (harError) throw harError;
         } finally {
           targets.unwatch(browserContextId);
+          serviceWorkers.close();
           activeDownloads.delete(downloads);
           tunnel?.close();
           try { await downloads.close(); }
@@ -957,6 +967,16 @@ async function createRunnerContext(client, browserValue, settings, activeDownloa
     },
     async [Symbol.asyncDispose]() { await context.close(); },
   }));
+  const contextDebugger = new Debugger(context);
+  const credentials = new Credentials(context);
+  const serviceWorkers = new ServiceWorkers(client, context, {
+    settings, getScope, closeReason: () => closeReason,
+    emulation: () => [
+      ...settings.userAgent || settings.locale ? [['Emulation.setUserAgentOverride', { userAgent: settings.userAgent ?? '', acceptLanguage: settings.locale }]] : [],
+      ...settings.timezoneId ? [['Emulation.setTimezoneOverride', { timezoneId: settings.timezoneId }]] : [],
+      ...offline ? [['Network.emulateNetworkConditions', { offline, latency: 0, downloadThroughput: -1, uploadThroughput: -1 }]] : [],
+    ],
+  });
   if (settings.logger) observeContext(context, settings);
   context.on('newListener', event => {
     if (event !== 'download') return;
@@ -2003,6 +2023,21 @@ function planPhases(resolved, suites) {
   return phases;
 }
 
+/**
+ * How many workers the first tests can use, guessed before the files are loaded: each file takes one, and each test of
+ * a file that runs in parallel. A wrong guess only changes how many workers start early.
+ */
+async function usefulWorkers(files, workers) {
+  let most = 0;
+  for (const [{ project }, paths] of files) {
+    most = Math.max(most, paths.length && project.fullyParallel ? workers : paths.length);
+    if (most >= workers) return workers;
+    const sources = await Promise.all(paths.map(path => readFile(path, 'utf8')));
+    if (sources.some(source => /\bparallel\b/.test(source))) return workers;
+  }
+  return most;
+}
+
 /** Runs the phases of a plan: setups before the projects that need them, and teardowns after. */
 async function runPhases({ resolved, overrides, known, suites, phases, options, state, shutdown, booted }) {
   const { config } = resolved;
@@ -2115,9 +2150,10 @@ async function run(paths, { config: configPath, list = false, lastFailed, lastFa
     if (!list) {
       await removeOutput(projects, resolved.configDir);
       await step(() => addGitInfo(config.metadata, resolved.captureGitInfo, resolved.configDir));
-      // The tests are not loaded yet, and each test of a fully parallel file can take a worker.
-      const count = Math.max(...[...files].map(([{ project }, { length }]) => length && project.fullyParallel ? config.workers : length), 0);
-      if (resolved.webServers.length && config.workers > 1) booted.push(...Array.from({ length: Math.min(config.workers, count) }, forkWorker));
+      if (resolved.webServers.length && config.workers > 1) {
+        const count = await usefulWorkers(files, config.workers);
+        booted.push(...Array.from({ length: count }, forkWorker));
+      }
       teardowns.push(await step(() => startWebServers(resolved.webServers, resolved.configDir, shutdown)));
       for (const path of resolved.globalTeardowns) teardowns.push(() => callScript(path, config));
       for (const path of resolved.globalSetups) {
@@ -2134,6 +2170,7 @@ async function run(paths, { config: configPath, list = false, lastFailed, lastFa
       throw new Error('No tests found');
     }
     const phases = list ? [] : planPhases(resolved, plan.suites);
+    for (const { child } of booted.splice(config.metadata.actualWorkers ?? 0)) child.kill();
     reporter.onBegin(config, plan.root);
     if (!list) await runPhases({ resolved, overrides, known: plan.known, suites: plan.suites, phases, options, state, shutdown, booted });
     if (state.stopReason === 'timedout') fail(await stopped.promise.catch(error => error));

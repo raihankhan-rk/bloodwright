@@ -476,7 +476,7 @@ test('runner TodoMVC locator actions, accessible names and assertions', live, as
         + '<input id="first" aria-labelledby="ref" aria-label="ARIA" placeholder="Place" title="Title">'
         + '<label>Associated<input id="second" aria-label="ARIA" placeholder="Place"></label>'
         + '<label>Label<input id="third" placeholder="Place" title="Title"></label>'
-        + '<textarea id="fourth" placeholder="Place" title="  "></textarea>'
+        + '<textarea id="fourth" placeholder="Place"></textarea>'
         + '<input id="fifth" title="Title"><button>Click me</button>'
         + '<input id="sixth" placeholder="Input hint" title="Input title">'
         + '<textarea id="seventh" placeholder="Textarea hint" title="Textarea title"></textarea>'
@@ -665,7 +665,7 @@ test('runner click can scroll a target out from under a fixed header', live, asy
   assert.match(stdout, /1 passed, 0 failed, 0 skipped/);
 });
 
-test('runner type and press can focus a zero-size textarea but do not type into an unfocusable element', live, async (t) => {
+test('runner type and press can focus a zero-size textarea and, as in Playwright, keep the focus for an unfocusable element', live, async (t) => {
   const { path } = await spec(t, `
     import assert from 'node:assert/strict';
     import { test } from '@playwright/test';
@@ -677,8 +677,8 @@ test('runner type and press can focus a zero-size textarea but do not type into 
       await page.evaluate(() => document.querySelector('#reset').focus());
       await editor.type('bc', { timeout: 1000 });
       assert.equal(await editor.inputValue(), 'abc');
-      await assert.rejects(page.locator('#other').press('z', { timeout: 100 }), /element not focusable/);
-      assert.equal(await editor.inputValue(), 'abc');
+      await page.locator('#other').press('z', { timeout: 1000 });
+      assert.equal(await editor.inputValue(), 'abcz');
     });
   `);
   const { stdout } = await run(path, '--executable-path', executablePath);

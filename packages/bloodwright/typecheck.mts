@@ -232,6 +232,15 @@ await child.waitForURL(url => url.pathname === '/page', { waitUntil: 'domcontent
 const size: number = await child.$$eval('p', (nodes, extra: number) => nodes.length + extra, 1);
 await (await child.waitForSelector('p')).evaluate(node => node.id);
 await (await child.$('p'))?.dispose();
+const field = await child.waitForSelector('input');
+await field.setChecked(true, { force: true });
+await field.waitForElementState('stable', { timeout: 1 });
+const shot: Buffer = await field.screenshot({ type: 'jpeg', quality: 50, mask: [page.locator('b')] });
+const states: boolean[] = [await field.isChecked(), await page.isEditable('input', { strict: true }), await child.isHidden('input'), shot.length > 0];
+(await field.ownerFrame())?.url();
+await field.selectOption([field]);
+page.frame({ url: /child/ })?.name();
+await field.$eval('b', (node, extra: number) => node.id + extra, states.length);
 const scriptType: string = await (await child.addScriptTag({ content: String(size) })).evaluate(script => script.type);
     await iframe.owner().contentFrame().getByLabel('Name', { exact: true }).fill('Bloodwright');
     await page.locator('main').frameLocator('iframe').first().getByRole('button', { name: 'Save' }).click();

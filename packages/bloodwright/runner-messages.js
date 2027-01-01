@@ -61,6 +61,10 @@ export class ConsoleMessage {
   [inspect.custom]() { return this.text(); }
 }
 
+export const consoleMessage = (page, worker, { type, args, stackTrace, timestamp }, handle) => new ConsoleMessage(page, worker, {
+  type, text: args.map(argumentText).join(' '), args: args.map(handle), location: stackLocation(stackTrace), timestamp,
+});
+
 export class WebError {
   #page;
   #error;
@@ -123,8 +127,7 @@ export class PageMessages {
     this.#emit = emit;
   }
 
-  #log(worker, message) {
-    const entry = new ConsoleMessage(this.#page, worker ?? null, message);
+  #log(worker, entry) {
     this.console.add(entry);
     worker?.emit('console', entry);
     this.#emit('console', entry, { pageFirst: true });
@@ -134,15 +137,13 @@ export class PageMessages {
     if (method === 'Runtime.consoleAPICalled') {
       if (params.executionContextId === 0) return;
       const frame = worker ?? this.#page.frameByContext(sessionId, params.executionContextId) ?? this.#page.mainFrame();
-      this.#log(worker, {
-        type: params.type, text: params.args.map(argumentText).join(' '),
-        args: params.args.map(object => createHandle(this.#page, frame, sessionId, object)),
-        location: stackLocation(params.stackTrace), timestamp: params.timestamp,
-      });
+      this.#log(worker, consoleMessage(this.#page, worker ?? null, params, object => createHandle(this.#page, frame, sessionId, object)));
     } else if (method === 'Log.entryAdded' && params.entry.source !== 'worker') {
       const { level, text, url = '', lineNumber = 0, timestamp, args = [] } = params.entry;
       for (const { objectId } of args) if (objectId) void this.#page.release(objectId, sessionId);
-      this.#log(null, { type: level, text, args: [], location: { url, lineNumber, columnNumber: 0 }, timestamp });
+      this.#log(null, new ConsoleMessage(this.#page, null, {
+        type: level, text, args: [], location: { url, lineNumber, columnNumber: 0 }, timestamp,
+      }));
     } else if (method === 'Runtime.exceptionThrown') {
       const { exceptionDetails } = params;
       const error = pageError(exceptionDetails);

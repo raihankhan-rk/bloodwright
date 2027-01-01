@@ -140,6 +140,8 @@ async function serve(browser, { contexts, ignoreHTTPSErrors, proxy }) {
     return;
   }
   const close = () => { browser.destroy(); server.destroy(); };
+  // The browser can leave while the tunnel opens, before anything listens for it.
+  if (browser.destroyed) return close();
   server.on('error', close);
   browser.on('error', close).on('close', close);
   browser.write(Buffer.from([5, 0, 0, 1, 0, 0, 0, 0, 0, 0]));

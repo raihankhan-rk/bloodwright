@@ -259,3 +259,27 @@ test('JavaScript property values JSON cannot carry', async ({ page }) => {
     ['same bigint', 'big', 10n], ['other bigint', 'big', 11n], ['NaN', 'nan', NaN], ['Infinity', 'infinite', Infinity], ['number for Infinity', 'infinite', 1], ['undefined', 'none', undefined],
   ]) await both('property ' + name, div, 'toHaveJSProperty', 'values.' + property, expected);
 });
+
+test('ARIA snapshots', async ({ page }) => {
+  await page.setContent(`<header><h1>todos</h1><input placeholder="What needs to be done?"><button>Time 15:30</button></header>
+    <ul aria-label="Tasks"><li>One</li><li><a href="/two?x=1">Two</a></li><li><input type="checkbox" checked>Three</li></ul>
+    <div role="row">cell</div><details><summary>More</summary>inside</details><div style="display: none"><h2>Gone</h2></div>
+    <button aria-pressed="mixed" aria-expanded="true" disabled>State</button><b>a</b><b>b</b><div role="tab" aria-selected="true">Tab</div>
+    <iframe srcdoc="<h1>Framed</h1>"></iframe>`);
+  await page.frameLocator('iframe').locator('h1').waitFor();
+  const body = page.locator('body');
+  for (const [name, locator, template] of [
+    ['page', page, '- heading "todos" [level=1]'], ['wrong name', page, '- heading "todos"\n- textbox "Wrong text"'], ['wrong level', body, '- heading "todos" [level=2]'],
+    ['substring', body, '- heading "todo"'], ['regex', body, '- heading /to.os/'], ['indented', body, '\n    - list "Tasks":\n      - listitem: One\n      - listitem:\n        - link "Two"\n  '],
+    ['url', body, '- link "Two":\n  - /url: /two?x=1'], ['url regex', body, '- link:\n  - /url: /x=\\d/'], ['wrong url', body, '- link:\n  - /url: /three'],
+    ['placeholder', body, '- textbox "What needs to be done?"'], ['checked', body, '- checkbox [checked]'], ['not checked', body, '- checkbox [checked=false]'],
+    ['states', body, '- button "State" [disabled] [expanded] [pressed=mixed]'], ['selected', body, '- tab "Tab" [selected]'], ['hidden', body, '- heading "Gone"'],
+    ['joined text', body, '- text: a b'], ['closed details', body, '- group: More'], ['frame', body, '- iframe'], ['in frame', page.frameLocator('iframe').locator('body'), '- heading "Framed"'],
+    ['equal', page.locator('ul'), '- list:\n  - /children: equal\n  - listitem: One\n  - listitem'], ['deep-equal', page.locator('ul'), '- list "Tasks":\n  - /children: deep-equal\n  - listitem: One\n  - listitem:\n    - link "Two"\n  - listitem'],
+    ['order', page.locator('ul'), '- listitem: Three\n- listitem: One'], ['strict', page.locator('li'), '- listitem'], ['missing', page.locator('#none'), '- listitem'],
+    ['not a list', body, 'heading "todos"'], ['unknown attribute', body, '- heading [nope]'], ['bad attribute value', body, '- heading [level=x]'], ['open name', body, '- heading "todos'], ['bad YAML', body, '- a: b: c'],
+    ['bad children', body, '- list:\n  - /children: some'],
+  ]) await both('aria ' + name, locator, 'toMatchAriaSnapshot', template);
+  // Playwright adds the lines of its own page script.
+  await outcome('aria bad regex', () => expect(body).toMatchAriaSnapshot('- heading /(/', { timeout: 250 }), message => message.replace(/\n    at .*/g, ''));
+});

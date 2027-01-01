@@ -2473,33 +2473,6 @@ export class Locator {
     }, { type, eventInit }, options);
   }
 
-  async ariaNodes() {
-    const result = await this.page.inspect({ selectors: this.selectors, operation: 'element' }, {
-      returnByValue: false, userGesture: false,
-    });
-    if (!result.objectId) {
-      this.#unique({ count: result.value });
-      return;
-    }
-    const { objectId, sessionId } = result;
-    try {
-      const { node } = await this.page.sendTo(sessionId, 'DOM.describeNode', { objectId });
-      const { nodes } = await this.page.sendTo(sessionId, 'Accessibility.queryAXTree', { backendNodeId: node.backendNodeId });
-      const hrefs = new Map();
-      await Promise.all(nodes.map(async ({ ignored, role, backendDOMNodeId }) => {
-        if (ignored || role?.value !== 'link' || backendDOMNodeId === undefined) return;
-        const link = backendDOMNodeId === node.backendNodeId ? node
-          : (await this.page.sendTo(sessionId, 'DOM.describeNode', { backendNodeId: backendDOMNodeId })).node;
-        const attributes = link.attributes ?? [];
-        for (let i = 0; i < attributes.length; i += 2) {
-          if (attributes[i] === 'href') hrefs.set(backendDOMNodeId, attributes[i + 1]);
-        }
-      }));
-      return { nodes, root: node.backendNodeId, hrefs };
-    } finally {
-      await this.page.release(objectId, sessionId);
-    }
-  }
   hover(options) { return this.#step('hover', step => this.#click('hover', undefined, options, step)); }
   focus(options) {
     return this.#step('focus', async step => { await this.#find('focus', undefined, options, step); });

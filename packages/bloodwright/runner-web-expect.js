@@ -1,7 +1,7 @@
 // Locator, page and API response assertions, with the rules and messages of Playwright 1.66.1
 // (https://github.com/microsoft/playwright). Copyright (c) Microsoft Corporation. Licensed under the Apache License, Version 2.0.
 import { inspect as describe } from 'node:util';
-import { matchesAriaSnapshot, parseAriaSnapshot } from './runner-aria.js';
+import { AriaTemplateError, readAriaTemplate } from './runner-aria.js';
 import { closedMessage } from './runner-events.js';
 import { getUtils } from './runner-expect-library.js';
 import { isTransientFrameError } from './runner-frames.js';
@@ -18,7 +18,7 @@ const roleSource = {
     return args => inspect({ ...args, roleRules });
   })()`,
 };
-const roleExpressions = new Set(['disabled', 'editable', 'checked', 'accessible name', 'accessible description', 'accessible error message', 'role']);
+const roleExpressions = new Set(['disabled', 'editable', 'checked', 'accessible name', 'accessible description', 'accessible error message', 'role', 'aria']);
 
 // Runs in the page's own world, where its properties are.
 function readProperty(element, { path, expected }) {
@@ -107,6 +107,9 @@ const abortMessage = ({ reason }) => {
   return detail && ': ' + detail;
 };
 
+const logTitle = (state, matcherName, target, timeout) => (state.title || `Expect "${state.isSoft ? 'soft ' : ''}${state.isNot ? 'not ' : ''}${matcherName}"`)
+  + (target && ' ' + target) + (timeout ? ` with timeout ${timeout}ms` : '');
+
 // Looks at the page until the answer is the wanted one. `read` gives { matches, received, line } or { missing } or { error }.
 async function retry(state, receiver, matcherName, { timeout = state.timeout, signal: userSignal } = {}, read) {
   const isNot = Boolean(state.isNot);
@@ -120,8 +123,7 @@ async function retry(state, receiver, matcherName, { timeout = state.timeout, si
   const lines = [];
   let last;
   const finish = details => {
-    const log = [(state.title || `Expect "${state.isSoft ? 'soft ' : ''}${isNot ? 'not ' : ''}${matcherName}"`) + (target && ' ' + target)
-      + (timeout ? ` with timeout ${timeout}ms` : ''), ...target ? ['waiting for ' + target] : [], ...lines, ...details.note ? [details.note] : []];
+    const log = [logTitle(state, matcherName, target, timeout), ...target ? ['waiting for ' + target] : [], ...lines, ...details.note ? [details.note] : []];
     return { matches: isNot, received: last?.received, timeout, log: compressLog(log),
       errorMessage: last?.missing ? 'Error: element(s) not found' : undefined, ...details };
   };
@@ -276,6 +278,12 @@ function printPart(utils, text, { index, length }) {
     + escape(text.slice(index + length)) + '"');
 }
 
+function removeIndent(template) {
+  const lines = template.split('\n').filter(line => line.trim());
+  const indent = Math.min(...lines.map(line => line.search(/\S/)));
+  return lines.map(line => line.slice(indent)).join('\n');
+}
+
 /** A value, such as a count or the texts of several elements. */
 async function expectValue(state, receiver, matcherName, expected, options, read) {
   checkReceiver(receiver, Locator, matcherName);
@@ -418,17 +426,27 @@ export const webMatchers = {
       ({ received }) => received.length === expected.length && expected.every((item, index) => textMatcher(item)(received[index]))));
   },
   async toMatchAriaSnapshot(receiver, expected, options) {
-    const isPage = receiver instanceof Page;
-    if (!isPage) checkReceiver(receiver, Locator, 'toMatchAriaSnapshot');
-    const locator = isPage ? receiver.locator('body') : receiver;
-    const template = parseAriaSnapshot(expected);
-    const result = await retry(this, receiver, 'toMatchAriaSnapshot', options, async () => {
-      const tree = await locator.ariaNodes();
-      return tree ? { matches: matchesAriaSnapshot(tree, template), received: [] } : { missing: true };
+    const matcherName = 'toMatchAriaSnapshot';
+    if (!(receiver instanceof Page)) checkReceiver(receiver, Locator, matcherName);
+    if (typeof expected !== 'string') throw new Error('toMatchAriaSnapshot supports only a template string. Snapshot files and generated snapshots are not supported.');
+    expected = removeIndent(expected);
+    const target = receiver instanceof Page ? receiver.locator('body') : receiver;
+    let result;
+    try {
+      const template = readAriaTemplate(expected);
+      result = await retry(this, receiver, matcherName, options, () => readOne(target, { expression: 'aria', template }));
+    } catch (error) {
+      if (!(error instanceof AriaTemplateError)) throw error;
+      const locator = receiver instanceof Locator ? receiver.toString() : '';
+      result = { matches: Boolean(this.isNot), errorMessage: 'Error: ' + error.message,
+        log: compressLog([logTitle(this, matcherName, locator, options?.timeout ?? this.timeout)]) };
+    }
+    return report(this, receiver, matcherName, expected, 'expected', result, (utils, pass) => {
+      if (result.errorMessage) return { expected: `Expected: ${this.isNot ? 'not ' : ''}${utils.printExpected(expected)}` };
+      if (!pass) return { diff: utils.printDiffOrStringify(expected, result.received, 'Expected', 'Received', false) };
+      const index = result.received.indexOf(expected);
+      return { expected: `Expected: not ${utils.printExpected(expected)}`, received: 'Received: ' + printPart(utils, result.received, { index, length: expected.length }) };
     });
-    return report(this, receiver, 'toMatchAriaSnapshot', expected, 'expected', result, (utils, pass) => ({
-      expected: `Expected: ${pass ? 'not ' : ''}${utils.EXPECTED_COLOR(expected)}`,
-    }));
   },
   toHaveTitle(page, expected, options) {
     return expectText(this, page, 'toHaveTitle', expected, options, { type: Page, value: { expression: 'title' }, rules: { whitespace: true } });

@@ -38,6 +38,10 @@ test.describe('clientCertificates', () => {
     assert.equal(await page.title(), 'client 1.1');
     await page.goto(http2);
     assert.equal(await page.title(), 'client 2.0');
+    const [popup] = await Promise.all([page.waitForEvent('popup'), page.evaluate(href => { window.open(href); }, http1)]);
+    await popup.waitForURL(http1 + '/');
+    assert.equal(await popup.title(), 'client 1.1');
+    await popup.close();
     await page.goto(url + '/a');
     assert.match(await (await context.request.get(http1)).text(), /client/);
     assert.match(await (await request.get(http1)).text(), /client/);

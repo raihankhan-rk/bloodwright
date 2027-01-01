@@ -43,10 +43,11 @@ const frameHostMetaFn = `function (parentFrame) {
   });
 }`;
 
-const scrollAncestorIfOffscreenFn = `function () {
+const scrollAncestorIfOffscreenFn = `function (scroll) {
   const view = this.ownerDocument.defaultView;
   let rect = this.getBoundingClientRect();
-  if (rect.bottom <= 0 || rect.top >= view.innerHeight || rect.right <= 0 || rect.left >= view.innerWidth) {
+  if (scroll !== 'none'
+      && (rect.bottom <= 0 || rect.top >= view.innerHeight || rect.right <= 0 || rect.left >= view.innerWidth)) {
     this.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
     rect = this.getBoundingClientRect();
   }
@@ -57,7 +58,7 @@ const scrollAncestorIfOffscreenFn = `function () {
   };
 }`;
 
-const hitTestAncestorFn = `function (x, y) {
+const hitTestAncestorFn = `function (x, y, force, scroll) {
   const doc = this.ownerDocument;
   const view = doc.defaultView;
   const measure = () => {
@@ -68,17 +69,19 @@ const hitTestAncestorFn = `function (x, y) {
     return { px: x + ox, py: y + oy };
   };
   let { px, py } = measure();
-  if (px < 0 || py < 0 || px >= view.innerWidth || py >= view.innerHeight) {
+  if (scroll !== 'none' && (px < 0 || py < 0 || px >= view.innerWidth || py >= view.innerHeight)) {
     this.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'instant' });
     ({ px, py } = measure());
     if (px < 0 || py < 0 || px >= view.innerWidth || py >= view.innerHeight) {
       view.scrollBy(px - view.innerWidth / 2, py - view.innerHeight / 2);
       ({ px, py } = measure());
     }
-    if (px < 0 || py < 0 || px >= view.innerWidth || py >= view.innerHeight) {
-      return { blocked: 'element outside the viewport' };
-    }
   }
+  if (px < 0 || py < 0 || px >= view.innerWidth || py >= view.innerHeight) {
+    if (force) throw new Error('Element is outside of the viewport');
+    return { blocked: 'element outside the viewport' };
+  }
+  if (force) return { x: px, y: py };
   const isShadowRoot = node => node.nodeType === Node.DOCUMENT_FRAGMENT_NODE && node.host;
   const elementAtPoint = (target, px, py) => {
     const roots = [];
@@ -147,6 +150,7 @@ export async function inspectAcrossFrames(page, args, { returnByValue = true, us
         const res = await page.sendTo(ancestor.sessionId, 'Runtime.callFunctionOn', {
           objectId: ancestor.objectId,
           functionDeclaration: scrollAncestorIfOffscreenFn,
+          arguments: [{ value: frameArgs.scroll }],
           returnByValue: true,
         });
         if (res.exceptionDetails) throw thrown(res.exceptionDetails);
@@ -181,7 +185,7 @@ export async function inspectAcrossFrames(page, args, { returnByValue = true, us
         const hitRes = await page.sendTo(ancestor.sessionId, 'Runtime.callFunctionOn', {
           objectId: ancestor.objectId,
           functionDeclaration: hitTestAncestorFn,
-          arguments: [{ value: x }, { value: y }],
+          arguments: [{ value: x }, { value: y }, { value: frameArgs.force }, { value: frameArgs.scroll }],
           returnByValue: true,
         });
         if (hitRes.exceptionDetails) throw thrown(hitRes.exceptionDetails);

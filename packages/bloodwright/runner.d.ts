@@ -306,6 +306,37 @@ export interface Disposable {
   dispose(): Promise<void>;
   [Symbol.asyncDispose](): Promise<void>;
 }
+export interface Video {
+  path(): Promise<string>;
+  saveAs(path: string): Promise<void>;
+  delete(): Promise<void>;
+}
+export interface ScreencastFrame {
+  data: Buffer;
+  timestamp: number;
+  viewportWidth: number;
+  viewportHeight: number;
+}
+export interface ScreencastActions {
+  cursor?: 'none' | 'pointer';
+  duration?: number;
+  fontSize?: number;
+  position?: 'top-left' | 'top' | 'top-right' | 'bottom-left' | 'bottom' | 'bottom-right';
+  style?: { point?: string; highlight?: string; title?: string };
+}
+export interface Screencast {
+  start(options?: {
+    path?: string; size?: { width: number; height: number }; fps?: number; quality?: number;
+    onFrame?: (frame: ScreencastFrame) => unknown;
+  }): Promise<Disposable>;
+  stop(): Promise<void>;
+  showActions(options?: ScreencastActions): Promise<Disposable>;
+  hideActions(): Promise<void>;
+  showOverlays(): Promise<void>;
+  hideOverlays(): Promise<void>;
+  showChapter(title: string, options?: { description?: string; duration?: number }): Promise<void>;
+  showOverlay(html: string, options?: { duration?: number }): Promise<Disposable>;
+}
 interface BindingSource { context: BrowserContext; page: Page; frame: Frame }
 interface Bindings {
   exposeFunction(name: string, callback: Function): Promise<Disposable>;
@@ -339,6 +370,8 @@ export class Page implements Finders, AsyncDisposable, Bindings {
   pageErrors(options?: { filter?: 'all' | 'since-navigation' }): Promise<Error[]>;
   clearPageErrors(): Promise<void>;
   readonly clock: Clock;
+  readonly screencast: Screencast;
+  video(): Video | null;
   readonly request: APIRequestContext;
   readonly coverage: Coverage;
   readonly localStorage: WebStorage;
@@ -932,6 +965,7 @@ export const request: { newContext(options?: APIRequestContextOptions): Promise<
 export interface Geolocation { latitude: number; longitude: number; accuracy?: number }
 export interface RunnerUseOptions {
   viewport?: { width: number; height: number } | null;
+  recordVideo?: { dir: string; size?: { width: number; height: number }; fps?: number; showActions?: ScreencastActions };
   timezoneId?: string;
   isMobile?: boolean;
   javaScriptEnabled?: boolean;

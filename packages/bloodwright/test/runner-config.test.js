@@ -110,8 +110,8 @@ test('use, context and launch options without an effect are rejected, or warn wh
   for (const [key, value] of Object.entries(rejected)) {
     assert.throws(() => check({ [key]: value }), new RegExp('settings: use\\.' + key + '\\.'));
   }
-  assert.throws(() => check({ contextOptions: { recordVideo: { dir: 'a' } } }), /settings: use\.contextOptions\.recordVideo\./);
-  assert.throws(() => checkContextOptions({ recordVideo: { dir: 'a' } }), /Unsupported browser context options: recordVideo/);
+  assert.deepEqual(check({ contextOptions: { recordVideo: { dir: 'a' } } }), []);
+  assert.doesNotThrow(() => checkContextOptions({ recordVideo: { dir: 'a' } }));
   assert.deepEqual(check({ browserName: 'chromium', actionTimeout: 0, trace: 'off', acceptDownloads: true, contextOptions: { bypassCSP: false } }), []);
   assert.deepEqual(check({ trace: 'on', screenshot: 'on', launchOptions: { tracesDir: 'a' } }), ['use.screenshot', 'use.trace', 'use.launchOptions.tracesDir']);
 
@@ -167,7 +167,7 @@ test('use, context and launch options reach the browser', live, async t => {
         const context = await browser.newContext({ locale: 'es-ES', deviceScaleFactor: 3 });
         assert.deepEqual(await (await context.newPage()).evaluate(() => [navigator.language, devicePixelRatio]), ['es-ES', 3]);
         await context.close();
-        await assert.rejects(browser.newPage({ recordVideo: { dir: 'a' } }), /recordVideo/);
+        await assert.rejects(browser.newPage({ recordVideo: {} }), /recordVideo\.dir/);
       });
     `,
     'mobile.spec.mjs': `

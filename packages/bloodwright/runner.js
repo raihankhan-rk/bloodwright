@@ -15,7 +15,7 @@ import { APIRequestContext, createRequestContext, request } from './runner-reque
 import { applyStorageState, saveStorageState } from './runner-storage.js';
 import { assertions, loadConfig, projectOptions, startWebServers, workerCount } from './runner-config.js';
 
-export { FrameLocator, Locator, Page } from './runner-page.js';
+export { ElementHandle, FrameLocator, Locator, Page } from './runner-page.js';
 export { defineConfig } from './runner-config.js';
 export { devices } from './runner-devices.js';
 export { request };
@@ -30,7 +30,11 @@ const permissionTypes = new Map([
   ['local-network-access', 'localNetworkAccess'], ['screen-wake-lock', 'wakeLockScreen'],
 ]);
 const runtime = new AsyncLocalStorage();
-export const expect = Object.assign(actual => pageExpect(actual, false, runtime.getStore()?.signal), { poll: pageExpect.poll });
+export const expect = Object.assign(actual => pageExpect(actual, false, runtime.getStore()?.signal), {
+  poll: pageExpect.poll,
+  stringContaining: pageExpect.stringContaining,
+  arrayContaining: pageExpect.arrayContaining,
+});
 const timerHook = createHook({
   init(id, type, _trigger, timer) {
     if (type !== 'Timeout') return;
@@ -65,7 +69,7 @@ function activeSuite() {
 }
 
 function suite(title, mode) {
-  return { title, mode, skipped: mode === 'skip', options: {}, fixtureOptions: new Map(),
+  return { title, mode, skipped: mode === 'skip', configuration: {}, options: {}, fixtureOptions: new Map(), skips: [],
     hooks: Object.fromEntries(hookNames.map(name => [name, []])), entries: [] };
 }
 
@@ -103,6 +107,11 @@ function createTest(fixtures = new Map()) {
   };
   test.skip = (title, body) => {
     if (typeof title === 'string' && typeof body === 'function') return define(title, body, 'skip', fixtures);
+    if (typeof title === 'function') {
+      if (runtime.getStore()) throw new TypeError('Function-valued test.skip must be registered at file or describe scope');
+      activeSuite().skips.push({ callback: title, fixtures, description: body });
+      return;
+    }
     if (title !== undefined && typeof title !== 'boolean') throw new TypeError('Expected a boolean skip condition');
     if (runtime.getStore()) {
       if (title !== false) throw new Skip(typeof body === 'string' ? body : '');
@@ -115,6 +124,18 @@ function createTest(fixtures = new Map()) {
   test.describe.skip = (title, body) => describe(title, body, 'skip');
   test.describe.only = (title, body) => describe(title, body, 'only');
   test.describe.serial = (title, body) => describe(title, body, 'serial');
+  test.describe.configure = ({ mode, retries, timeout }) => {
+    const { configuration } = activeSuite();
+    if (mode !== undefined) {
+      if (!['default', 'parallel', 'serial'].includes(mode)) throw new TypeError('Invalid describe mode: ' + mode);
+      configuration.mode = mode;
+    }
+    if (retries !== undefined) {
+      if (!Number.isSafeInteger(retries) || retries < 0) throw new TypeError('Retries must be a non-negative integer');
+      configuration.retries = retries;
+    }
+    if (timeout !== undefined) configuration.timeout = operationTimeout(timeout);
+  };
   test.use = options => {
     const { viewport, baseURL, colorScheme, reducedMotion, timezoneId } = options;
     const builtIn = [];
@@ -122,7 +143,7 @@ function createTest(fixtures = new Map()) {
     for (const [key, value] of Object.entries(options)) {
       const optionKey = fixtures.get(key)?.optionKey;
       const isBuiltIn = ['viewport', 'baseURL', 'colorScheme', 'reducedMotion', 'storageState', 'extraHTTPHeaders',
-        'headless', 'timezoneId', 'isMobile', 'defaultBrowserType', 'ignoreHTTPSErrors'].includes(key);
+        'headless', 'timezoneId', 'isMobile', 'javaScriptEnabled', 'defaultBrowserType', 'ignoreHTTPSErrors'].includes(key);
       if (!isBuiltIn && !optionKey) {
         throw new Error('Unsupported lightweight runner fixture option: ' + key);
       }
@@ -257,8 +278,8 @@ async function importSpecs(files) {
   for (const file of files) {
     const root = specRoots.get(file);
     function walk(group, parents, skipped, focused) {
-      root.wholeFile ||= group.mode === 'serial' || group.hooks.beforeAll.length > 0 || group.hooks.afterAll.length > 0;
-      root.serial ||= group.mode === 'serial';
+      root.serial ||= group.mode === 'serial' || group.configuration.mode === 'serial';
+      root.wholeFile ||= root.serial || group.hooks.beforeAll.length > 0 || group.hooks.afterAll.length > 0;
       const groups = [...parents, group];
       skipped ||= group.skipped;
       focused ||= group.mode === 'only';
@@ -331,6 +352,7 @@ async function withTimeout(fn, timeout, title, info) {
     clearTimeout(timer);
     scope.timers = undefined;
     controller.signal.removeEventListener('abort', abort);
+    scope.finished = !controller.signal.aborted;
     controller.abort();
   }
 }
@@ -657,7 +679,7 @@ async function execute(units, options, workerIndex, shutdown, shared = false) {
     let context, opening, page;
     let managedContext = null;
 
-    const pageOptions = Object.assign({ timeout }, options.use, ...entry.groups.map(group => group.options));
+    const pageOptions = Object.assign({ timeout: info.timeout }, options.use, ...entry.groups.map(group => group.options));
     const fixtureOptions = new Map(entry.groups.flatMap(group => [...group.fixtureOptions]));
     const headless = options.cliHeadless ?? pageOptions.headless ?? options.headless ?? true;
     const defaultBrowser = browserFor(headless);
@@ -688,8 +710,12 @@ async function execute(units, options, workerIndex, shutdown, shared = false) {
       const definition = previous?.name === name ? previous.definition.inherited : fixtures.get(name);
       runtime.getStore().signal.throwIfAborted();
       if (!definition) {
-        if (name === 'browserName' || name === 'isMobile') {
-          if (worker && name === 'isMobile') throw new Error('Worker fixture cannot depend on test fixture: ' + name);
+        if (name === 'browserName' || name === 'isMobile' || name === 'javaScriptEnabled') {
+          if (worker && name !== 'browserName') throw new Error('Worker fixture cannot depend on test fixture: ' + name);
+          if (name === 'javaScriptEnabled') {
+            const value = pageOptions.javaScriptEnabled ?? true;
+            return { instance: value, value };
+          }
           const value = name === 'browserName' ? pageOptions.defaultBrowserType ?? 'chromium' : Boolean(pageOptions.isMobile ?? false);
           return { instance: value, value };
         }
@@ -766,7 +792,8 @@ async function execute(units, options, workerIndex, shutdown, shared = false) {
       async invoke(callback, fixtures = entry.fixtures) {
         runtime.getStore().pageOptions = pageOptions;
         const args = [];
-        const names = fixtureNames(callback) ?? [...new Set(['page', 'isMobile', 'browserName', 'baseURL', 'request', ...fixtures.keys()])];
+        const names = fixtureNames(callback) ?? [...new Set(['page', 'isMobile', 'browserName', 'javaScriptEnabled',
+          'baseURL', 'request', ...fixtures.keys()])];
         for (const name of names) args.push([name, (await resolveFixture(name, fixtures)).value]);
         runtime.getStore().signal.throwIfAborted();
         return callback(Object.fromEntries(args), info);
@@ -798,12 +825,12 @@ async function execute(units, options, workerIndex, shutdown, shared = false) {
     };
   }
 
-  function hookFixtures(entry, fixtures) {
+  function callbackFixtures(entry, fixtures) {
     return fixtures === entry.fixtures || !fixtures.size ? entry.fixtures : new Map([...fixtures, ...entry.fixtures]);
   }
 
   function invokeHook(scope, entry, { callback, fixtures }) {
-    return scope.invoke(callback, hookFixtures(entry, fixtures));
+    return scope.invoke(callback, callbackFixtures(entry, fixtures));
   }
 
   async function allHooks(entry, info, group, kind) {
@@ -811,7 +838,7 @@ async function execute(units, options, workerIndex, shutdown, shared = false) {
     const scope = testScope(entry, info);
     const errors = [];
     for (const hook of group.hooks[kind]) {
-      try { await withTimeout(() => invokeHook(scope, entry, hook), timeout, group.title + ' ' + kind); }
+      try { await withTimeout(() => invokeHook(scope, entry, hook), info.timeout, group.title + ' ' + kind); }
       catch (error) {
         errors.push(error);
         if (kind === 'beforeAll') break;
@@ -829,11 +856,11 @@ async function execute(units, options, workerIndex, shutdown, shared = false) {
       for (const group of groups) {
         for (const kind of hookNames) {
           for (const hook of group.hooks[kind]) {
-            if (hook.fixtures !== entry.fixtures) await scope.auto('worker', hookFixtures(entry, hook.fixtures));
+            if (hook.fixtures !== entry.fixtures) await scope.auto('worker', callbackFixtures(entry, hook.fixtures));
           }
         }
       }
-    }, timeout, name + ' worker fixture setup');
+    }, info.timeout, name + ' worker fixture setup');
     for (const group of groups) {
       if (!started.has(group)) {
         started.set(group, null);
@@ -846,6 +873,11 @@ async function execute(units, options, workerIndex, shutdown, shared = false) {
     const errors = [];
     try {
       await withTimeout(async signal => {
+        for (const group of groups) {
+          for (const { callback, fixtures, description } of group.skips) {
+            if (await scope.invoke(callback, callbackFixtures(entry, fixtures))) throw new Skip(description);
+          }
+        }
         await scope.auto('test');
         for (const group of groups) {
           entered.push(group);
@@ -855,7 +887,7 @@ async function execute(units, options, workerIndex, shutdown, shared = false) {
           }
         }
         await scope.invoke(body);
-      }, timeout, name, info);
+      }, info.timeout, name, info);
     } catch (error) {
       errors.push(error);
     } finally {
@@ -875,21 +907,24 @@ async function execute(units, options, workerIndex, shutdown, shared = false) {
       for (const { groups } of cases) for (const group of groups) remaining.set(group, (remaining.get(group) ?? 0) + 1);
       for (const entry of cases) {
         shutdown.signal.throwIfAborted();
+        const configuration = Object.assign({}, ...entry.groups.map(group => group.configuration));
+        const entryTimeout = configuration.timeout ?? timeout;
+        const entryRetries = configuration.retries ?? retries;
         const info = {
           workerIndex, parallelIndex: workerIndex, title: entry.title, titlePath: [...entry.titlePath],
-          file: entry.file, retry: 0, timeout,
+          file: entry.file, retry: 0, timeout: entryTimeout,
         };
         let result;
         const began = performance.now();
         const endingGroups = [...entry.groups].reverse().filter(group => remaining.get(group) === 1);
-        for (let retry = 0; retry <= retries; retry++) {
+        for (let retry = 0; retry <= entryRetries; retry++) {
           shutdown.signal.throwIfAborted();
           info.retry = retry;
-          info.timeout = timeout;
+          info.timeout = entryTimeout;
           try { await run(entry, info); result = { name: entry.name, status: 'passed' }; }
           catch (error) { result = failure(entry.name, error); }
           for (const group of endingGroups) {
-            if (result.status === 'failed' && retry < retries && !started.get(group)?.error) continue;
+            if (result.status === 'failed' && retry < entryRetries && !started.get(group)?.error) continue;
             if (!started.has(group)) continue;
             try { await allHooks(entry, info, group, 'afterAll'); }
             catch (error) {
@@ -898,7 +933,7 @@ async function execute(units, options, workerIndex, shutdown, shared = false) {
             } finally { started.delete(group); }
           }
           if (result.status !== 'failed') break;
-          if (retry < retries) {
+          if (retry < entryRetries) {
             for (const group of entry.groups) {
               if (started.get(group)?.error) started.delete(group);
             }
@@ -1025,16 +1060,24 @@ function workerMain() {
 }
 
 function workUnits(active, parallel, fullyParallel) {
-  const byFile = new Map();
+  const ordered = new Map();
+  const units = [];
   for (const entry of active) {
-    let entries = byFile.get(entry.file);
-    if (!entries) byFile.set(entry.file, entries = []);
-    entries.push(entry);
+    const root = entry.groups[0];
+    const mode = entry.groups.findLast(group => group.configuration.mode !== undefined)?.configuration.mode;
+    if (!root.serial && (mode === 'parallel' || (mode !== 'default' && parallel && (fullyParallel || !root.wholeFile)))) {
+      units.push({ file: entry.file, ids: [entry.id] });
+    } else {
+      let unit = ordered.get(entry.file);
+      if (!unit) {
+        unit = { file: entry.file, ids: [] };
+        ordered.set(entry.file, unit);
+        units.push(unit);
+      }
+      unit.ids.push(entry.id);
+    }
   }
-  return [...byFile.values()].flatMap(entries => !parallel || (fullyParallel ? entries[0].groups[0].serial : entries[0].groups[0].wholeFile)
-    ? [{ file: entries[0].file, ids: entries.map(entry => entry.id) }]
-    : entries.map(({ file, id }) => ({ file, ids: [id] })))
-    .sort((a, b) => b.ids.length - a.ids.length);
+  return units.sort((a, b) => b.ids.length - a.ids.length);
 }
 
 function titleFilter(grep, project) {

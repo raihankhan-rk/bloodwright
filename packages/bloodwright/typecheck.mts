@@ -180,6 +180,11 @@ fastTest.describe('lightweight runner types', () => {
     const viewport: { width: number; height: number } | null = page.viewportSize();
     fastExpect(viewport?.width).toBe(1);
     await page.addInitScript((name: string) => name, 'x');
+    const stylesheet = await page.addStyleTag({ content: 'input { display: block; }' });
+    const tag: string = await stylesheet.evaluate(element => element.tagName);
+    await stylesheet.dispose();
+    fastExpect(tag).toEqual(fastExpect.stringContaining('STYLE'));
+    fastExpect([tag]).toEqual(fastExpect.arrayContaining([tag]));
     const clock: Clock = page.clock;
     await clock.install({ time: new Date() });
     await clock.pauseAt('2030-01-01T00:00:00Z');
@@ -193,6 +198,8 @@ fastTest.describe('lightweight runner types', () => {
     await page.keyboard.type('a', { delay: 1 });
     await page.keyboard.insertText('b');
     const target = page.locator('input');
+    const markup: string = await target.innerHTML({ timeout: 1_000 });
+    fastExpect(markup).toBe('');
     const iframe: FrameLocator = page.frameLocator('iframe').nth(1).frameLocator('iframe');
     await iframe.owner().contentFrame().getByLabel('Name', { exact: true }).fill('Bloodwright');
     await page.locator('main').frameLocator('iframe').first().getByRole('button', { name: 'Save' }).click();
@@ -221,6 +228,7 @@ fastTest.describe('lightweight runner types', () => {
     await fastExpect.poll(() => ready).toBeGreaterThanOrEqual(1);
     fastExpect(ready).toBeLessThan(2);
     fastExpect(ready).toBeLessThanOrEqual(2);
+    fastExpect(ready).toBeCloseTo(1, 0);
     fastExpect(ready).toBeDefined();
     fastExpect(undefined).toBeUndefined();
     fastExpect(NaN).toBeNaN();

@@ -1,5 +1,5 @@
 import { argumentSource, decodeResult, encodeArgument, functionSource, resultSource } from './runner-serialize.js';
-import { poll, within } from './runner-page.js';
+import { Locator, poll, within } from './runner-page.js';
 import { operationTimeout } from './launcher.js';
 import { TimeoutError } from './runner-events.js';
 
@@ -75,7 +75,7 @@ async function adopt(page, { objectId, sessionId }, target) {
   } catch (error) { throw failed(error); }
 }
 
-const callSource = (fn, ...args) => typeof fn === 'function' ? functionSource(fn) + '(' + args.join(', ') + ')'
+export const callSource = (fn, ...args) => typeof fn === 'function' ? functionSource(fn) + '(' + args.join(', ') + ')'
   : '(0, eval)(' + JSON.stringify(/^(async)?\s*function(\s|\()/.test(fn.trim()) ? '(' + fn.trim() + ')' : String(fn)) + ')';
 
 function preview({ type, subtype, description, value, unserializableValue }) {
@@ -237,6 +237,22 @@ export class Frame {
     }, this.#page.options.timeout, 'Timed out waiting for the frame to load', this.#page.signal);
   }
 
+  /** A locator for the whole document of the frame. */
+  root() { return new Locator(this.#page, this.#path()); }
+  #path() { return this.#parent ? [...this.#parent.#path(), { kind: 'frame', id: this.#id }] : []; }
+
+  async frameElement() {
+    if (!this.#parent) throw new Error('Frame has been detached.');
+    if (this.isDetached()) throw new Error('Frame has been detached.');
+    const { sessionId, contextId: executionContextId } = await this.#parent.target();
+    const { backendNodeId } = await this.#page.sendTo(sessionId, 'DOM.getFrameOwner', { frameId: this.#id });
+    const { object } = await this.#page.sendTo(sessionId, 'DOM.resolveNode', { backendNodeId, executionContextId });
+    return createHandle(this.#page, this.#parent, sessionId, object);
+  }
+
+  title() { return this.evaluate(() => document.title); }
+  waitForTimeout(timeout) { return this.#page.waitForTimeout(timeout); }
+
   get id() { return this.#id ?? this.#page.sessionInfo().frameId; }
 
   async #evaluate(fn, arg, byValue) {
@@ -266,4 +282,21 @@ export class Frame {
       }
     }
   }
+}
+
+for (const name of ['locator', 'frameLocator', 'getByRole', 'getByText', 'getByLabel', 'getByPlaceholder', 'getByTestId']) {
+  Frame.prototype[name] = function (...args) { return this.root()[name](...args); };
+}
+
+// The position of the options, after the selector and the values.
+const selectorMethods = {
+  click: 1, dblclick: 1, hover: 1, focus: 1, check: 1, uncheck: 1, textContent: 1, innerText: 1, innerHTML: 1, inputValue: 1, isVisible: 1,
+  fill: 2, type: 2, press: 2, selectOption: 2, setInputFiles: 2, getAttribute: 2, dispatchEvent: 3,
+};
+for (const [name, index] of Object.entries(selectorMethods)) {
+  Frame.prototype[name] = async function (selector, ...args) {
+    const { strict = this.page().options.strictSelectors } = args[index - 1] ?? {};
+    const locator = this.locator(selector);
+    return (strict ? locator : locator.first())[name](...args);
+  };
 }

@@ -206,9 +206,186 @@ test('frame locators find and act inside positioned and nested same-origin frame
       const main = page.locator('main');
       await expect(main.frameLocator('#outer').getByPlaceholder('Name here')).toHaveValue('Updated');
       await expect(main.locator('#other').contentFrame().getByText('Other')).toBeVisible();
-      await expect(page.frameLocator('#opaque').getByRole('button')).toHaveCount(0);
+      await expect(page.frameLocator('#opaque').getByRole('button')).toHaveText('Opaque');
       await expect(page.frameLocator('main').locator('button')).toHaveCount(0);
       await expect(frames.nth(2).locator('button')).toHaveCount(0);
+    });
+  `);
+  assert.match((await run(path, '--executable-path', executablePath)).stdout, /1 passed, 0 failed, 0 skipped/);
+});
+
+test('frame locators find and act inside cross-origin, sandboxed, and nested frames', live, async t => {
+  const path = await spec(t, `
+    import assert from 'node:assert/strict';
+    import http from 'node:http';
+    import { expect, test } from '@playwright/test';
+
+    function startServer(handler) {
+      const server = http.createServer(handler);
+      return new Promise(resolve => server.listen(0, '127.0.0.1', () => resolve({
+        port: server.address().port,
+        close: () => new Promise(done => server.close(done)),
+      })));
+    }
+
+    test('cross-origin and nested frame locators', async ({ page }) => {
+      const originC = await startServer((req, res) => {
+        res.writeHead(200, { 'content-type': 'text/html' });
+        res.end(\`<!doctype html><style>body{margin:0}</style>
+          <button data-testid="deep-btn" style="margin:12px 0 0 18px;color:rgb(0, 128, 0)"
+            onclick="this.textContent='Deep clicked'">Deep</button>
+          <script>window.deepSecret = 'origin-c';</script>\`);
+      });
+      const originB = await startServer((req, res) => {
+        res.writeHead(200, { 'content-type': 'text/html' });
+        if (req.url === '/same-child') {
+          res.end(\`<!doctype html><button onclick="this.textContent='Same child clicked'">Same child</button>\`);
+          return;
+        }
+        if (req.url === '/lazy') {
+          res.end(\`<!doctype html><button>Lazy loaded</button>\`);
+          return;
+        }
+        res.end(\`<!doctype html><style>body{margin:0}</style>
+          <label>Cross Name <input placeholder="Cross input"></label>
+          <div contenteditable="true">Cross editable</div>
+          <select aria-label="Color"><option value="r">Red</option><option value="b">Blue</option></select>
+          <input type="checkbox" aria-label="Cross check">
+          <input type="file" aria-label="Cross file">
+          <button id="save">Cross Save</button>
+          <button id="aux">Cross Aux</button>
+          <iframe id="deep" src="http://127.0.0.1:\${originC.port}/"
+            style="display:block;margin:20px 0 0 30px;border:0;padding:0;width:220px;height:100px"></iframe>
+          <iframe id="same-in-cross" src="/same-child" style="width:160px;height:50px"></iframe>
+          <script>
+            window.crossGlobal = 42;
+            const save = document.getElementById('save');
+            save.onclick = () => { save.textContent = document.querySelector('input').value; };
+            document.querySelector('input[type=file]').onchange = e => {
+              document.getElementById('aux').textContent = e.target.files[0]?.name ?? '';
+            };
+          </script>\`);
+      });
+      const originA = await startServer((req, res) => {
+        res.writeHead(200, { 'content-type': 'text/html' });
+        if (req.url === '/same-outer') {
+          res.end(\`<!doctype html><style>body{margin:0}</style>
+            <iframe id="cross-in-same" src="http://127.0.0.1:\${originC.port}/"
+              style="margin:15px 0 0 25px;border:4px solid;width:200px;height:80px"></iframe>\`);
+          return;
+        }
+        res.end(\`<!doctype html><style>body{margin:0}</style>
+          <div style="position:relative">
+            <iframe id="cross" src="http://127.0.0.1:\${originB.port}/"
+              style="display:block;margin:40px 0 0 60px;border:0;padding:0;width:420px;height:360px"></iframe>
+            <div id="cover" style="display:none;position:fixed;inset:0;background:rgba(0,0,0,0.2)"></div>
+          </div>
+          <iframe id="same-to-cross" src="/same-outer" style="width:260px;height:120px"></iframe>
+          <iframe id="sandboxed" sandbox="allow-scripts"
+            srcdoc="<button onclick=&quot;this.textContent='Sandboxed clicked'&quot;>Sandboxed</button>"></iframe>
+          <iframe id="hidden-cross" src="http://127.0.0.1:\${originC.port}/" style="display:none"></iframe>
+          <iframe id="lazy"></iframe>
+          <iframe id="offscreen" src="http://127.0.0.1:\${originC.port}/" style="display:block;margin-top:1600px;border:0;width:200px;height:80px"></iframe>\`);
+      });
+
+      try {
+        await page.goto(\`http://localhost:\${originA.port}/\`);
+
+        // 1. Cross-origin OOPIF queries, actions, focus, fill, selectOption, checkbox, file upload, evaluate, aria snapshot
+        const cross = page.frameLocator('#cross');
+        const save = cross.getByRole('button', { name: 'Cross Save' });
+        await expect(save).toBeVisible();
+        await cross.getByLabel('Cross Name').fill('Hello XO');
+        await expect(cross.getByPlaceholder('Cross input')).toHaveValue('Hello XO');
+        const editable = cross.locator('[contenteditable]');
+        await editable.fill('Edited XO');
+        await expect(editable).toHaveText('Edited XO');
+        await editable.press('End');
+        await expect(editable).toBeFocused();
+        await save.click();
+        await expect(cross.locator('#save')).toHaveText('Hello XO');
+
+        await cross.getByLabel('Color').selectOption('b');
+        await expect(cross.getByLabel('Color')).toHaveValue('b');
+
+        const checkbox = cross.getByRole('checkbox', { name: 'Cross check' });
+        await checkbox.check();
+        await expect(checkbox).toBeChecked();
+        await checkbox.uncheck();
+        await expect(checkbox).not.toBeChecked();
+
+        await cross.getByLabel('Cross file').setInputFiles({
+          name: 'notes.txt',
+          mimeType: 'text/plain',
+          buffer: Buffer.from('cross-origin'),
+        });
+        await expect(cross.locator('#aux')).toHaveText('notes.txt');
+
+        assert.equal(await cross.locator('#save').evaluate(el => el.tagName + ':' + window.crossGlobal), 'BUTTON:42');
+        assert.deepEqual(await cross.locator('button').evaluateAll(els => els.map(e => e.id)), ['save', 'aux']);
+        await expect(cross.locator('#save')).toMatchAriaSnapshot('- button "Hello XO"');
+        await expect(cross.locator('#save').or(cross.locator('#aux'))).toHaveCount(2);
+
+        // 2. Nested cross-origin -> cross-origin (Origin A -> Origin B -> Origin C)
+        const deep = cross.frameLocator('#deep').getByTestId('deep-btn');
+        await expect(deep).toBeVisible();
+        await expect(deep).toHaveCSS('color', 'rgb(0, 128, 0)');
+        const deepBox = await deep.boundingBox();
+        assert.ok(deepBox && deepBox.width > 0 && deepBox.height > 0);
+        // Expected x: #cross (60 margin) + #deep (30 margin) + button (18 margin) = 108
+        assert.equal(Math.round(deepBox.x), 108);
+        assert.equal(await deep.evaluate(() => window.deepSecret), 'origin-c');
+        await deep.click();
+        await expect(deep).toHaveText('Deep clicked');
+
+        // 3. Cross-origin -> same-origin child (Origin A -> Origin B -> Origin B)
+        const sameInCross = cross.frameLocator('#same-in-cross').getByRole('button', { name: 'Same child' });
+        await sameInCross.click();
+        await expect(sameInCross).toHaveText('Same child clicked');
+
+        // 4. Same-origin -> cross-origin child (Origin A -> Origin A -> Origin C)
+        const crossInSame = page.frameLocator('#same-to-cross').frameLocator('#cross-in-same').getByTestId('deep-btn');
+        await crossInSame.click();
+        await expect(crossInSame).toHaveText('Deep clicked');
+
+        // 5. Sandboxed iframe
+        const sandboxed = page.frameLocator('#sandboxed').getByRole('button', { name: 'Sandboxed' });
+        await sandboxed.click();
+        await expect(sandboxed).toHaveText('Sandboxed clicked');
+
+        // 6. Ancestor visibility propagation across cross-origin boundary
+        const hiddenDeep = page.frameLocator('#hidden-cross').getByTestId('deep-btn');
+        await expect(hiddenDeep).toBeHidden();
+        assert.equal(await hiddenDeep.boundingBox(), null);
+
+        // 7. owner(), contentFrame(), first()/last()/nth() with cross-origin frames
+        await expect(cross.owner()).toHaveAttribute('id', 'cross');
+        await expect(page.locator('#cross').contentFrame().locator('#save')).toHaveText('Hello XO');
+        const crossFrames = page.frameLocator('iframe[src]');
+        await expect(crossFrames.first().locator('#save')).toHaveText('Hello XO');
+        await expect(crossFrames.nth(2).getByTestId('deep-btn')).toBeHidden();
+        await expect(crossFrames.last().getByTestId('deep-btn')).toBeVisible();
+
+        // 8. Parent-document overlay blocks clicking inside cross-origin iframe
+        await page.evaluate(() => { document.getElementById('cover').style.display = 'block'; });
+        await assert.rejects(() => cross.locator('#aux').click({ timeout: 300 }), /Timed out|intercepts pointer|covered/);
+        await page.evaluate(() => { document.getElementById('cover').style.display = 'none'; });
+
+        // 9. Offscreen cross-origin iframe scrolls into view for click
+        const offscreenBtn = page.frameLocator('#offscreen').getByTestId('deep-btn');
+        await offscreenBtn.click();
+        await expect(offscreenBtn).toHaveText('Deep clicked');
+
+        // 10. Late-loading cross-origin iframe auto-waits
+        await page.evaluate(port => {
+          setTimeout(() => {
+            document.getElementById('lazy').src = \`http://127.0.0.1:\${port}/lazy\`;
+          }, 50);
+        }, originB.port);
+        await expect(page.frameLocator('#lazy').getByRole('button', { name: 'Lazy loaded' })).toBeVisible();
+      } finally {
+        await Promise.all([originA.close(), originB.close(), originC.close()]);
+      }
     });
   `);
   assert.match((await run(path, '--executable-path', executablePath)).stdout, /1 passed, 0 failed, 0 skipped/);

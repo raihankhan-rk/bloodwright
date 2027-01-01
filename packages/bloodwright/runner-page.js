@@ -12,6 +12,7 @@ import { matchesAriaSnapshot, parseAriaSnapshot } from './runner-aria.js';
 import { PageRoutes } from './runner-route.js';
 import { assertions } from './runner-config.js';
 import { Clock } from './runner-clock.js';
+import { hasFrameSelector, inspectAcrossFrames } from './runner-frames.js';
 
 function buildMotionTrackerSource(ev) {
   const q = JSON.stringify(ev + '_q');
@@ -301,7 +302,7 @@ async function poll(probe, timeout, message, signal, strict = false, intervals) 
   throw new Error(typeof message === 'function' ? message() : message);
 }
 
-async function inspect({ selectors, operation, value, remaining, previous, motionEv, readKey, position }) {
+async function inspect({ selectors, operation, value, remaining, previous, motionEv, readKey, position, frame }) {
   const normalize = text => String(text ?? '').replace(/\s+/g, ' ').trim();
   const match = (text, query) => {
     text = normalize(text);
@@ -322,11 +323,12 @@ async function inspect({ selectors, operation, value, remaining, previous, motio
     return frames;
   }
   function frameOffset(el) {
-    let x = 0, y = 0;
-    for (const frame of frameChain(el)) {
-      const rect = frame.getBoundingClientRect();
-      x += rect.left + frame.clientLeft;
-      y += rect.top + frame.clientTop;
+    let x = frame?.offsetX ?? 0, y = frame?.offsetY ?? 0;
+    for (const host of frameChain(el)) {
+      const rect = host.getBoundingClientRect();
+      const style = styleOf(host);
+      x += rect.left + host.clientLeft + (parseFloat(style.paddingLeft) || 0);
+      y += rect.top + host.clientTop + (parseFloat(style.paddingTop) || 0);
     }
     return [x, y];
   }
@@ -396,9 +398,10 @@ async function inspect({ selectors, operation, value, remaining, previous, motio
       const rect = node.getBoundingClientRect();
       return styleOf(node).visibility === 'visible' && rect.width > 0 && rect.height > 0;
     };
-    return visibleRect(el) && frameChain(el).every(visibleRect);
+    return (frame ? frame.visible : true) && visibleRect(el) && frameChain(el).every(visibleRect);
   }
   function ariaHidden(el) {
+    if (frame?.ariaHidden) return true;
     for (const node of [el, ...frameChain(el)]) {
       if (node.closest('[aria-hidden="true"]') || styleOf(node).visibility !== 'visible') return true;
       for (let parent = node; parent; parent = parent.parentElement) {
@@ -507,7 +510,7 @@ async function inspect({ selectors, operation, value, remaining, previous, motio
     if (readKey === 'innerText') return { count: 1, innerText: el.innerText ?? textOf(el) };
     if (readKey === 'innerHTML') return { count: 1, innerHTML: el.innerHTML };
     const bounds = () => {
-      if (!el.getClientRects().length || styleOf(el).visibility !== 'visible') return null;
+      if (!el.getClientRects().length || styleOf(el).visibility !== 'visible' || (frame && !frame.inBox)) return null;
       const { x, y, width, height } = el.getBoundingClientRect();
       const [offsetX, offsetY] = frameOffset(el);
       return { x: x + offsetX, y: y + offsetY, width, height };
@@ -904,7 +907,7 @@ async function inspect({ selectors, operation, value, remaining, previous, motio
   };
   const animBefore = hasAnim(el);
   const treeMotion = probeTreeMotion(el);
-  const canFastClick = view === window && (operation === 'click' || operation === 'check')
+  const canFastClick = !frame && view === window && (operation === 'click' || operation === 'check')
     && !scrolled && !animBefore && treeMotion === 1;
   const hoverSafe = canFastClick ? noHoverEffect(el, initial.localPoint) : false;
   const hoverGuardRejected = canFastClick && !hoverSafe;
@@ -1048,8 +1051,8 @@ async function evaluationResult(value) {
   return visit(await value);
 }
 
-async function callElement(page, objectId, fn, arg) {
-  const { result, exceptionDetails } = await page.send('Runtime.callFunctionOn', {
+async function callElement(page, objectId, fn, arg, sessionId) {
+  const { result, exceptionDetails } = await page.sendTo(sessionId, 'Runtime.callFunctionOn', {
     objectId,
     functionDeclaration: 'function (arg) { return (' + evaluationResult + ')((' + fn.toString() + ')(this, arg)); }',
     arguments: [{ value: arg }], awaitPromise: true, returnByValue: true, userGesture: true,
@@ -1116,9 +1119,10 @@ async function setFiles(page, files, getElement) {
       return { name: item.name, mimeType: item.mimeType, base64: item.buffer.toString('base64') };
     });
   }
-  const objectId = await getElement({ hasFiles: items.length > 0, multiple: items.length > 1, directory });
+  const target = await getElement({ hasFiles: items.length > 0, multiple: items.length > 1, directory });
+  const { objectId, sessionId } = typeof target === 'string' ? { objectId: target, sessionId: undefined } : target;
   try {
-    if (paths) await page.send('DOM.setFileInputFiles', { files: paths, objectId });
+    if (paths) await page.sendTo(sessionId, 'DOM.setFileInputFiles', { files: paths, objectId });
     else await callElement(page, objectId, (input, payloads) => {
       const transfer = new DataTransfer();
       for (const { name, mimeType, base64 } of payloads) {
@@ -1128,9 +1132,9 @@ async function setFiles(page, files, getElement) {
       input.files = transfer.files;
       input.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
       input.dispatchEvent(new Event('change', { bubbles: true }));
-    }, payloads);
+    }, payloads, sessionId);
   } finally {
-    await page.release(objectId);
+    await page.release(objectId, sessionId);
   }
 }
 
@@ -1217,6 +1221,8 @@ export class Page extends DirectPage {
   #isoInstalled = false;
   #isoContextId;
   #isoCreating;
+  #frameContexts = new Map();
+  #childRuntimeEnabled = new Set();
   #network;
   #requests = new Map();
   #networkLoader;
@@ -1235,16 +1241,23 @@ export class Page extends DirectPage {
     this.on('protocol', (method, params) => {
       if (method === 'Runtime.executionContextCreated') {
         const ctx = params?.context;
+        if (ctx?.auxData?.isDefault && ctx.auxData.frameId) {
+          this.#frameContexts.set(ctx.auxData.frameId, ctx.id);
+        }
         if (ctx?.name === this.#isoWorld && ctx.auxData?.isDefault === false
             && ctx.auxData?.frameId === this.sessionInfo().frameId) {
           this.#isoContextId = ctx.id;
         }
       } else if (method === 'Runtime.executionContextDestroyed') {
+        for (const [frameId, id] of this.#frameContexts) {
+          if (id === params?.executionContextId) this.#frameContexts.delete(frameId);
+        }
         if (params?.executionContextId === this.#isoContextId) {
           this.#isoContextId = undefined;
           this.#isoCreating = undefined;
         }
       } else if (method === 'Runtime.executionContextsCleared') {
+        this.#frameContexts.clear();
         const inspector = this.#inspector;
         this.#inspector = undefined;
         this.#isoContextId = undefined;
@@ -1274,6 +1287,7 @@ export class Page extends DirectPage {
           this.#requests.set(requestId, { frameId, loaderId });
         }
       } else if (method === 'Page.frameDetached') {
+        this.#frameContexts.delete(params.frameId);
         let removed = false;
         for (const [id, request] of this.#requests) {
           if (request.frameId === params.frameId) removed = this.#requests.delete(id) || removed;
@@ -1582,8 +1596,45 @@ export class Page extends DirectPage {
     return this.#isoCreating;
   }
 
+  get isoWorld() { return this.#isoWorld; }
+
+  async getFrameDefaultContextId(sessionId, frameId) {
+    if (sessionId === undefined) return this.#frameContexts.get(frameId);
+    const key = sessionId + ':' + frameId;
+    if (this.#frameContexts.has(key)) return this.#frameContexts.get(key);
+    if (!this.#childRuntimeEnabled.has(sessionId)) {
+      this.#childRuntimeEnabled.add(sessionId);
+      const onEvent = message => {
+        if (message.sessionId !== sessionId) return;
+        const { method, params } = message;
+        if (method === 'Runtime.executionContextCreated') {
+          const ctx = params?.context;
+          if (ctx?.auxData?.isDefault && ctx.auxData.frameId) {
+            this.#frameContexts.set(sessionId + ':' + ctx.auxData.frameId, ctx.id);
+          }
+        } else if (method === 'Runtime.executionContextDestroyed') {
+          for (const [k, id] of this.#frameContexts) {
+            if (k.startsWith(sessionId + ':') && id === params?.executionContextId) this.#frameContexts.delete(k);
+          }
+        } else if (method === 'Runtime.executionContextsCleared') {
+          for (const k of [...this.#frameContexts.keys()]) {
+            if (k.startsWith(sessionId + ':')) this.#frameContexts.delete(k);
+          }
+        }
+      };
+      this.client.on('event', onEvent);
+      this.closedSignal.addEventListener('abort', () => this.client.off('event', onEvent), { once: true });
+      try { await this.sendTo(sessionId, 'Runtime.enable', {}); }
+      catch { return undefined; }
+    }
+    return this.#frameContexts.get(key);
+  }
+
   async inspect(args, { returnByValue = true, userGesture = true } = {}) {
     const payload = this.#motionPromise ? { ...args, motionEv: this.#motionEv } : args;
+    if (hasFrameSelector(args.selectors)) {
+      return inspectAcrossFrames(this, payload, { returnByValue, userGesture }, { inspectSource, decode, thrown });
+    }
     if (returnByValue && this.#isoInstalled && this.#isChromium() && this.url() !== 'about:blank') {
       const expr = 'globalThis.__bwInspect ? globalThis.__bwInspect(' + JSON.stringify(payload) + ') : { __needIso: true }';
       for (let attempt = 0; attempt < 2; attempt++) {
@@ -2035,14 +2086,15 @@ export class Locator {
       this.#unique({ count: result.value });
       return;
     }
+    const { objectId, sessionId } = result;
     try {
-      const { node } = await this.page.send('DOM.describeNode', { objectId: result.objectId });
-      const { nodes } = await this.page.send('Accessibility.queryAXTree', { backendNodeId: node.backendNodeId });
+      const { node } = await this.page.sendTo(sessionId, 'DOM.describeNode', { objectId });
+      const { nodes } = await this.page.sendTo(sessionId, 'Accessibility.queryAXTree', { backendNodeId: node.backendNodeId });
       const hrefs = new Map();
       await Promise.all(nodes.map(async ({ ignored, role, backendDOMNodeId }) => {
         if (ignored || role?.value !== 'link' || backendDOMNodeId === undefined) return;
         const link = backendDOMNodeId === node.backendNodeId ? node
-          : (await this.page.send('DOM.describeNode', { backendNodeId: backendDOMNodeId })).node;
+          : (await this.page.sendTo(sessionId, 'DOM.describeNode', { backendNodeId: backendDOMNodeId })).node;
         const attributes = link.attributes ?? [];
         for (let i = 0; i < attributes.length; i += 2) {
           if (attributes[i] === 'href') hrefs.set(backendDOMNodeId, attributes[i + 1]);
@@ -2050,7 +2102,7 @@ export class Locator {
       }));
       return { nodes, root: node.backendNodeId, hrefs };
     } finally {
-      await this.page.release(result.objectId);
+      await this.page.release(objectId, sessionId);
     }
   }
   hover(options) { return this.#step('hover', step => this.#click('hover', undefined, options, step)); }
@@ -2061,9 +2113,9 @@ export class Locator {
 
   scrollIntoViewIfNeeded({ timeout = this.page.options.timeout } = {}) {
     return this.#step('scrollIntoViewIfNeeded', async step => {
-      const objectId = await this.#element('element', undefined, timeout, step);
-      try { await this.page.send('DOM.scrollIntoViewIfNeeded', { objectId }); }
-      finally { await this.page.release(objectId); }
+      const { objectId, sessionId } = await this.#element('element', undefined, timeout, step);
+      try { await this.page.sendTo(sessionId, 'DOM.scrollIntoViewIfNeeded', { objectId }); }
+      finally { await this.page.release(objectId, sessionId); }
     });
   }
 
@@ -2072,7 +2124,7 @@ export class Locator {
       const result = await this.page.inspect({ selectors: this.selectors, operation, value }, {
         returnByValue: false, userGesture: false,
       });
-      if (result.objectId) return result.objectId;
+      if (result.objectId) return { objectId: result.objectId, sessionId: result.sessionId };
       this.#unique({ count: result.value });
       step.reason = 'element not found';
     }, timeout, () => 'Timed out waiting for ' + step.label + ': ' + step.reason, this.page.signal);
@@ -2080,20 +2132,20 @@ export class Locator {
 
   evaluate(fn, arg, { timeout = this.page.options.timeout } = {}) {
     return this.#step('evaluate', async step => {
-      const objectId = await this.#element('element', undefined, timeout, step);
+      const { objectId, sessionId } = await this.#element('element', undefined, timeout, step);
       try {
-        return await callElement(this.page, objectId, fn, arg);
+        return await callElement(this.page, objectId, fn, arg, sessionId);
       } finally {
-        await this.page.release(objectId);
+        await this.page.release(objectId, sessionId);
       }
     });
   }
 
   evaluateAll(fn, arg) {
     return this.#step('evaluateAll', async () => {
-      const { objectId } = await this.page.inspect({ selectors: this.selectors, operation: 'elements' }, { returnByValue: false });
-      try { return await callElement(this.page, objectId, fn, arg); }
-      finally { await this.page.release(objectId); }
+      const { objectId, sessionId } = await this.page.inspect({ selectors: this.selectors, operation: 'elements' }, { returnByValue: false });
+      try { return await callElement(this.page, objectId, fn, arg, sessionId); }
+      finally { await this.page.release(objectId, sessionId); }
     });
   }
 

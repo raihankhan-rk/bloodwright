@@ -1,7 +1,5 @@
-import { Agent as HttpAgent, request as httpRequest } from 'node:http';
-import { Agent as HttpsAgent, request as httpsRequest } from 'node:https';
 import { connect } from 'node:net';
-import { connect as tlsConnect } from 'node:tls';
+import { lazy } from './runner-lazy.js';
 
 const loopback = ['localhost', '127.0.0.1', '::1', '[::]', '[::1]', '<loopback>', '<-loopback>'];
 const defaultPorts = { 'http:': 80, 'https:': 443, 'socks4:': 1080, 'socks5:': 1080 };
@@ -77,7 +75,7 @@ async function socksTunnel(proxy, host, port) {
 function httpTunnel(proxy, { username, password = '' }, host, port) {
   return new Promise((resolve, reject) => {
     const authority = (host.includes(':') ? '[' + host + ']' : host) + ':' + port;
-    const req = (proxy.protocol === 'https:' ? httpsRequest : httpRequest)({
+    const req = (proxy.protocol === 'https:' ? lazy.https : lazy.http).request({
       host: proxy.hostname.replace(/^\[|\]$/g, ''), port: proxy.port || defaultPorts[proxy.protocol], method: 'CONNECT', path: authority, agent: false,
       headers: { host: authority,
         ...(username && { 'proxy-authorization': 'Basic ' + Buffer.from(username + ':' + password).toString('base64') }) },
@@ -114,9 +112,9 @@ export function openTunnel(proxy, url) {
 export function proxyAgent(proxy, url) {
   if (!proxy || bypasses(url, proxy.bypass)) return;
   const secure = url.protocol === 'https:';
-  const agent = new (secure ? HttpsAgent : HttpAgent)({ keepAlive: false });
+  const agent = new (secure ? lazy.https : lazy.http).Agent({ keepAlive: false });
   agent.createConnection = (options, callback) => {
-    openTunnel(proxy, url).then(socket => callback(null, secure ? tlsConnect({ ...options, socket }) : socket), callback);
+    openTunnel(proxy, url).then(socket => callback(null, secure ? lazy.tls.connect({ ...options, socket }) : socket), callback);
   };
   return agent;
 }

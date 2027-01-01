@@ -1,12 +1,12 @@
 import { randomUUID } from 'node:crypto';
-import { createServer } from 'node:http';
 import { serverWebSocketTransport, webSocketAccept } from './cdp-transport.js';
+import { lazy } from './runner-lazy.js';
 import { serveBrowser } from './shared-browser.js';
 
 /** Lets other clients drive a browser over a WebSocket. Each client keeps its own contexts, which close with its connection. */
 export async function listenForClients(client, { port = 0, host, path = '/' + randomUUID() } = {}) {
   const transports = new Set();
-  const server = createServer((_request, response) => response.end('Running'));
+  const server = lazy.http.createServer((_request, response) => response.end('Running'));
   server.on('upgrade', (request, socket, head) => {
     socket.on('error', () => {});
     const key = request.headers['sec-websocket-key'];

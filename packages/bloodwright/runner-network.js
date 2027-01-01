@@ -1,6 +1,6 @@
 import { EventEmitter } from 'node:events';
-import { STATUS_CODES } from 'node:http';
 import { closedMessage, waitForEvent } from './runner-events.js';
+import { lazy } from './runner-lazy.js';
 
 const historyLimit = 100;
 const resourceTypes = new Set(['document', 'stylesheet', 'image', 'media', 'font', 'script', 'texttrack', 'xhr', 'fetch', 'eventsource',
@@ -166,7 +166,7 @@ export class Response {
 
   url() { return this.#url; }
   status() { return this.#payload.status; }
-  statusText() { return this.#payload.statusText || STATUS_CODES[this.status()] || ''; }
+  statusText() { return this.#payload.statusText || lazy.http.STATUS_CODES[this.status()] || ''; }
   ok() { return this.status() === 0 || this.status() >= 200 && this.status() <= 299; }
   headers() { return headerObject(this.#headers); }
   async headersArray() { return (await this.#raw()).map(header => ({ ...header })); }

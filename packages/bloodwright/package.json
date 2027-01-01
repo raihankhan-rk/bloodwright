@@ -83,6 +83,7 @@
     "./package.json": "./package.json"
   },
   "files": [
+    "NOTICE",
     "index.js",
     "index.d.ts",
     "compat.js",
@@ -107,6 +108,7 @@
     "runner-page.js",
     "runner-route.js",
     "runner-messages.js",
+    "runner-mime.js",
     "runner-network.js",
     "runner-targets.js",
     "runner-websocket.js",
@@ -119,6 +121,7 @@
     "runner-options.js",
     "shared-browser.js",
     "playwright-peer.js",
+    "playwright-selectors.js",
     "test.js",
     "test.d.ts",
     "devtools.js",

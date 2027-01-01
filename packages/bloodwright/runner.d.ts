@@ -16,7 +16,7 @@ interface Finders {
   getByLabel(text: Text, options?: TextOptions): Locator;
   getByText(text: Text, options?: TextOptions): Locator;
   getByPlaceholder(text: Text, options?: TextOptions): Locator;
-  getByTestId(id: string): Locator;
+  getByTestId(id: Text): Locator;
 }
 
 type MouseButton = 'left' | 'right' | 'middle';
@@ -38,20 +38,11 @@ type ColorScheme = 'light' | 'dark' | 'no-preference' | null;
 type ReducedMotion = 'reduce' | 'no-preference' | null;
 
 export type RouteURL = string | RegExp | ((url: URL) => boolean);
-export interface Request {
-  url(): string;
-  method(): string;
-  headers(): Record<string, string>;
-  postData(): string | null;
-  postDataJSON(): unknown;
-  resourceType(): string;
-  isNavigationRequest(): boolean;
-}
 export interface RouteOverrides {
   url?: string;
   method?: string;
   headers?: Record<string, string | undefined>;
-  postData?: string | Uint8Array;
+  postData?: APIRequestOptions['data'] | Uint8Array;
 }
 export interface RouteFetchOptions extends Timed {
   url?: string;
@@ -157,6 +148,7 @@ export interface Request {
   resourceType(): string;
   headers(): Record<string, string>;
   allHeaders(): Promise<Record<string, string>>;
+  headersArray(): Promise<HeaderEntry[]>;
   headerValue(name: string): Promise<string | null>;
   postData(): string | null;
   postDataBuffer(): Buffer | null;
@@ -168,7 +160,17 @@ export interface Request {
   response(): Promise<Response | null>;
   existingResponse(): Response | null;
   frame(): Frame;
+  serviceWorker(): Worker | null;
+  sizes(): Promise<{ requestBodySize: number; requestHeadersSize: number; responseBodySize: number; responseHeadersSize: number }>;
+  timing(): ResourceTiming;
 }
+interface HeaderEntry { name: string; value: string }
+/** Milliseconds from `startTime`, or -1 when a phase did not happen. `startTime` counts from the Unix epoch. */
+interface ResourceTiming {
+  startTime: number; domainLookupStart: number; domainLookupEnd: number; connectStart: number; secureConnectionStart: number;
+  connectEnd: number; requestStart: number; responseStart: number; responseEnd: number;
+}
+interface SecurityDetails { issuer?: string; protocol?: string; subjectName?: string; validFrom?: number; validTo?: number }
 
 interface EventSource<Events> {
   on<Event extends keyof Events>(event: Event, listener: (value: Events[Event]) => unknown): this;
@@ -246,7 +248,13 @@ interface ResponseMetadata {
 }
 export interface Response extends ResponseMetadata {
   allHeaders(): Promise<Record<string, string>>;
+  headersArray(): Promise<HeaderEntry[]>;
   headerValue(name: string): Promise<string | null>;
+  headerValues(name: string): Promise<string[]>;
+  fromServiceWorker(): boolean;
+  httpVersion(): Promise<string>;
+  securityDetails(): Promise<SecurityDetails | null>;
+  serverAddr(): Promise<{ ipAddress: string; port: number } | null>;
   request(): Request;
   frame(): Frame;
   finished(): Promise<Error | null>;
@@ -376,6 +384,34 @@ export class Frame {
   waitForFunction<Result, Arg = undefined>(
     fn: string | ((arg: Unboxed<Arg>) => Result), arg?: Arg, options?: Timed & { polling?: number | 'raf' }
   ): Promise<HandleFor<Result>>;
+  frameElement(): Promise<ElementHandle>;
+  title(): Promise<string>;
+  waitForTimeout(timeout: number): Promise<void>;
+  locator: Locator['locator'];
+  frameLocator: Locator['frameLocator'];
+  getByRole: Locator['getByRole'];
+  getByText: Locator['getByText'];
+  getByLabel: Locator['getByLabel'];
+  getByPlaceholder: Locator['getByPlaceholder'];
+  getByTestId: Locator['getByTestId'];
+  click(selector: string, options?: Parameters<Locator['click']>[0] & { strict?: boolean }): ReturnType<Locator['click']>;
+  dblclick(selector: string, options?: Parameters<Locator['dblclick']>[0] & { strict?: boolean }): ReturnType<Locator['dblclick']>;
+  hover(selector: string, options?: Parameters<Locator['hover']>[0] & { strict?: boolean }): ReturnType<Locator['hover']>;
+  focus(selector: string, options?: Parameters<Locator['focus']>[0] & { strict?: boolean }): ReturnType<Locator['focus']>;
+  check(selector: string, options?: Parameters<Locator['check']>[0] & { strict?: boolean }): ReturnType<Locator['check']>;
+  uncheck(selector: string, options?: Parameters<Locator['uncheck']>[0] & { strict?: boolean }): ReturnType<Locator['uncheck']>;
+  textContent(selector: string, options?: Parameters<Locator['textContent']>[0] & { strict?: boolean }): ReturnType<Locator['textContent']>;
+  innerText(selector: string, options?: Parameters<Locator['innerText']>[0] & { strict?: boolean }): ReturnType<Locator['innerText']>;
+  innerHTML(selector: string, options?: Parameters<Locator['innerHTML']>[0] & { strict?: boolean }): ReturnType<Locator['innerHTML']>;
+  inputValue(selector: string, options?: Parameters<Locator['inputValue']>[0] & { strict?: boolean }): ReturnType<Locator['inputValue']>;
+  fill(selector: string, value: string, options?: Parameters<Locator['fill']>[1] & { strict?: boolean }): ReturnType<Locator['fill']>;
+  type(selector: string, text: string, options?: Parameters<Locator['type']>[1] & { strict?: boolean }): ReturnType<Locator['type']>;
+  press(selector: string, key: string, options?: Parameters<Locator['press']>[1] & { strict?: boolean }): ReturnType<Locator['press']>;
+  selectOption(selector: string, values: SelectOption | readonly SelectOption[], options?: Parameters<Locator['selectOption']>[1] & { strict?: boolean }): ReturnType<Locator['selectOption']>;
+  setInputFiles(selector: string, files: Parameters<Locator['setInputFiles']>[0], options?: Parameters<Locator['setInputFiles']>[1] & { strict?: boolean }): ReturnType<Locator['setInputFiles']>;
+  getAttribute(selector: string, name: string, options?: Parameters<Locator['getAttribute']>[1] & { strict?: boolean }): ReturnType<Locator['getAttribute']>;
+  dispatchEvent(selector: string, type: string, eventInit?: Record<string, unknown>, options?: Parameters<Locator['dispatchEvent']>[2] & { strict?: boolean }): ReturnType<Locator['dispatchEvent']>;
+  isVisible(selector: string, options?: Timed & { strict?: boolean }): Promise<boolean>;
 }
 
 /** The type that a page function gets for an argument, in which each handle becomes its object. */
@@ -650,6 +686,15 @@ export interface APIRequestContext {
   storageState(options?: { path?: string }): Promise<StorageState>;
   dispose(): Promise<void>;
 }
+interface SelectorEngine {
+  query(root: Document | Element | ShadowRoot, selector: string): Element | null | undefined;
+  queryAll(root: Document | Element | ShadowRoot, selector: string): Element[];
+}
+export const selectors: {
+  register(name: string, script: string | (() => Pick<SelectorEngine, 'queryAll'>) | { path?: string; content?: string },
+    options?: { contentScript?: boolean }): Promise<void>;
+  setTestIdAttribute(attributeName: string): void;
+};
 export const request: { newContext(options?: APIRequestContextOptions): Promise<APIRequestContext> };
 
 export interface Geolocation { latitude: number; longitude: number; accuracy?: number }
@@ -678,6 +723,8 @@ export interface RunnerUseOptions {
   navigationTimeout?: number;
   /** Makes selector-based page methods throw when more than one element matches. */
   strictSelectors?: boolean;
+  /** The attribute that `getByTestId` reads. Separate several names with commas. */
+  testIdAttribute?: string;
 }
 export interface Browser {
   newContext(options?: Omit<RunnerUseOptions, 'headless'>): Promise<BrowserContext>;

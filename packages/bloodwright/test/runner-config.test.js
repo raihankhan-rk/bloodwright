@@ -113,7 +113,7 @@ test('use, context and launch options without an effect are rejected, or warn wh
   const context = { acceptDownloads: false, bypassCSP: true, clientCertificates: [{ origin: 'https://a.example' }], contrast: 'more',
     forcedColors: 'active', locateOnlyVisible: true, proxy, serviceWorkers: 'block' };
   const rejected = { ...context, actionTimeout: 1, browserName: 'firefox', connectOptions: { wsEndpoint: 'ws://a.example' },
-    defaultBrowserType: 'webkit', reuseContext: true, testIdAttribute: 'data-id' };
+    defaultBrowserType: 'webkit', reuseContext: true };
   for (const [key, value] of Object.entries(rejected)) {
     assert.throws(() => load({ [key]: value }), new RegExp('settings: use\\.' + key + '\\.'));
   }

@@ -1,0 +1,851 @@
+import type { Readable } from 'node:stream';
+import type { LaunchOptions } from './direct.js';
+
+interface Timed { timeout?: number }
+type WaitUntil = 'commit' | 'load' | 'domcontentloaded' | 'networkidle';
+interface NavigationOptions extends Timed { waitUntil?: WaitUntil }
+interface TextOptions { exact?: boolean }
+type Text = string | RegExp;
+type SelectOption = string | { value?: string; label?: string; index?: number };
+interface FilePayload { name: string; mimeType: string; buffer: Buffer }
+
+interface Finders {
+  locator(selector: string, options?: { hasText?: Text }): Locator;
+  frameLocator(selector: string): FrameLocator;
+  getByRole(role: string, options?: TextOptions & { name?: Text; includeHidden?: boolean; level?: number }): Locator;
+  getByLabel(text: Text, options?: TextOptions): Locator;
+  getByText(text: Text, options?: TextOptions): Locator;
+  getByPlaceholder(text: Text, options?: TextOptions): Locator;
+  getByTestId(id: Text): Locator;
+}
+
+type MouseButton = 'left' | 'right' | 'middle';
+interface MouseOptions { button?: MouseButton; clickCount?: number }
+interface LocatorPointerOptions extends Timed {
+  modifiers?: readonly ('Alt' | 'Control' | 'ControlOrMeta' | 'Meta' | 'Shift')[];
+  position?: { x: number; y: number };
+  trial?: boolean;
+}
+interface Mouse {
+  move(x: number, y: number, options?: { steps?: number }): Promise<void>;
+  down(options?: MouseOptions): Promise<void>;
+  up(options?: MouseOptions): Promise<void>;
+  click(x: number, y: number, options?: MouseOptions & { delay?: number }): Promise<void>;
+  dblclick(x: number, y: number, options?: { button?: MouseButton; delay?: number }): Promise<void>;
+  wheel(deltaX: number, deltaY: number): Promise<void>;
+}
+type ColorScheme = 'light' | 'dark' | 'no-preference' | null;
+type ReducedMotion = 'reduce' | 'no-preference' | null;
+
+export type RouteURL = string | RegExp | ((url: URL) => boolean);
+export interface RouteOverrides {
+  url?: string;
+  method?: string;
+  headers?: Record<string, string | undefined>;
+  postData?: APIRequestOptions['data'] | Uint8Array;
+}
+export interface RouteFetchOptions extends Timed {
+  url?: string;
+  method?: string;
+  headers?: Record<string, string>;
+  postData?: APIRequestOptions['data'] | Uint8Array;
+  maxRedirects?: number;
+  maxRetries?: number;
+}
+export interface RouteFulfillOptions {
+  response?: APIResponse;
+  status?: number; headers?: Record<string, string>; contentType?: string;
+  body?: string | Uint8Array; json?: unknown; path?: string;
+}
+export interface Route {
+  request(): Request;
+  fetch(options?: RouteFetchOptions): Promise<APIResponse>;
+  continue(overrides?: RouteOverrides): Promise<void>;
+  fallback(overrides?: RouteOverrides): Promise<void>;
+  abort(errorCode?: string): Promise<void>;
+  fulfill(options?: RouteFulfillOptions): Promise<void>;
+}
+export type RouteHandler = (route: Route, request: Request) => unknown;
+interface Routing {
+  route(url: RouteURL, handler: RouteHandler, options?: { times?: number }): Promise<void>;
+  unroute(url: RouteURL, handler?: RouteHandler): Promise<void>;
+  unrouteAll(): Promise<void>;
+}
+
+type ClockTime = number | string | Date;
+type ClockTicks = number | string;
+export interface Clock {
+  install(options?: { time?: ClockTime }): Promise<void>;
+  fastForward(ticks: ClockTicks): Promise<void>;
+  runFor(ticks: ClockTicks): Promise<void>;
+  pauseAt(time: ClockTime): Promise<void>;
+  resume(): Promise<void>;
+  setFixedTime(time: ClockTime): Promise<void>;
+  setSystemTime(time?: ClockTime): Promise<void>;
+}
+
+type SelectorAction<Method extends (...args: any[]) => unknown> =
+  (selector: string, ...args: WithStrict<Parameters<Method>>) => ReturnType<Method>;
+type WithStrict<Args extends any[]> = {
+  [Index in keyof Args]: Args[Index] extends Timed | undefined ? Args[Index] & { strict?: boolean } : Args[Index];
+};
+type InitScript<Arg> = string | { path?: string; content?: string } | ((arg: Arg) => unknown);
+
+export interface Download {
+  page(): Page;
+  url(): string;
+  suggestedFilename(): string;
+  path(): Promise<string>;
+  failure(): Promise<string | null>;
+  saveAs(path: string): Promise<void>;
+  createReadStream(): Promise<Readable>;
+  cancel(): Promise<void>;
+  delete(): Promise<void>;
+}
+export interface Dialog {
+  page(): Page;
+  type(): string;
+  message(): string;
+  defaultValue(): string;
+  accept(promptText?: string): Promise<void>;
+  dismiss(): Promise<void>;
+}
+export interface ConsoleMessage {
+  page(): Page;
+  worker(): Worker | null;
+  type(): string;
+  text(): string;
+  args(): JSHandle[];
+  location(): { url: string; line: number; column: number; lineNumber: number; columnNumber: number };
+  /** Milliseconds since the Unix epoch. */
+  timestamp(): number;
+}
+export interface WebError {
+  page(): Page;
+  error(): Error;
+  location(): { url: string; line: number; column: number };
+}
+export interface FileChooser {
+  page(): Page;
+  isMultiple(): boolean;
+  element(): ElementHandle;
+  setFiles(files: Parameters<Locator['setInputFiles']>[0]): Promise<void>;
+}
+export interface Request {
+  url(): string;
+  method(): string;
+  resourceType(): string;
+  headers(): Record<string, string>;
+  allHeaders(): Promise<Record<string, string>>;
+  headersArray(): Promise<HeaderEntry[]>;
+  headerValue(name: string): Promise<string | null>;
+  postData(): string | null;
+  postDataBuffer(): Buffer | null;
+  postDataJSON(): any;
+  isNavigationRequest(): boolean;
+  redirectedFrom(): Request | null;
+  redirectedTo(): Request | null;
+  failure(): { errorText: string } | null;
+  response(): Promise<Response | null>;
+  existingResponse(): Response | null;
+  frame(): Frame;
+  serviceWorker(): Worker | null;
+  sizes(): Promise<{ requestBodySize: number; requestHeadersSize: number; responseBodySize: number; responseHeadersSize: number }>;
+  timing(): ResourceTiming;
+}
+interface HeaderEntry { name: string; value: string }
+/** Milliseconds from `startTime`, or -1 when a phase did not happen. `startTime` counts from the Unix epoch. */
+interface ResourceTiming {
+  startTime: number; domainLookupStart: number; domainLookupEnd: number; connectStart: number; secureConnectionStart: number;
+  connectEnd: number; requestStart: number; responseStart: number; responseEnd: number;
+}
+interface SecurityDetails { issuer?: string; protocol?: string; subjectName?: string; validFrom?: number; validTo?: number }
+
+interface EventSource<Events> {
+  on<Event extends keyof Events>(event: Event, listener: (value: Events[Event]) => unknown): this;
+  once<Event extends keyof Events>(event: Event, listener: (value: Events[Event]) => unknown): this;
+  addListener<Event extends keyof Events>(event: Event, listener: (value: Events[Event]) => unknown): this;
+  prependListener<Event extends keyof Events>(event: Event, listener: (value: Events[Event]) => unknown): this;
+  off<Event extends keyof Events>(event: Event, listener: (value: Events[Event]) => unknown): this;
+  removeListener<Event extends keyof Events>(event: Event, listener: (value: Events[Event]) => unknown): this;
+  waitForEvent<Event extends keyof Events>(
+    event: Event, options?: EventPredicate<Events[Event]>
+      | (Timed & { predicate?: EventPredicate<Events[Event]>; signal?: AbortSignal })
+  ): Promise<Events[Event]>;
+}
+interface ListenerRemoval {
+  removeAllListeners(event?: string): this;
+  removeAllListeners(event: string | undefined, options: { behavior?: 'wait' | 'ignoreErrors' | 'default' }): Promise<void>;
+}
+
+export interface Worker extends EventSource<{ close: Worker; console: ConsoleMessage }> {
+  url(): string;
+  evaluate: Frame['evaluate'];
+  evaluateHandle: Frame['evaluateHandle'];
+}
+export interface WebSocket extends EventSource<{
+  close: WebSocket; socketerror: string;
+  framereceived: { payload: string | Buffer }; framesent: { payload: string | Buffer };
+}> {
+  url(): string;
+  isClosed(): boolean;
+}
+
+interface SharedEvents {
+  console: ConsoleMessage;
+  dialog: Dialog;
+  dialogclosed: Dialog;
+  download: Download;
+  frameattached: Frame;
+  framedetached: Frame;
+  framenavigated: Frame;
+  request: Request;
+  requestfailed: Request;
+  requestfinished: Request;
+  response: Response;
+  websocket: WebSocket;
+}
+interface PageEvents extends SharedEvents {
+  close: Page;
+  crash: Page;
+  domcontentloaded: Page;
+  filechooser: FileChooser;
+  load: Page;
+  pageerror: Error;
+  popup: Page;
+  worker: Worker;
+}
+interface ContextEvents extends SharedEvents {
+  close: BrowserContext;
+  page: Page;
+  pageclose: Page;
+  pageload: Page;
+  weberror: WebError;
+}
+
+type EventPredicate<Event> = (value: Event) => boolean | Promise<boolean>;
+
+interface ResponseMetadata {
+  url(): string;
+  status(): number;
+  statusText(): string;
+  ok(): boolean;
+  headers(): Record<string, string>;
+  body(): Promise<Buffer>;
+  text(): Promise<string>;
+  json(): Promise<any>;
+}
+export interface Response extends ResponseMetadata {
+  allHeaders(): Promise<Record<string, string>>;
+  headersArray(): Promise<HeaderEntry[]>;
+  headerValue(name: string): Promise<string | null>;
+  headerValues(name: string): Promise<string[]>;
+  fromServiceWorker(): boolean;
+  httpVersion(): Promise<string>;
+  securityDetails(): Promise<SecurityDetails | null>;
+  serverAddr(): Promise<{ ipAddress: string; port: number } | null>;
+  request(): Request;
+  frame(): Frame;
+  finished(): Promise<Error | null>;
+}
+
+/** A call that can be undone. */
+export interface Disposable {
+  dispose(): Promise<void>;
+  [Symbol.asyncDispose](): Promise<void>;
+}
+interface BindingSource { context: BrowserContext; page: Page; frame: Frame }
+interface Bindings {
+  exposeFunction(name: string, callback: Function): Promise<Disposable>;
+  exposeBinding(name: string, callback: (source: BindingSource, ...args: any[]) => any): Promise<Disposable>;
+}
+type ElementFor<Selector extends string> = Selector extends keyof HTMLElementTagNameMap ? HTMLElementTagNameMap[Selector] : HTMLElement | SVGElement;
+
+export interface Page extends EventSource<PageEvents>, ListenerRemoval {}
+export class Page implements Finders, AsyncDisposable, Bindings {
+  exposeFunction: Bindings['exposeFunction'];
+  exposeBinding: Bindings['exposeBinding'];
+  addLocatorHandler(locator: Locator, handler: (locator: Locator) => Promise<any>, options?: { times?: number; noWaitAfter?: boolean }): Promise<void>;
+  removeLocatorHandler(locator: Locator): Promise<void>;
+  addScriptTag(options?: { url?: string; path?: string; content?: string; type?: string }): Promise<ElementHandle<HTMLScriptElement>>;
+  waitForNavigation(options?: NavigationOptions & { url?: string | RegExp | ((url: URL) => boolean); signal?: AbortSignal }): Promise<Response | null>;
+  waitForSelector<Selector extends string>(selector: Selector, options?: Timed & { state?: 'attached' | 'visible'; strict?: boolean }): Promise<ElementHandle<ElementFor<Selector>>>;
+  waitForSelector<Selector extends string>(selector: Selector, options: Timed & { state?: 'attached' | 'detached' | 'visible' | 'hidden'; strict?: boolean }): Promise<ElementHandle<ElementFor<Selector>> | null>;
+  waitForRequest(
+    urlOrPredicate: string | RegExp | ((request: Request) => boolean | Promise<boolean>), options?: Timed & { signal?: AbortSignal }
+  ): Promise<Request>;
+  private constructor();
+  [Symbol.asyncDispose](): Promise<void>;
+  setDefaultTimeout(timeout: number): void;
+  setDefaultNavigationTimeout(timeout: number): void;
+  setExtraHTTPHeaders(headers: Record<string, string>): Promise<void>;
+  opener(): Promise<Page | null>;
+  workers(): Worker[];
+  requests(): Promise<Request[]>;
+  consoleMessages(options?: { filter?: 'all' | 'since-navigation' }): Promise<ConsoleMessage[]>;
+  clearConsoleMessages(): Promise<void>;
+  pageErrors(options?: { filter?: 'all' | 'since-navigation' }): Promise<Error[]>;
+  clearPageErrors(): Promise<void>;
+  readonly clock: Clock;
+  readonly request: APIRequestContext;
+  keyboard: {
+    down(key: string): Promise<void>;
+    up(key: string): Promise<void>;
+    press(key: string): Promise<void>;
+    type(text: string, options?: { delay?: number }): Promise<void>;
+    insertText(text: string): Promise<void>;
+  };
+  mouse: Mouse;
+  context(): BrowserContext;
+  route: Routing['route'];
+  unroute: Routing['unroute'];
+  unrouteAll: Routing['unrouteAll'];
+  emulateMedia(options?: {
+    media?: 'screen' | 'print' | null; colorScheme?: ColorScheme; reducedMotion?: ReducedMotion;
+    forcedColors?: 'active' | 'none' | null; contrast?: 'no-preference' | 'more' | null;
+  }): Promise<void>;
+  viewportSize(): { width: number; height: number } | null;
+  setViewportSize(size: { width: number; height: number }): Promise<void>;
+  addInitScript<Arg>(script: InitScript<Arg>, arg?: Arg): Promise<Disposable>;
+  waitForTimeout(timeout: number): Promise<void>;
+  waitForResponse(
+    urlOrPredicate: string | RegExp | ((response: Response) => boolean | Promise<boolean>),
+    options?: Timed & { signal?: AbortSignal }
+  ): Promise<Response>;
+  waitForFunction: Frame['waitForFunction'];
+  locator: Finders['locator'];
+  frameLocator: Finders['frameLocator'];
+  getByRole: Finders['getByRole'];
+  getByLabel: Finders['getByLabel'];
+  getByText: Finders['getByText'];
+  getByPlaceholder: Finders['getByPlaceholder'];
+  getByTestId: Finders['getByTestId'];
+  click: SelectorAction<Locator['click']>;
+  dblclick: SelectorAction<Locator['dblclick']>;
+  dispatchEvent: SelectorAction<Locator['dispatchEvent']>;
+  hover: SelectorAction<Locator['hover']>;
+  focus: SelectorAction<Locator['focus']>;
+  fill: SelectorAction<Locator['fill']>;
+  type: SelectorAction<Locator['type']>;
+  press: SelectorAction<Locator['press']>;
+  setInputFiles: SelectorAction<Locator['setInputFiles']>;
+  check: SelectorAction<Locator['check']>;
+  uncheck: SelectorAction<Locator['uncheck']>;
+  selectOption: SelectorAction<Locator['selectOption']>;
+  textContent: SelectorAction<Locator['textContent']>;
+  innerText: SelectorAction<Locator['innerText']>;
+  inputValue: SelectorAction<Locator['inputValue']>;
+  getAttribute: SelectorAction<Locator['getAttribute']>;
+  isVisible(selector: string, options?: Timed & { strict?: boolean }): Promise<boolean>;
+  setContent(html: string, options?: Timed): Promise<void>;
+  goto(url: string, options?: NavigationOptions & { referer?: string }): Promise<Response | null>;
+  reload(options?: NavigationOptions): Promise<Response | null>;
+  goBack(options?: NavigationOptions): Promise<Response | null>;
+  goForward(options?: NavigationOptions): Promise<Response | null>;
+  waitForLoadState(state?: 'load' | 'domcontentloaded' | 'networkidle', options?: Timed): Promise<void>;
+  waitForURL(url: string | RegExp | ((url: URL) => boolean), options?: NavigationOptions): Promise<void>;
+  send<Result = Record<string, unknown>>(method: string, params?: Record<string, unknown>): Promise<Result>;
+  title(): Promise<string>;
+  url(): string;
+  content(): Promise<string>;
+  mainFrame(): Frame;
+  frames(): Frame[];
+  evaluateHandle: Frame['evaluateHandle'];
+  addStyleTag(options: { url?: string; path?: string; content?: string }): Promise<ElementHandle<HTMLLinkElement | HTMLStyleElement>>;
+  evaluate<Result = unknown>(expression: string): Promise<Result>;
+  evaluate<Result>(fn: () => Result): Promise<Awaited<Result>>;
+  evaluate<Result, Arg>(fn: (arg: Unboxed<Arg>) => Result, arg: Arg): Promise<Awaited<Result>>;
+  close(): Promise<void>;
+}
+
+export class Frame {
+  private constructor();
+  page(): Page;
+  parentFrame(): Frame | null;
+  childFrames(): Frame[];
+  url(): string;
+  name(): string;
+  isDetached(): boolean;
+  evaluate: Page['evaluate'];
+  evaluateHandle<Result = any>(expression: string): Promise<HandleFor<Result>>;
+  evaluateHandle<Result>(fn: () => Result): Promise<HandleFor<Result>>;
+  evaluateHandle<Result, Arg>(fn: (arg: Unboxed<Arg>) => Result, arg: Arg): Promise<HandleFor<Result>>;
+  waitForFunction<Result, Arg = undefined>(
+    fn: string | ((arg: Unboxed<Arg>) => Result), arg?: Arg, options?: Timed & { polling?: number | 'raf' }
+  ): Promise<HandleFor<Result>>;
+  frameElement(): Promise<ElementHandle>;
+  title(): Promise<string>;
+  waitForTimeout(timeout: number): Promise<void>;
+  locator: Locator['locator'];
+  frameLocator: Locator['frameLocator'];
+  getByRole: Locator['getByRole'];
+  getByText: Locator['getByText'];
+  getByLabel: Locator['getByLabel'];
+  getByPlaceholder: Locator['getByPlaceholder'];
+  getByTestId: Locator['getByTestId'];
+  click(selector: string, options?: Parameters<Locator['click']>[0] & { strict?: boolean }): ReturnType<Locator['click']>;
+  dblclick(selector: string, options?: Parameters<Locator['dblclick']>[0] & { strict?: boolean }): ReturnType<Locator['dblclick']>;
+  hover(selector: string, options?: Parameters<Locator['hover']>[0] & { strict?: boolean }): ReturnType<Locator['hover']>;
+  focus(selector: string, options?: Parameters<Locator['focus']>[0] & { strict?: boolean }): ReturnType<Locator['focus']>;
+  check(selector: string, options?: Parameters<Locator['check']>[0] & { strict?: boolean }): ReturnType<Locator['check']>;
+  uncheck(selector: string, options?: Parameters<Locator['uncheck']>[0] & { strict?: boolean }): ReturnType<Locator['uncheck']>;
+  textContent(selector: string, options?: Parameters<Locator['textContent']>[0] & { strict?: boolean }): ReturnType<Locator['textContent']>;
+  innerText(selector: string, options?: Parameters<Locator['innerText']>[0] & { strict?: boolean }): ReturnType<Locator['innerText']>;
+  innerHTML(selector: string, options?: Parameters<Locator['innerHTML']>[0] & { strict?: boolean }): ReturnType<Locator['innerHTML']>;
+  inputValue(selector: string, options?: Parameters<Locator['inputValue']>[0] & { strict?: boolean }): ReturnType<Locator['inputValue']>;
+  fill(selector: string, value: string, options?: Parameters<Locator['fill']>[1] & { strict?: boolean }): ReturnType<Locator['fill']>;
+  type(selector: string, text: string, options?: Parameters<Locator['type']>[1] & { strict?: boolean }): ReturnType<Locator['type']>;
+  press(selector: string, key: string, options?: Parameters<Locator['press']>[1] & { strict?: boolean }): ReturnType<Locator['press']>;
+  selectOption(selector: string, values: SelectOption | readonly SelectOption[], options?: Parameters<Locator['selectOption']>[1] & { strict?: boolean }): ReturnType<Locator['selectOption']>;
+  setInputFiles(selector: string, files: Parameters<Locator['setInputFiles']>[0], options?: Parameters<Locator['setInputFiles']>[1] & { strict?: boolean }): ReturnType<Locator['setInputFiles']>;
+  getAttribute(selector: string, name: string, options?: Parameters<Locator['getAttribute']>[1] & { strict?: boolean }): ReturnType<Locator['getAttribute']>;
+  dispatchEvent(selector: string, type: string, eventInit?: Record<string, unknown>, options?: Parameters<Locator['dispatchEvent']>[2] & { strict?: boolean }): ReturnType<Locator['dispatchEvent']>;
+  isVisible(selector: string, options?: Timed & { strict?: boolean }): Promise<boolean>;
+}
+
+/** The type that a page function gets for an argument, in which each handle becomes its object. */
+type Unboxed<Arg> = Arg extends JSHandle<infer Value> ? Value
+  : Arg extends Date | RegExp | URL | Error | ArrayBufferView | ArrayBuffer | ((...args: any[]) => unknown) ? Arg
+  : Arg extends object ? { [Key in keyof Arg]: Unboxed<Arg[Key]> } : Arg;
+type HandleFor<Result> = Awaited<Result> extends Node ? ElementHandle<Awaited<Result>> : JSHandle<Awaited<Result>>;
+
+export class JSHandle<Value = any> {
+  protected constructor();
+  asElement(): Value extends Node ? ElementHandle<Value> : ElementHandle | null;
+  evaluate<Result>(fn: string | ((value: Value) => Result)): Promise<Awaited<Result>>;
+  evaluate<Result, Arg>(fn: string | ((value: Value, arg: Unboxed<Arg>) => Result), arg: Arg): Promise<Awaited<Result>>;
+  evaluateHandle<Result>(fn: string | ((value: Value) => Result)): Promise<HandleFor<Result>>;
+  evaluateHandle<Result, Arg>(fn: string | ((value: Value, arg: Unboxed<Arg>) => Result), arg: Arg): Promise<HandleFor<Result>>;
+  jsonValue(): Promise<Value>;
+  getProperty(name: string): Promise<JSHandle>;
+  getProperties(): Promise<Map<string, JSHandle>>;
+  dispose(): Promise<void>;
+  [Symbol.asyncDispose](): Promise<void>;
+  toString(): string;
+}
+
+export class ElementHandle<Element = any> extends JSHandle<Element> {
+  asElement(): Element extends Node ? ElementHandle<Element> : ElementHandle | null;
+  /** The frame inside an iframe element, or null for another element. */
+  contentFrame(): Promise<Frame | null>;
+}
+
+export class Locator implements Finders {
+  private constructor();
+  locator: Finders['locator'];
+  frameLocator: Finders['frameLocator'];
+  contentFrame(): FrameLocator;
+  getByRole: Finders['getByRole'];
+  getByLabel: Finders['getByLabel'];
+  getByText: Finders['getByText'];
+  getByPlaceholder: Finders['getByPlaceholder'];
+  getByTestId: Finders['getByTestId'];
+  first(): Locator;
+  last(): Locator;
+  nth(index: number): Locator;
+  or(other: Locator): Locator;
+  filter(options: { hasText: Text }): Locator;
+  click(options?: LocatorPointerOptions & MouseOptions & { delay?: number }): Promise<void>;
+  dblclick(options?: LocatorPointerOptions & { button?: MouseButton; delay?: number }): Promise<void>;
+  dispatchEvent(type: string, eventInit?: Record<string, unknown>, options?: Timed): Promise<void>;
+  hover(options?: LocatorPointerOptions): Promise<void>;
+  focus(options?: Timed): Promise<void>;
+  boundingBox(options?: Timed): Promise<{ x: number; y: number; width: number; height: number } | null>;
+  scrollIntoViewIfNeeded(options?: Timed): Promise<void>;
+  evaluate<Result, Element = any>(fn: (element: Element) => Result): Promise<Awaited<Result>>;
+  evaluate<Result, Arg, Element = any>(
+    fn: (element: Element, arg: Arg) => Result, arg: Arg, options?: Timed
+  ): Promise<Awaited<Result>>;
+  evaluateHandle<Result, Element = any>(fn: (element: Element) => Result): Promise<HandleFor<Result>>;
+  evaluateHandle<Result, Arg, Element = any>(
+    fn: (element: Element, arg: Unboxed<Arg>) => Result, arg: Arg, options?: Timed
+  ): Promise<HandleFor<Result>>;
+  elementHandle(options?: Timed): Promise<ElementHandle>;
+  elementHandles(): Promise<ElementHandle[]>;
+  evaluateAll<Result, Element = any>(fn: (elements: Element[]) => Result): Promise<Awaited<Result>>;
+  evaluateAll<Result, Arg, Element = any>(fn: (elements: Element[], arg: Arg) => Result, arg: Arg): Promise<Awaited<Result>>;
+  fill(value: string, options?: Timed): Promise<void>;
+  type(text: string, options?: Timed): Promise<void>;
+  pressSequentially(text: string, options?: Timed & { delay?: number }): Promise<void>;
+  press(key: string, options?: Timed): Promise<void>;
+  setInputFiles(files: string | readonly string[] | FilePayload | readonly FilePayload[], options?: Timed): Promise<void>;
+  check(options?: LocatorPointerOptions): Promise<void>;
+  uncheck(options?: LocatorPointerOptions): Promise<void>;
+  selectOption(values: SelectOption | readonly SelectOption[], options?: Timed): Promise<string[]>;
+  textContent(options?: Timed): Promise<string | null>;
+  innerText(options?: Timed): Promise<string>;
+  innerHTML(options?: Timed): Promise<string>;
+  inputValue(options?: Timed): Promise<string>;
+  getAttribute(name: string, options?: Timed): Promise<string | null>;
+  count(): Promise<number>;
+  all(): Promise<Locator[]>;
+  allTextContents(): Promise<string[]>;
+  isVisible(): Promise<boolean>;
+  waitFor(options?: Timed & { state?: 'attached' | 'detached' | 'hidden' | 'visible' }): Promise<void>;
+}
+
+export class FrameLocator implements Finders {
+  private constructor();
+  locator: Finders['locator'];
+  frameLocator: Finders['frameLocator'];
+  getByRole: Finders['getByRole'];
+  getByLabel: Finders['getByLabel'];
+  getByText: Finders['getByText'];
+  getByPlaceholder: Finders['getByPlaceholder'];
+  getByTestId: Finders['getByTestId'];
+  first(): FrameLocator;
+  last(): FrameLocator;
+  nth(index: number): FrameLocator;
+  owner(): Locator;
+}
+
+interface AsymmetricMatcher { asymmetricMatch(actual: unknown): boolean }
+interface AsymmetricMatchers {
+  any(sample: unknown): AsymmetricMatcher;
+  anything(): AsymmetricMatcher;
+  arrayContaining(sample: readonly unknown[]): AsymmetricMatcher;
+  arrayOf(sample: unknown): AsymmetricMatcher;
+  closeTo(sample: number, precision?: number): AsymmetricMatcher;
+  objectContaining(sample: object): AsymmetricMatcher;
+  stringContaining(sample: string): AsymmetricMatcher;
+  stringMatching(sample: Text): AsymmetricMatcher;
+}
+interface GenericAssertions<R> {
+  toBe(value: unknown): R;
+  toBeCloseTo(expected: number, numDigits?: number): R;
+  toBeDefined(): R;
+  toBeFalsy(): R;
+  toBeGreaterThan(value: number | bigint): R;
+  toBeGreaterThanOrEqual(value: number | bigint): R;
+  toBeInstanceOf(value: Function): R;
+  toBeLessThan(value: number | bigint): R;
+  toBeLessThanOrEqual(value: number | bigint): R;
+  toBeNaN(): R;
+  toBeNull(): R;
+  toBeTruthy(): R;
+  toBeUndefined(): R;
+  toContain(value: unknown): R;
+  toContainEqual(value: unknown): R;
+  toEqual(value: unknown): R;
+  toHaveLength(length: number): R;
+  toHaveProperty(keyPath: string | readonly string[], value?: unknown): R;
+  toMatch(value: Text): R;
+  toMatchObject(value: object): R;
+  toStrictEqual(value: unknown): R;
+  toThrow(expected?: unknown): R;
+  toThrowError(expected?: unknown): R;
+}
+interface LocatorAssertions {
+  toBeAttached(options?: Timed & { attached?: boolean }): Promise<void>;
+  toBeVisible(options?: Timed): Promise<void>;
+  toBeHidden(options?: Timed): Promise<void>;
+  toBeEmpty(options?: Timed): Promise<void>;
+  toHaveClass(value: Text | readonly Text[], options?: Timed): Promise<void>;
+  toMatchAriaSnapshot(expected: string, options?: Timed): Promise<void>;
+  toHaveText(text: Text | readonly Text[], options?: Timed): Promise<void>;
+  toContainText(text: Text | readonly Text[], options?: Timed): Promise<void>;
+  toHaveValue(value: Text, options?: Timed): Promise<void>;
+  toHaveCount(count: number, options?: Timed): Promise<void>;
+  toHaveAttribute(name: string, value?: Text, options?: Timed): Promise<void>;
+  toBeChecked(options?: Timed): Promise<void>;
+  toBeDisabled(options?: Timed): Promise<void>;
+  toBeEnabled(options?: Timed): Promise<void>;
+  toBeEditable(options?: Timed & { editable?: boolean }): Promise<void>;
+  toBeFocused(options?: Timed): Promise<void>;
+  toBeInViewport(options?: Timed & { ratio?: number }): Promise<void>;
+  toHaveCSS(name: string, value: Text, options?: Timed): Promise<void>;
+}
+interface PageAssertions {
+  toHaveTitle(title: Text, options?: Timed): Promise<void>;
+  toHaveURL(url: Text, options?: Timed): Promise<void>;
+}
+interface FunctionAssertions {
+  toPass(options?: Timed & { intervals?: readonly number[] }): Promise<void>;
+}
+type BasicAssertions<R> = Pick<GenericAssertions<R>, 'toBe' | 'toBeDefined' | 'toBeFalsy' | 'toBeNull' | 'toBeTruthy' | 'toBeUndefined'>;
+type SpecificAssertions<R, T> = T extends Page ? PageAssertions & BasicAssertions<R>
+  : T extends Locator ? LocatorAssertions & BasicAssertions<R>
+  : GenericAssertions<R> & (T extends Function ? FunctionAssertions : {});
+type IfAny<T, Yes, No> = 0 extends (1 & T) ? Yes : No;
+type CustomAssertion<F, R> = F extends (first: any, ...args: infer Rest) => infer Result
+  ? (...args: Rest) => Result extends PromiseLike<unknown> ? Promise<void> : R : never;
+type CustomAssertions<Custom, R, T> = {
+  [Key in keyof Custom as Custom[Key] extends (actual: T, ...rest: any[]) => any ? Key : never]: CustomAssertion<Custom[Key], R>;
+};
+type BoundAssertions<R, T, Custom> = {
+  readonly not: BoundAssertions<R, T, Custom>;
+  readonly resolves: BoundAssertions<Promise<void>, Awaited<T>, Custom>;
+  readonly rejects: BoundAssertions<Promise<void>, any, Custom>;
+} & IfAny<T, PageAssertions & LocatorAssertions & FunctionAssertions & GenericAssertions<R> & CustomAssertions<Custom, R, any>,
+  SpecificAssertions<R, T> & CustomAssertions<Custom, R, T>>;
+type PollAssertions<T, Custom> = { readonly not: PollAssertions<T, Custom> }
+  & GenericAssertions<Promise<void>> & CustomAssertions<Custom, Promise<void>, T>;
+
+type MatcherHintColor = (text: string) => string;
+export interface MatcherHintOptions {
+  comment?: string; expectedColor?: MatcherHintColor; isDirectExpectCall?: boolean; isNot?: boolean; promise?: string;
+  receivedColor?: MatcherHintColor; secondArgument?: string; secondArgumentColor?: MatcherHintColor;
+}
+export interface ExpectMatcherUtils {
+  matcherHint(matcherName: string, received: unknown, expected: unknown, options?: MatcherHintOptions): string;
+  printDiffOrStringify(expected: unknown, received: unknown, expectedLabel: string, receivedLabel: string, expand: boolean): string;
+  printExpected(value: unknown): string;
+  printReceived(value: unknown): string;
+  printWithType<T>(name: string, value: T, print: (value: T) => string): string;
+  diff(a: unknown, b: unknown): string | null;
+  stringify(value: unknown, maxDepth?: number, maxWidth?: number): string;
+}
+export interface ExpectMatcherState {
+  isNot: boolean; promise: 'rejects' | 'resolves' | ''; utils: ExpectMatcherUtils; timeout: number;
+}
+export interface MatcherReturnType {
+  message: () => string; pass: boolean; name?: string; expected?: unknown; actual?: any; log?: string[]; timeout?: number;
+}
+type CustomMatcher = (this: ExpectMatcherState, actual: any, ...args: any[]) => MatcherReturnType | Promise<MatcherReturnType>;
+export interface Expect<Custom = {}> extends AsymmetricMatchers {
+  <T = unknown>(actual: T, messageOrOptions?: string | { message?: string }): BoundAssertions<void, T, Custom>;
+  readonly soft: Expect<Custom>;
+  readonly not: Omit<AsymmetricMatchers, 'any' | 'anything'>;
+  poll<T = unknown>(probe: () => T | Promise<T>, messageOrOptions?: string | { message?: string; timeout?: number; intervals?: readonly number[] }): PollAssertions<T, Custom>;
+  extend<More extends Record<string, CustomMatcher>>(matchers: More): Expect<Custom & More>;
+  configure(configuration: { message?: string; timeout?: number; soft?: boolean }): Expect<Custom>;
+  getState(): unknown;
+}
+export const expect: Expect;
+type MergedMatchers<List> = List extends [Expect<infer Custom>, ...infer Rest] ? Custom & MergedMatchers<Rest> : {};
+export function mergeExpects<List extends any[]>(...expects: List): Expect<MergedMatchers<List>>;
+
+export interface TestInfo {
+  workerIndex: number;
+  parallelIndex: number;
+  title: string;
+  titlePath: string[];
+  file: string;
+  retry: number;
+  timeout: number;
+}
+
+type Body<Fixtures> = (fixtures: Fixtures, testInfo: TestInfo) => unknown;
+export interface StorageState {
+  cookies: {
+    name: string; value: string; domain: string; path: string; expires: number;
+    httpOnly: boolean; secure: boolean; sameSite: 'Strict' | 'Lax' | 'None'; partitionKey?: string;
+  }[];
+  origins: { origin: string; localStorage: { name: string; value: string }[]; indexedDB?: unknown[]; opfs?: unknown[] }[];
+}
+export type Cookie = StorageState['cookies'][number];
+export type CookieParam = Pick<Cookie, 'name' | 'value'> & Partial<Cookie> & { url?: string };
+export interface HTTPCredentials {
+  username: string;
+  password: string;
+  origin?: string;
+  send?: 'unauthorized' | 'always';
+}
+interface APIRequestPolicy extends Timed {
+  failOnStatusCode?: boolean;
+  ignoreHTTPSErrors?: boolean;
+  maxRedirects?: number;
+}
+export interface APIRequestContextOptions extends APIRequestPolicy {
+  baseURL?: string;
+  extraHTTPHeaders?: Record<string, string>;
+  storageState?: string | Partial<StorageState>;
+}
+type ParametersRecord = Record<string, string | number | boolean>;
+export interface APIRequestOptions extends APIRequestPolicy {
+  headers?: Record<string, string>;
+  maxRetries?: number;
+  signal?: AbortSignal;
+  params?: ParametersRecord | URLSearchParams | string;
+  data?: string | Buffer | object | number | boolean | null;
+  form?: ParametersRecord | URLSearchParams | FormData | string;
+  multipart?: Record<string, string | number | boolean | Blob | FilePayload | Readable> | FormData;
+}
+export interface APIResponse extends ResponseMetadata, AsyncDisposable {
+  headersArray(): HeaderEntry[];
+  timing(): ResourceTiming;
+  serverAddr(): Promise<{ ipAddress: string; port: number } | null>;
+  securityDetails(): Promise<SecurityDetails | null>;
+  dispose(): Promise<void>;
+}
+export interface APIRequestContext extends AsyncDisposable, Pick<BrowserContext, 'cookies' | 'addCookies' | 'clearCookies'> {
+  get(url: string | URL, options?: APIRequestOptions): Promise<APIResponse>;
+  post(url: string | URL, options?: APIRequestOptions): Promise<APIResponse>;
+  put(url: string | URL, options?: APIRequestOptions): Promise<APIResponse>;
+  patch(url: string | URL, options?: APIRequestOptions): Promise<APIResponse>;
+  delete(url: string | URL, options?: APIRequestOptions): Promise<APIResponse>;
+  head(url: string | URL, options?: APIRequestOptions): Promise<APIResponse>;
+  fetch(urlOrRequest: string | URL | Request, options?: APIRequestOptions & { method?: string }): Promise<APIResponse>;
+  storageState(options?: { path?: string }): Promise<StorageState>;
+  dispose(options?: { reason?: string }): Promise<void>;
+}
+interface SelectorEngine {
+  query(root: Document | Element | ShadowRoot, selector: string): Element | null | undefined;
+  queryAll(root: Document | Element | ShadowRoot, selector: string): Element[];
+}
+export const selectors: {
+  register(name: string, script: string | (() => Pick<SelectorEngine, 'queryAll'>) | { path?: string; content?: string },
+    options?: { contentScript?: boolean }): Promise<void>;
+  setTestIdAttribute(attributeName: string): void;
+};
+export const request: { newContext(options?: APIRequestContextOptions): Promise<APIRequestContext> };
+
+export interface Geolocation { latitude: number; longitude: number; accuracy?: number }
+export interface RunnerUseOptions {
+  viewport?: { width: number; height: number } | null;
+  timezoneId?: string;
+  isMobile?: boolean;
+  javaScriptEnabled?: boolean;
+  geolocation?: Geolocation;
+  permissions?: readonly string[];
+  userAgent?: string;
+  locale?: string;
+  offline?: boolean;
+  deviceScaleFactor?: number;
+  hasTouch?: boolean;
+  screen?: { width: number; height: number };
+  defaultBrowserType?: DeviceDescriptor['defaultBrowserType'];
+  baseURL?: string;
+  colorScheme?: ColorScheme;
+  reducedMotion?: ReducedMotion;
+  storageState?: string | Partial<StorageState>;
+  headless?: boolean;
+  extraHTTPHeaders?: Record<string, string>;
+  ignoreHTTPSErrors?: boolean;
+  httpCredentials?: HTTPCredentials | HTTPCredentials[];
+  navigationTimeout?: number;
+  /** Makes selector-based page methods throw when more than one element matches. */
+  strictSelectors?: boolean;
+  /** The attribute that `getByTestId` reads. Separate several names with commas. */
+  testIdAttribute?: string;
+}
+export interface Browser {
+  newContext(options?: Omit<RunnerUseOptions, 'headless'>): Promise<BrowserContext>;
+  newPage(options?: Omit<RunnerUseOptions, 'headless'>): Promise<Page>;
+}
+export interface AttachedBrowser extends Browser {
+  /** Closes owned contexts and detaches from the external browser. */
+  close(): Promise<void>;
+}
+export const chromium: {
+  /** Attaches to an explicit HTTP(S) discovery URL or browser-level WS(S) endpoint. */
+  connectOverCDP(endpoint: string, options?: { timeout?: number }): Promise<AttachedBrowser>;
+};
+export interface BrowserContext extends Bindings, Routing, AsyncDisposable, EventSource<ContextEvents>, ListenerRemoval {
+  readonly request: APIRequestContext;
+  browser(): Browser;
+  newPage(): Promise<Page>;
+  pages(): Page[];
+  isClosed(): boolean;
+  setDefaultTimeout(timeout: number): void;
+  setDefaultNavigationTimeout(timeout: number): void;
+  setExtraHTTPHeaders(headers: Record<string, string>): Promise<void>;
+  setHTTPCredentials(credentials: HTTPCredentials | HTTPCredentials[] | null): Promise<void>;
+  clearPermissions(): Promise<void>;
+  cookies(urls?: string | readonly string[]): Promise<Cookie[]>;
+  addCookies(cookies: readonly CookieParam[]): Promise<void>;
+  setStorageState(state: string | Partial<StorageState>): Promise<void>;
+  setOffline(offline: boolean): Promise<void>;
+  setGeolocation(geolocation: Geolocation | null): Promise<void>;
+  grantPermissions(permissions: readonly string[], options?: { origin?: string }): Promise<void>;
+  addInitScript<Arg>(script: InitScript<Arg>, arg?: Arg): Promise<Disposable>;
+  storageState(options?: { path?: string; indexedDB?: boolean; opfs?: boolean }): Promise<StorageState>;
+  clearCookies(options?: { name?: Text; domain?: Text; path?: Text }): Promise<void>;
+  close(options?: { reason?: string }): Promise<void>;
+}
+type TestDefinition<Fixtures> = (title: string, body: Body<Fixtures>) => void;
+type Describe = (title: string, body: () => void) => void;
+interface Hook<Fixtures> {
+  (body: Body<Fixtures>): void;
+  (title: string, body: Body<Fixtures>): void;
+}
+
+type Setup<Value, Deps> = (deps: Deps, use: (value: Value) => Promise<void>, testInfo: TestInfo) => unknown;
+type FixtureDefinitions<Test, Worker, TestDeps, WorkerDeps> = {
+  [Key in keyof Test]: Test[Key] | Setup<Test[Key], TestDeps>
+    | [Setup<Test[Key], TestDeps>, { scope?: 'test'; auto?: boolean; option?: boolean }]
+    | [Test[Key], { scope?: 'test'; auto?: boolean; option: true }];
+} & {
+  [Key in keyof Worker]: Worker[Key] | Setup<Worker[Key], WorkerDeps>
+    | [Setup<Worker[Key], WorkerDeps>, { scope: 'worker'; auto?: boolean; option?: boolean }]
+    | [Worker[Key], { scope: 'worker'; auto?: boolean; option: true }];
+};
+
+type TestType<Test, Worker> = TestDefinition<Test & Worker> & {
+  describe: Describe & {
+    skip: Describe;
+    only: Describe;
+    serial: Describe;
+    configure(options: { mode?: 'default' | 'parallel' | 'serial'; retries?: number; timeout?: number }): void;
+  };
+  skip: TestDefinition<Test & Worker> & {
+    (condition?: boolean, description?: string): void;
+    (condition: Body<Test & Worker>, description?: string): void;
+  };
+  only: TestDefinition<Test & Worker>;
+  step<Result>(title: string, body: () => Result): Promise<Awaited<Result>>;
+  setTimeout(timeout: number): void;
+  use(options: RunnerUseOptions & Partial<Omit<Test & Worker, 'page' | 'context' | 'browser' | 'request'>>): void;
+  beforeEach: Hook<Test & Worker>;
+  afterEach: Hook<Test & Worker>;
+  beforeAll: Hook<Test & Worker>;
+  afterAll: Hook<Test & Worker>;
+  extend<ExtraTest = {}, ExtraWorker = {}>(
+    fixtures: FixtureDefinitions<ExtraTest, ExtraWorker, Test & Worker & ExtraTest & ExtraWorker, Worker & ExtraWorker>
+  ): TestType<Test & ExtraTest, Worker & ExtraWorker>;
+};
+export const test: TestType<{
+  page: Page; context: BrowserContext; request: APIRequestContext; isMobile: boolean; javaScriptEnabled: boolean;
+  baseURL: string | undefined;
+},
+  { browser: Browser; browserName: DeviceDescriptor['defaultBrowserType'] }>;
+export default test;
+export interface DeviceDescriptor {
+  userAgent: string;
+  viewport: { width: number; height: number };
+  screen?: { width: number; height: number };
+  deviceScaleFactor: number;
+  isMobile: boolean;
+  hasTouch: boolean;
+  defaultBrowserType: 'chromium' | 'firefox' | 'webkit';
+}
+export const devices: Record<string, DeviceDescriptor>;
+
+type Patterns = string | RegExp | (string | RegExp)[];
+export interface RunnerProject {
+  name?: string;
+  testDir?: string;
+  testMatch?: Patterns;
+  testIgnore?: Patterns;
+  timeout?: number;
+  retries?: number;
+  grep?: Patterns;
+  grepInvert?: Patterns;
+  fullyParallel?: boolean;
+  use?: RunnerUseOptions & Partial<Omit<DeviceDescriptor, 'viewport'>>;
+}
+export type RunnerWebServer = {
+  command: string; cwd?: string; env?: Record<string, string>; timeout?: number; reuseExistingServer?: boolean;
+} & ({ url: string; port?: never } | { port: number; url?: never });
+export interface RunnerConfig extends RunnerProject {
+  expect?: Timed & { toPass?: Timed & { intervals?: readonly number[] } };
+  workers?: number | `${number}%`;
+  forbidOnly?: boolean;
+  webServer?: RunnerWebServer | RunnerWebServer[];
+  projects?: RunnerProject[];
+}
+export function defineConfig(...configs: RunnerConfig[]): RunnerConfig;
+export interface RunTestsOptions extends LaunchOptions {
+  config?: string;
+  project?: string | string[];
+  workers?: RunnerConfig['workers'];
+  grep?: Patterns;
+  durations?: boolean;
+  shareBrowser?: boolean;
+}
+/** Runs specs once per process. Start a new process for another run. */
+export function runTests(paths?: string[], options?: RunTestsOptions): Promise<{
+  passed: number;
+  failed: number;
+  skipped: number;
+}>;

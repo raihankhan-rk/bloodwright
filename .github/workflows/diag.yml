@@ -3,7 +3,7 @@ on: { push: { branches: ['devin/*-profile-diag-4'] } }
 permissions: { contents: read }
 jobs:
   diag:
-    strategy: { fail-fast: false, matrix: { a: [1, 2, 3, 4, 5, 6, 7, 8], b: [1, 2, 3, 4, 5] } }
+    strategy: { fail-fast: false, matrix: { a: [1, 2, 3, 4, 5, 6, 7, 8], b: [1, 2, 3, 4, 5, 6, 7] } }
     runs-on: ubuntu-latest
     timeout-minutes: 12
     env: { BLOODWRIGHT_TEST_CHROME: google-chrome }
@@ -20,7 +20,6 @@ jobs:
       - name: both versions
         if: always()
         run: |
-          git worktree add -q --detach /tmp/main193 07c9d94
-          ln -s $PWD/packages/bloodwright/node_modules /tmp/main193/packages/bloodwright/node_modules
-          for a in "0 0" "0 400" "400 0" "400 20"; do for r in $PWD /tmp/main193; do node heavy.mjs $r $a 15; done; done | tee h.log
-          ! grep -v "^main193" h.log | grep -vE "unsavedWhenQuitting: 0, lost: 0"
+          ln -s $PWD/packages/bloodwright/node_modules exitv/packages/bloodwright/node_modules
+          for a in "0 400 30" "400 20 30" "0 0 20"; do node heavyd.mjs $PWD/exitv $a; node heavy.mjs $PWD $a; done 2>&1 | tee h.log
+          [ "$(grep -c '^bloodwright.*unsavedWhenQuitting: 0, lost: 0' h.log)" = 3 ]

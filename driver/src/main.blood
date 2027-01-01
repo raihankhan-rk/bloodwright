@@ -152,7 +152,7 @@ priv fn help_text() -> str {
         "       [--browser NAME] [--executable-path PATH] [--headless|--headed] [--no-sandbox] [--share-browser] [--timeout MS] [--global-timeout MS]",
         "       [--retries N] [--repeat-each N] [--max-failures N|-x] [--fail-on-flaky-tests] [--forbid-only] [--pass-with-no-tests] [--list] [--no-deps] [--reporter NAME|PATH,...] [--add-reporter NAME|PATH,...]",
         "       [--fully-parallel] [--shard N/TOTAL] [--shuffle [SEED]] [--last-failed] [--last-failed-file PATH] [--test-list PATH] [--test-list-invert PATH]",
-        "       [--output DIR] [--quiet] [--update-snapshots|-u [MODE]] [--ignore-snapshots]",
+        "       [--output DIR] [--quiet] [--update-snapshots|-u [MODE]] [--ignore-snapshots] [--trace MODE]",
         "",
         "Targets can be snapshot refs (@e1 or e1), CSS selectors, or text=... selectors.",
         "Mutations also accept --snap or --snap-diff to include a snapshot.",

@@ -64,6 +64,7 @@ export class Tracing {
   #writes = Promise.resolve();
   #serial = Promise.resolve();
   #assertOpen;
+  #collect;
 
   constructor(context, assertOpen = () => {}) {
     this.#context = context;
@@ -115,10 +116,12 @@ export class Tracing {
 
   stopChunk({ path } = {}) { return this.#queue(() => this.#stopChunk(path)); }
   stop({ path } = {}) { return this.#queue(() => this.#stop(path)); }
+  collectOnStop(collect) { this.#collect = collect; }
 
   async #stop(path) {
-    try { await this.#stopChunk(path); }
+    try { await this.#stopChunk(path, this.#collect); }
     finally {
+      this.#collect = undefined;
       this.#options = undefined;
       for (const remove of this.#networkPages.values()) remove();
       this.#networkPages.clear();
@@ -130,7 +133,7 @@ export class Tracing {
     }
   }
 
-  async #stopChunk(path) {
+  async #stopChunk(path, collect) {
     const chunk = this.#chunk;
     if (!chunk) {
       if (path) throw new Error('Must start tracing before stopping');
@@ -140,7 +143,7 @@ export class Tracing {
     while (chunk.groups.length) this.#endGroup(chunk);
     await Promise.all([...chunk.pages.values()].map(remove => remove()));
     await Promise.allSettled(this.#pending);
-    if (!path) return;
+    if (!path && !collect) return;
     const files = new Map([['trace.trace', lines(chunk.events)], ['trace.network', lines(this.#network)], ...this.#resources, ...chunk.files]);
     if (this.#options.sources) {
       const sourceFiles = [...chunk.sources];
@@ -154,8 +157,11 @@ export class Tracing {
         if (source) files.set('resources/src@' + digest(file) + '.txt', source);
       }));
     }
-    await mkdir(dirname(path), { recursive: true });
-    await writeFile(path, zip(files));
+    collect?.(files);
+    if (path) {
+      await mkdir(dirname(path), { recursive: true });
+      await writeFile(path, zip(files));
+    }
   }
 
   #live(file, content, append = false) {

@@ -31,6 +31,7 @@ import { contextProxyParams } from './runner-proxy.js';
 import { WebSocketRoutes, webSocketSource } from './runner-websocket.js';
 import { APIRequestContext, createRequestContext, request } from './runner-request.js';
 import { Tracing } from './runner-tracing.js';
+import { testArtifacts } from './runner-artifacts.js';
 import { applyStorageState, saveStorageState } from './runner-storage.js';
 import { withLocation } from './runner-location.js';
 import { asApiStep, withoutApiSteps, reportApiCalls, reportBrowserCalls, reportContextCalls, reportInputs } from './runner-api-steps.js';
@@ -164,11 +165,12 @@ const activeTestInfo = () => runtime.getStore()?.info ?? currentTestInfo();
 
 /** Options that choose the browser. They hold for a whole file, because each value needs another browser. */
 const newBrowserOptions = ['launchOptions', 'channel', 'connectOptions'];
+const artifactOptions = ['screenshot', 'trace', 'video'];
 const builtInOptions = new Set(['viewport', 'testIdAttribute', 'baseURL', 'colorScheme', 'reducedMotion', 'storageState', 'extraHTTPHeaders', 'headless',
   'timezoneId', 'isMobile', 'javaScriptEnabled', 'defaultBrowserType', 'ignoreHTTPSErrors', 'geolocation', 'permissions', 'userAgent',
   'locale', 'offline', 'deviceScaleFactor', 'hasTouch', 'screen', 'httpCredentials', 'navigationTimeout',
   'actionTimeout', 'acceptDownloads', 'bypassCSP', 'contrast', 'forcedColors', 'locateOnlyVisible', 'serviceWorkers', 'reuseContext',
-  'contextOptions', 'proxy', 'clientCertificates', ...newBrowserOptions]);
+  'contextOptions', 'proxy', 'clientCertificates', ...artifactOptions, ...newBrowserOptions]);
 const optionDefaults = { viewport: { width: 1280, height: 720 }, colorScheme: 'light', isMobile: false, javaScriptEnabled: true,
   defaultBrowserType: 'chromium', ignoreHTTPSErrors: false, locale: 'en-US', offline: false, hasTouch: false,
   testIdAttribute: 'data-testid', actionTimeout: 0, navigationTimeout: 0, acceptDownloads: true, bypassCSP: false,
@@ -268,9 +270,9 @@ function createTest(fixtures = new Map()) {
       [key, Array.isArray(value) && value.length === 2 && value[1]?.option === true ? value[0] : value]));
     const { viewport, baseURL, timezoneId, launchOptions } = options;
     const group = activeSuite();
-    // These force a new browser, so Playwright rejects them inside a describe group.
+    // Playwright rejects options that force a new worker inside a describe group.
     if (!group.isRoot) {
-      for (const key of newBrowserOptions) {
+      for (const key of [...newBrowserOptions, ...artifactOptions]) {
         if (options[key] !== undefined) {
           throw new Error('Cannot use({ ' + key + ' }) in a describe group, because it forces a new worker.\n'
             + 'Make it top-level in the test file or put in the configuration file.');
@@ -632,7 +634,7 @@ async function withSignalCleanup(run, worker = false) {
 
 const closeErrorText = error => error?.message ?? String(error);
 
-function browserOptions({ timeout, shareBrowser: _, expect: _expect, retries: _retries, use, cliHeadless: _headless,
+function browserOptions({ timeout, shareBrowser: _, expect: _expect, retries: _retries, use, cliHeadless: _headless, cliTrace: _trace,
   config: _config, projectIndex: _project, ...options }) {
   const given = Object.fromEntries(Object.entries(options).filter(([, value]) => value !== undefined));
   return { timeout: timeout && Math.max(timeout, 30_000), ...launchSettings(use), ...given };
@@ -1075,7 +1077,7 @@ async function createRunnerContext(client, browserValue, settings, activeDownloa
       return { targetId, session, ready: session.then(() => ({})) };
     },
     getPrimary: () => primary,
-    canRecycle: () => !closing && canRecycleOptions(settings) && !geolocation && opened === 1 && !requestContext && !touched && !scripts.size && !grantedPermissions.size && offline === undefined
+    canRecycle: () => !closing && !tracing?.active && canRecycleOptions(settings) && !geolocation && opened === 1 && !requestContext && !touched && !scripts.size && !grantedPermissions.size && offline === undefined
       && Boolean(primary?.isRecyclable()) && primary.routing.errors.length === 0 };
 }
 
@@ -1442,7 +1444,7 @@ async function executeWorker(jobs, options, slot, shutdown, report, shared) {
     }
   }
 
-  function testScope(entry, info) {
+  function testScope(entry, info, collectArtifacts = true) {
     const cache = new Map();
     const instances = [];
     let context, opening, page;
@@ -1490,19 +1492,28 @@ async function executeWorker(jobs, options, slot, shutdown, report, shared) {
       }
       await context?.close();
     };
-    const closeContext = () => closing ??= runtime.exit(() => pageOptions.reuseContext ? withoutApiSteps(releaseContext) : asApiStep(info, 'Close context', releaseContext));
+    const closeContext = () => closing ??= runtime.exit(async () => {
+      if (artifacts && context) await withoutApiSteps(() => artifacts.screenshots(context, info.isFailure() || teardownErrors.length > 0));
+      if (pageOptions.reuseContext) return withoutApiSteps(releaseContext);
+      return asApiStep(info, 'Close context', releaseContext);
+    });
 
     const pageOptions = { timeout: info.timeout, ...mergeUse(options.use, entry.groups.map(group => group.options)) };
+    const { screenshot, trace, video } = pageOptions;
+    const artifacts = collectArtifacts && (screenshot || trace || video)
+      ? testArtifacts(info, screenshot, options.cliTrace ?? trace, video) : undefined;
     const baseOptions = { ...optionDefaults, ...pageOptions };
+    for (const key of artifactOptions) delete pageOptions[key];
     const fixtureOptions = new Map(entry.groups.flatMap(group => [...group.fixtureOptions]));
     selectors.setTestIdAttribute(pageOptions.testIdAttribute || 'data-testid');
     const headless = options.cliHeadless ?? pageOptions.headless ?? pageOptions.launchOptions?.headless ?? true;
     const target = targetFor({ ...pageOptions, headless });
     let fixtureBrowser;
     function getContext(browserFixture) {
-      return opening ??= runtime.getStore().withoutDeadline(() => runtime.exit(async () => {
+      if (opening) return opening;
+      const value = runtime.getStore().withoutDeadline(() => runtime.exit(async () => {
         shutdown.signal.throwIfAborted();
-        const recyclableOpts = canRecycleOptions(pageOptions) || canReuseOptions(pageOptions);
+        const recyclableOpts = !artifacts?.recordVideo && (canRecycleOptions(pageOptions) || canReuseOptions(pageOptions));
         const isConnected = target.connectOptions && browserFixture === await target.connection;
         if ((isConnected || browserFixture === browserFor(target)) && recyclableOpts) {
           fixtureBrowser = browserFixture;
@@ -1525,8 +1536,12 @@ async function executeWorker(jobs, options, slot, shutdown, report, shared) {
           } else if (slot) void disposeRecycled(slot);
           return open();
         }
-        return context = await browserFixture.newContext(pageOptions);
+        return context = await browserFixture.newContext(artifacts?.recordVideo ? { ...pageOptions, recordVideo: artifacts.recordVideo } : pageOptions);
       }));
+      return opening = artifacts ? value.then(async context => {
+        await artifacts.context(context);
+        return context;
+      }) : value;
     }
 
     async function resolveFixture(name, fixtures, chain = [], worker = false) {
@@ -1553,6 +1568,7 @@ async function executeWorker(jobs, options, slot, shutdown, report, shared) {
             throw new Error('Fixture dependency cycle: ' + [...chain.map(item => item.name), name].join(' -> '));
           }
           for (const option of builtInOptions) {
+            if (artifactOptions.includes(option)) continue;
             if (!fixtures.has(option)) continue;
             pageOptions[option] = (await resolveFixture(option, fixtures, [...chain, { name, definition: name }])).value;
           }
@@ -1565,6 +1581,10 @@ async function executeWorker(jobs, options, slot, shutdown, report, shared) {
             const { baseURL, extraHTTPHeaders, storageState, userAgent, ignoreHTTPSErrors, httpCredentials, proxy, clientCertificates } = pageOptions;
             const value = createRequestContext({ baseURL, extraHTTPHeaders, storageState, userAgent, ignoreHTTPSErrors, httpCredentials, proxy, clientCertificates }, () => runtime.getStore()?.signal);
             instance = { value, step: builtInStep('request'), close: async () => (await value.catch(() => {}))?.dispose() };
+            if (artifacts) instance.value = value.then(async request => {
+              await artifacts.request(request);
+              return request;
+            });
             cache.set('request', instance);
             instances.push(instance);
           }
@@ -1658,6 +1678,7 @@ async function executeWorker(jobs, options, slot, shutdown, report, shared) {
         await opening?.catch(() => {});
         if (closing) await closing.catch(() => {});
         else if (context) await closeContext().catch(error => errors.push(error));
+        if (artifacts) await artifacts.finish(info.isFailure() || errors.length > 0).catch(error => errors.push(error));
       },
     };
   }
@@ -1689,7 +1710,7 @@ async function executeWorker(jobs, options, slot, shutdown, report, shared) {
   async function allHooks(entry, info, group, kind) {
     const hooks = hooksOf(entry, group, kind);
     if (!hooks.length) return true;
-    const scope = testScope(entry, info);
+    const scope = testScope(entry, info, false);
     const slot = { timeout, elapsed: 0 };
     let passed = true;
     for (const hook of hooks) {
@@ -2373,7 +2394,7 @@ async function run(paths, { config: configPath, list = false, lastFailed, lastFa
       reporter.onError({ message, stack, value }, worker);
     } };
   const lastRunFile = resolve(lastFailedFile ?? process.env.PLAYWRIGHT_LAST_RUN_OUTPUT_FILE ?? join(projects[0].project.outputDir, '.last-run.json'));
-  const options = { ...launch, cliHeadless, reportsSteps: isReported, capturesOutput: isReported || config.quiet };
+  const options = { ...launch, cliHeadless, cliTrace: overrides.use?.trace, reportsSteps: isReported, capturesOutput: isReported || config.quiet };
   const stopped = Promise.withResolvers();
   stopped.promise.catch(() => {});
   const stop = (reason, error) => {

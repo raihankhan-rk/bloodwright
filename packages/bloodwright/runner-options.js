@@ -15,7 +15,7 @@ const errors = {
 /** Playwright's own reporters that this runner does not have. */
 export const missingReporters = ['coverage'];
 const warnings = {
-  use: { screenshot: 'off', trace: 'off', video: 'off' },
+  use: {},
   launch: { tracesDir: undefined },
   config: { reporter: undefined, updateSourceMethod: undefined },
   webServer: { gracefulShutdown: undefined, name: undefined, stderr: 'pipe', stdout: 'ignore' },

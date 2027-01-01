@@ -395,6 +395,12 @@ async function inspect({ selectors, operation, value, remaining, previous, motio
     }
     return roles[el.tagName];
   }
+  function ariaLevel(el) {
+    const [, native] = /^H([1-6])$/.exec(el.tagName) ?? [];
+    if (native) return Number(native);
+    const level = ['heading', 'listitem', 'row', 'treeitem'].includes(role(el)) ? Number(el.getAttribute('aria-level')) : 0;
+    return Number.isInteger(level) && level > 0 ? level : 0;
+  }
   // Content that the browser skips, as in a closed details element, can still have a size and visible styles.
   const skipped = el => !Element.prototype.checkVisibility.call(el);
   function visible(el) {
@@ -442,7 +448,7 @@ async function inspect({ selectors, operation, value, remaining, previous, motio
   function select(selectors) {
     let nodes = [document];
     for (const selector of selectors) {
-      const { kind, query, index, name, includeHidden } = selector;
+      const { kind, query, index, name, includeHidden, level } = selector;
       if (kind === 'or') {
         nodes = [...new Set([...nodes, ...select(query)])].sort((a, b) => {
           if (a === b) return 0;
@@ -481,6 +487,7 @@ async function inspect({ selectors, operation, value, remaining, previous, motio
       } else {
         nodes = [...new Set(nodes.flatMap(el => queryOpenRoots(el, '*')))].filter(el => {
           if (kind === 'role') return role(el) === query && (includeHidden || !ariaHidden(el))
+            && (level === undefined || ariaLevel(el) === level)
             && (!name || match(accessibleName(el, query), name));
           if (kind === 'label') return match(label(el), query) && (el.labels?.length
             || el.hasAttribute('aria-label') || el.hasAttribute('aria-labelledby'));
@@ -542,18 +549,8 @@ async function inspect({ selectors, operation, value, remaining, previous, motio
     return { count: 1, ratio };
   }
   if (operation === 'read') {
-    if (readKey === 'editable') {
-      const control = el.matches('input,textarea,select');
-      const content = el.isContentEditable;
-      const aria = el.getAttribute('aria-readonly');
-      if (!control && !content && aria === null) throw new Error('Locator does not point to an editable control');
-      return { count: 1, editable: enabled(el) && !el.readOnly && aria !== 'true' };
-    }
     if (readKey === 'text') return { count: 1, text: textOf(el) };
     if (readKey === 'checked') return { count: 1, checked: checked(el) };
-    if (readKey === 'enabled') return { count: 1, enabled: enabled(el) };
-    if (readKey === 'focused') return { count: 1, focused: el.getRootNode().activeElement === el };
-    if (readKey === 'empty') return { count: 1, empty: el.matches('input,textarea') ? el.value === '' : !el.textContent?.trim() };
     if (readKey === 'value') return { count: 1, value: el.matches('input,textarea,select') ? el.value : undefined };
     if (readKey === 'attribute') return { count: 1, attribute: value === undefined ? undefined : el.getAttribute(value) };
     if (readKey === 'innerText') return { count: 1, innerText: el.innerText ?? textOf(el) };
@@ -1727,9 +1724,7 @@ export class Page extends DirectPage {
       const viewport = options.viewport === undefined ? { width: 1280, height: 720 } : options.viewport;
       page.#viewport = viewport && { width: viewport.width, height: viewport.height };
       const commands = [['Runtime.enable', {}], ['Emulation.setFocusEmulationEnabled', { enabled: true }]];
-      if (viewport) commands.push(['Emulation.setDeviceMetricsOverride', {
-        ...viewport, deviceScaleFactor: 1, mobile: false,
-      }]);
+      if (viewport) commands.push(['Emulation.setDeviceMetricsOverride', page.metrics(viewport)]);
       const { colorScheme, reducedMotion } = options;
       if (colorScheme !== undefined || reducedMotion !== undefined) {
         if (colorScheme !== undefined) page.media.colorScheme = colorScheme;
@@ -2127,17 +2122,30 @@ export class Page extends DirectPage {
   async setViewportSize({ width, height }) {
     this.#tainted = true;
     this.#viewport = { width, height };
-    await this.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
+    await this.send('Emulation.setDeviceMetricsOverride', this.metrics({ width, height }));
   }
 
   async addInitScript(script, arg) {
     await this.#addInitScript(await initScriptSource(script, arg));
   }
 
+  metrics({ width, height }) {
+    const { deviceScaleFactor = 1, isMobile, screen = { width, height } } = this.options;
+    const landscape = width > height;
+    return {
+      width, height, deviceScaleFactor, mobile: Boolean(isMobile), screenWidth: screen.width, screenHeight: screen.height,
+      screenOrientation: isMobile && !landscape ? { angle: 0, type: 'portraitPrimary' } : { angle: isMobile ? 90 : 0, type: 'landscapePrimary' },
+    };
+  }
+
   frameCommands() {
-    const { userAgent, isMobile, javaScriptEnabled } = this.options;
+    const { userAgent, locale, isMobile, hasTouch, ignoreHTTPSErrors, javaScriptEnabled } = this.options;
     return [
-      ...(userAgent === undefined ? [] : [['Emulation.setUserAgentOverride', { userAgent, userAgentMetadata: userAgentMetadata(userAgent, isMobile) }]]),
+      ...(userAgent === undefined && !locale ? [] : [['Emulation.setUserAgentOverride',
+        { userAgent: userAgent ?? '', acceptLanguage: locale, userAgentMetadata: userAgentMetadata(userAgent, isMobile) }]]),
+      ...(locale ? [['Emulation.setLocaleOverride', { locale }]] : []),
+      ...(hasTouch ? [['Emulation.setTouchEmulationEnabled', { enabled: true }]] : []),
+      ...(ignoreHTTPSErrors ? [['Security.setIgnoreCertificateErrors', { ignore: true }]] : []),
       ...(javaScriptEnabled === false ? [['Emulation.setScriptExecutionDisabled', { value: true }]] : []),
       ...(this.#geolocation ? [['Emulation.setGeolocationOverride', this.#geolocation]] : []),
     ];
@@ -2456,10 +2464,11 @@ export class Locator {
   }
   frameLocator(selector) { return this.#add(call('locator', selector), 'css', selector).contentFrame(); }
   contentFrame() { return new FrameLocator(this.page, this.selectors, this.#description); }
-  getByRole(role, { name, exact, includeHidden } = {}) {
+  getByRole(role, { name, exact, includeHidden, level } = {}) {
     const options = [name !== undefined && 'name: ' + literal(name), exact && !(name instanceof RegExp) && 'exact: true',
-      includeHidden && 'includeHidden: true'].filter(Boolean).join(', ');
-    return this.#add(`getByRole(${quote(role)}${options && `, { ${options} }`})`, 'role', role, { name: name === undefined ? undefined : textQuery(name, exact), includeHidden });
+      includeHidden && 'includeHidden: true', level !== undefined && 'level: ' + level].filter(Boolean).join(', ');
+    return this.#add(`getByRole(${quote(role)}${options && `, { ${options} }`})`, 'role', role,
+      { name: name === undefined ? undefined : textQuery(name, exact), includeHidden, level });
   }
   getByLabel(text, { exact } = {}) { return this.#add(call('getByLabel', text, { exact }), 'label', textQuery(text, exact)); }
   getByText(text, { exact } = {}) { return this.#add(call('getByText', text, { exact }), 'text', textQuery(text, exact)); }

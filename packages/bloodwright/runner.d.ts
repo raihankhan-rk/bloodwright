@@ -9,7 +9,7 @@ interface FilePayload { name: string; mimeType: string; buffer: Buffer }
 interface Finders {
   locator(selector: string, options?: { hasText?: Text }): Locator;
   frameLocator(selector: string): FrameLocator;
-  getByRole(role: string, options?: TextOptions & { name?: Text; includeHidden?: boolean }): Locator;
+  getByRole(role: string, options?: TextOptions & { name?: Text; includeHidden?: boolean; level?: number }): Locator;
   getByLabel(text: Text, options?: TextOptions): Locator;
   getByText(text: Text, options?: TextOptions): Locator;
   getByPlaceholder(text: Text, options?: TextOptions): Locator;
@@ -519,6 +519,11 @@ export interface RunnerUseOptions {
   geolocation?: Geolocation;
   permissions?: readonly string[];
   userAgent?: string;
+  locale?: string;
+  offline?: boolean;
+  deviceScaleFactor?: number;
+  hasTouch?: boolean;
+  screen?: { width: number; height: number };
   defaultBrowserType?: DeviceDescriptor['defaultBrowserType'];
   baseURL?: string;
   colorScheme?: ColorScheme;
@@ -527,6 +532,8 @@ export interface RunnerUseOptions {
   headless?: boolean;
   extraHTTPHeaders?: Record<string, string>;
   ignoreHTTPSErrors?: boolean;
+  httpCredentials?: HTTPCredentials | HTTPCredentials[];
+  navigationTimeout?: number;
   /** Makes selector-based page methods throw when more than one element matches. */
   strictSelectors?: boolean;
 }

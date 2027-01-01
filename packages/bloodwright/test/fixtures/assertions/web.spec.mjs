@@ -192,7 +192,7 @@ test('receivers, messages, soft, signal and timing', async ({ page }) => {
 
 test('locator names', async ({ page }) => {
   const locators = [
-    page.getByRole('heading'), page.getByRole('button', { name: 'Go' }), page.getByRole('button', { name: 'Go', exact: true }), page.getByRole('button', { name: /g/i }),
+    page.getByRole('heading'), page.getByRole('heading', { level: 1 }), page.getByRole('button', { name: 'Go' }), page.getByRole('button', { name: 'Go', exact: true }), page.getByRole('button', { name: /g/i }),
     page.getByText('First'), page.getByText('First', { exact: true }), page.getByText(/^First$/), page.getByLabel('Agree'), page.getByPlaceholder("Your name"),
     page.getByTestId('it\'s'), page.locator('li').first(), page.locator('li').last(), page.locator('li').nth(1), page.locator('ul').locator('li').filter({ hasText: 'First' }),
     page.locator('li', { hasText: /Second/ }), page.locator('text=First'), page.locator('css=#heading'), page.locator('#none').or(page.locator('#heading')),

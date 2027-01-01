@@ -3,7 +3,7 @@ import { createReadStream, mkdirSync, mkdtempSync } from 'node:fs';
 import { copyFile, mkdir, readFile, rm, stat } from 'node:fs/promises';
 import inspector from 'node:inspector';
 import { tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { inspect as inspectValue, isDeepStrictEqual } from 'node:util';
 import { DirectPage, modifierMask, navigationWaitUntil } from './direct-session.js';
@@ -14,8 +14,10 @@ import { userAgentMetadata } from './runner-emulation.js';
 import { plainRoles, readElement } from './runner-read-element.js';
 import { answerBinding, bindingChannel, disposable, installBinding } from './runner-bindings.js';
 import { Clock } from './runner-clock.js';
+import { Drag } from './runner-drag.js';
 import { enginesSource, parseSelector, visitAllSelectorParts } from './playwright-selectors.js';
 import { PageMessages } from './runner-messages.js';
+import { mimeType } from './runner-mime.js';
 import { PageNetwork } from './runner-network.js';
 import { PageWebSockets } from './runner-websocket.js';
 import { Worker } from './runner-worker.js';
@@ -663,8 +665,8 @@ async function inspect({ selectors, operation, value, remaining, previous, motio
   }
   const blocked = reason => ({ count: 1, reason });
   if (operation === 'selectOption') el = el.closest('label')?.control ?? el;
-  if (operation === 'focus') {
-    el.focus?.();
+  if (operation === 'focus' || operation === 'blur') {
+    el[operation]?.();
     return { count: 1 };
   }
   if (!['hover', 'visible', 'selectText'].includes(operation) && !force && !enabled(el)) return blocked('element disabled');
@@ -1240,9 +1242,11 @@ class Mouse {
   #x = 0;
   #y = 0;
   #buttons = 0;
+  #drag;
 
   constructor(page) {
     this.page = page;
+    this.#drag = new Drag(page);
   }
 
   #dispatch(type, params) {
@@ -1256,18 +1260,20 @@ class Mouse {
     for (let step = 1; step <= steps; step++) {
       this.#x = fromX + (x - fromX) * step / steps;
       this.#y = fromY + (y - fromY) * step / steps;
-      await this.#dispatch('mouseMoved', { button, modifiers });
+      const move = () => this.#dispatch('mouseMoved', { button, modifiers });
+      await (this.#buttons & buttonBits.left ? this.#drag.move(this.#x, this.#y, modifiers ?? this.page.modifiers, move) : move());
     }
   }
 
-  down({ button = 'left', clickCount = 1, modifiers } = {}) {
+  async down({ button = 'left', clickCount = 1, modifiers } = {}) {
     this.#buttons |= buttonBits[button];
-    return this.#dispatch('mousePressed', { button, clickCount, modifiers });
+    if (!this.#drag.active) await this.#dispatch('mousePressed', { button, clickCount, modifiers });
   }
 
-  up({ button = 'left', clickCount = 1, modifiers } = {}) {
+  async up({ button = 'left', clickCount = 1, modifiers } = {}) {
     this.#buttons &= ~buttonBits[button];
-    return this.#dispatch('mouseReleased', { button, clickCount, modifiers });
+    if (this.#drag.active) await this.#drag.drop(modifiers ?? this.page.modifiers);
+    else await this.#dispatch('mouseReleased', { button, clickCount, modifiers });
   }
 
   async click(x, y, { button, clickCount = 1, delay: hold = 0, fastPipeline = false, modifiers = this.page.modifiers } = {}) {
@@ -1312,6 +1318,12 @@ class Mouse {
 
   dblclick(x, y, options) { return this.click(x, y, { ...options, clickCount: 2 }); }
   wheel(deltaX, deltaY) { return this.#dispatch('mouseWheel', { deltaX, deltaY }); }
+  /** Ends a drag without a drop. Resolves with false when nothing is dragged. */
+  async cancelDrag() {
+    if (!this.#drag.active) return false;
+    await this.#drag.cancel();
+    return true;
+  }
   hasPressedButtons() { return this.#buttons !== 0; }
 }
 
@@ -1363,6 +1375,37 @@ async function setFiles(page, files, getElement, release = true) {
   } finally {
     if (release) await page.release(objectId, sessionId);
   }
+}
+
+/** Files to drop. Unlike an input, a drop target gets their content from the runner. */
+function dropPayloads(files) {
+  return Promise.all((Array.isArray(files) ? files : [files]).map(async file => {
+    if (typeof file !== 'string') {
+      const { name, mimeType: type, buffer } = file;
+      if (typeof name !== 'string' || !Buffer.isBuffer(buffer)) throw new TypeError('Expected file paths or file payloads with name, mimeType, and buffer');
+      return { name, type: type || 'application/octet-stream', base64: buffer.toString('base64') };
+    }
+    const entry = await stat(file);
+    if (entry.isDirectory()) throw new Error('Dropping a directory is not supported \u2014 pass individual files.');
+    return { name: basename(file), type: mimeType(file), base64: (await readFile(file)).toString('base64'), lastModified: entry.mtimeMs };
+  }));
+}
+
+// Runs in the page. Returns whether the element accepted the drop.
+function dropInPage(element, { payloads, entries, point }) {
+  const dataTransfer = new DataTransfer();
+  for (const { name, type, base64, lastModified } of payloads) {
+    const bytes = Uint8Array.from(atob(base64), char => char.charCodeAt(0));
+    dataTransfer.items.add(new File([bytes], name, { type, lastModified }));
+  }
+  for (const [type, value] of entries) dataTransfer.setData(type, value);
+  const dispatch = type => element.dispatchEvent(new DragEvent(type, {
+    bubbles: true, cancelable: true, composed: true, clientX: point.x, clientY: point.y, dataTransfer,
+  }));
+  dispatch('dragenter');
+  const accepted = !dispatch('dragover');
+  dispatch(accepted ? 'drop' : 'dragleave');
+  return accepted;
 }
 
 export function checkHeaders(headers) {
@@ -1624,7 +1667,11 @@ export class Page extends DirectPage {
       if (method === 'Inspector.workerScriptLoaded') worker.started();
       this.#observe(method, params, sessionId, worker);
     });
+    const { down, press } = this.keyboard;
+    const cancelsDrag = async key => key === 'Escape' && await this.mouse.cancelDrag();
     Object.assign(this.keyboard, {
+      down: async key => { if (!await cancelsDrag(key)) await down(key); },
+      press: async (key, ...args) => { if (!await cancelsDrag(key)) await press(key, ...args); },
       insertText: text => this.#insertText(text),
       type: async (text, { delay: pause = 0, signal = this.signal } = {}) => {
         for (const char of text) {
@@ -2757,6 +2804,7 @@ export class Page extends DirectPage {
   innerHTML(selector, options) { return this.#target(selector, options).innerHTML(options); }
   setChecked(selector, checked, options) { return this.#target(selector, options).setChecked(checked, options); }
   tap(selector, options) { return this.#target(selector, options).tap(options); }
+  dragAndDrop(source, target, options) { return this.#target(source, options).dragTo(this.#target(target, options), options); }
 
   async touch({ x, y }, modifiers = this.modifiers) {
     await this.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: Math.round(x), y: Math.round(y) }], modifiers });
@@ -3045,6 +3093,62 @@ export class Locator {
   focus(options) {
     return this.#step('focus', async step => { await this.#find('focus', undefined, options, step); }, options);
   }
+  blur(options) {
+    return this.#step('blur', async step => { await this.#find('blur', undefined, options, step); }, options);
+  }
+
+  dragTo(target, options) { return this.#step('dragTo', step => this.#dragTo(target, options, step), options); }
+  async #dragTo(target, { sourcePosition, targetPosition, steps, timeout = this.#page.options.timeout, trial = false, force = false, scroll } = {}, step) {
+    const { mouse } = this.#page;
+    const ms = operationTimeout(timeout), started = performance.now();
+    await this.#click('hover', undefined, { position: sourcePosition, timeout: ms, trial, force, scroll }, step);
+    if (!trial) await mouse.down();
+    const { point } = await target.#pointIn({ position: targetPosition, force, scroll }, ms && Math.max(1, Math.ceil(ms - (performance.now() - started))), step);
+    if (trial) return;
+    await mouse.move(point.x, point.y, { steps });
+    await mouse.up();
+  }
+
+  /** Waits until the element is visible, holds still and receives the pointer. */
+  #pointIn(options, timeout, step) {
+    return this.#retry(remaining => this.inspect('hover', undefined, {
+      ...options, remaining: Number.isFinite(remaining) ? remaining : undefined,
+    }), timeout, step, false);
+  }
+
+  drop({ files, data = {} }, { position, timeout = this.#page.options.timeout, signal } = {}) {
+    return this.#step('drop', async step => {
+      const payloads = files === undefined ? [] : await dropPayloads(files);
+      const entries = Object.entries(data);
+      if (!payloads.length && !entries.length) throw new Error('At least one of "files" or "data" must be provided.');
+      if (this.#page.hasLocatorHandlers) await this.#page.runLocatorHandlers(operationTimeout(timeout) || Infinity);
+      const { point } = await this.#pointIn({ position }, timeout, step);
+      const element = await this.#element('element', undefined, timeout, step);
+      try {
+        if (!await callElement(this.#page, element, dropInPage, { payloads, entries, point })) {
+          throw new Error('Drop target did not accept the drop \u2014 its dragover handler did not call preventDefault()');
+        }
+      } finally { await this.#page.release(element.objectId, element.sessionId); }
+    }, { signal });
+  }
+
+  waitForFunction(fn, arg, { timeout = this.#page.options.timeout, signal } = {}) {
+    return this.#step('waitForFunction', async step => {
+      await poll(async () => {
+        const element = await this.#page.inspect({ selectors: this.selectors, operation: 'element' }, { returnByValue: false, userGesture: false });
+        step.reason = element.objectId ? 'the function did not return a truthy value' : 'element not found';
+        if (!element.objectId) {
+          this.#unique({ count: element.value });
+          return;
+        }
+        const { objectId, sessionId, frameId } = element;
+        const handle = createHandle(this.#page, this.#page.frameById(frameId), sessionId, { type: 'object', objectId });
+        try { return await unlessNavigated(() => handle.satisfies(fn, arg)) || undefined; }
+        finally { await this.#page.release(objectId, sessionId); }
+      }, timeout, () => 'Timed out waiting for ' + step.label + ': ' + (step.reason ?? 'the page did not respond'), step.signal);
+    }, { signal });
+  }
+
   boundingBox(options) { return this.#read('boundingBox', 'box', undefined, options); }
 
   scrollIntoViewIfNeeded({ timeout = this.#page.options.timeout, signal } = {}) {
@@ -3134,6 +3238,8 @@ export class Locator {
       else await this.#page.press('Backspace');
     }, options);
   }
+
+  clear(options) { return this.fill('', options); }
 
   type(text, options) { return this.#typing('type', options, signal => this.#page.keyboard.type(text, { delay: options?.delay, signal })); }
   pressSequentially(text, options) {

@@ -139,6 +139,7 @@
     "runner-web-expect.js",
     "runner-config.js",
     "runner-devices.js",
+    "runner-drag.js",
     "runner-emulation.js",
     "runner-options.js",
     "shared-browser.js",

@@ -2,7 +2,7 @@ import { AsyncLocalStorage, createHook } from 'node:async_hooks';
 import { fork } from 'node:child_process';
 import { EventEmitter, once } from 'node:events';
 import { existsSync, statSync } from 'node:fs';
-import { rm } from 'node:fs/promises';
+import { readFile, rm } from 'node:fs/promises';
 import nodeModule, { register } from 'node:module';
 import { join, relative, resolve } from 'node:path';
 import { setImmediate as settled } from 'node:timers/promises';
@@ -1947,6 +1947,21 @@ function planPhases(resolved, suites) {
   return phases;
 }
 
+/**
+ * How many workers the first tests can use, guessed before the files are loaded: each file takes one, and each test of
+ * a file that runs in parallel. A wrong guess only changes how many workers start early.
+ */
+async function usefulWorkers(files, workers) {
+  let most = 0;
+  for (const [{ project }, paths] of files) {
+    most = Math.max(most, paths.length && project.fullyParallel ? workers : paths.length);
+    if (most >= workers) return workers;
+    const sources = await Promise.all(paths.map(path => readFile(path, 'utf8')));
+    if (sources.some(source => /\bparallel\b/.test(source))) return workers;
+  }
+  return most;
+}
+
 /** Runs the phases of a plan: setups before the projects that need them, and teardowns after. */
 async function runPhases({ resolved, overrides, known, suites, phases, options, state, shutdown, booted }) {
   const { config } = resolved;
@@ -2058,9 +2073,10 @@ async function run(paths, { config: configPath, list = false, lastFailed, lastFa
     if (!list) {
       await removeOutput(projects, resolved.configDir);
       await step(() => addGitInfo(config.metadata, resolved.captureGitInfo, resolved.configDir));
-      // The tests are not loaded yet, and each test of a fully parallel file can take a worker.
-      const count = Math.max(...[...files].map(([{ project }, { length }]) => length && project.fullyParallel ? config.workers : length), 0);
-      if (resolved.webServers.length && config.workers > 1) booted.push(...Array.from({ length: Math.min(config.workers, count) }, forkWorker));
+      if (resolved.webServers.length && config.workers > 1) {
+        const count = await usefulWorkers(files, config.workers);
+        booted.push(...Array.from({ length: count }, forkWorker));
+      }
       teardowns.push(await step(() => startWebServers(resolved.webServers, resolved.configDir, shutdown)));
       for (const path of resolved.globalTeardowns) teardowns.push(() => callScript(path, config));
       for (const path of resolved.globalSetups) {
@@ -2077,6 +2093,7 @@ async function run(paths, { config: configPath, list = false, lastFailed, lastFa
       throw new Error('No tests found');
     }
     const phases = list ? [] : planPhases(resolved, plan.suites);
+    for (const { child } of booted.splice(config.metadata.actualWorkers ?? 0)) child.kill();
     reporter.onBegin(config, plan.root);
     if (!list) await runPhases({ resolved, overrides, known: plan.known, suites: plan.suites, phases, options, state, shutdown, booted });
     if (state.stopReason === 'timedout') fail(await stopped.promise.catch(error => error));

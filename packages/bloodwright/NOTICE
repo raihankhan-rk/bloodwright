@@ -1,6 +1,6 @@
 Bloodwright
 
-playwright-selectors.js, runner-git-info.js and the files in reporters contain modified parts of Playwright (https://github.com/microsoft/playwright),
+playwright-selectors.js, runner-git-info.js, runner-loader.js, runner-transform.js, runner-tsconfig.js and the files in reporters contain modified parts of Playwright (https://github.com/microsoft/playwright),
 available under the Apache 2.0 license in LICENSE. Playwright's notice:
 
     Playwright
@@ -26,3 +26,5 @@ runner-png.js adapts pixel comparison from pixelmatch (https://github.com/mapbox
     OF USE, DATA OR PROFITS, WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER
     TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF
     THIS SOFTWARE.
+
+babel-bundle.cjs contains Babel (https://github.com/babel/babel) and the packages it uses. Their licences are at the top of that file.

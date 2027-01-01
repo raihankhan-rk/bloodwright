@@ -9,7 +9,6 @@ const isDefault = (value, fallback) => value === undefined || value === fallback
 const errors = {
   use: { browserName: 'chromium', defaultBrowserType: 'chromium' },
   launch: {},
-  config: { build: undefined, tsconfig: undefined },
   project: {},
   webServer: { ignoreHTTPSErrors: false, wait: undefined },
 };

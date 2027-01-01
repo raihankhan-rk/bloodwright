@@ -324,6 +324,9 @@ export class Page implements Finders, AsyncDisposable, Bindings {
   requestGC(): Promise<void>;
   readonly webmcp: WebMCP;
   pause(): Promise<void>;
+  pickLocator(): Promise<Locator>;
+  cancelPickLocator(): Promise<void>;
+  hideHighlight(): Promise<void>;
   keyboard: {
     down(key: string): Promise<void>;
     up(key: string): Promise<void>;
@@ -505,6 +508,8 @@ export class Locator implements Finders {
   dblclick(options?: LocatorPointerOptions & { button?: MouseButton; delay?: number }): Promise<void>;
   dispatchEvent(type: string, eventInit?: Record<string, unknown>, options?: ActionOptions): Promise<void>;
   hover(options?: LocatorPointerOptions): Promise<void>;
+  highlight(options?: { style?: string | Record<string, string | number> }): Promise<AsyncDisposable & { dispose(): Promise<void> }>;
+  hideHighlight(): Promise<void>;
   focus(options?: ActionOptions): Promise<void>;
   boundingBox(options?: ActionOptions): Promise<{ x: number; y: number; width: number; height: number } | null>;
   scrollIntoViewIfNeeded(options?: ActionOptions): Promise<void>;

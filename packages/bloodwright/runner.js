@@ -13,7 +13,8 @@ import { shareBrowser, sharedBrowserClient } from './shared-browser.js';
 import { operationTimeout } from './launcher.js';
 import { filterCookies, fromProtocolCookie, toProtocolCookie } from './runner-cookies.js';
 import { closedMessage, waitForEvent } from './runner-events.js';
-import { checkHeaders, DownloadStore, expect as pageExpect, initScriptSource, Page } from './runner-page.js';
+import { setExpectScope } from './runner-expect.js';
+import { checkHeaders, DownloadStore, initScriptSource, Page } from './runner-page.js';
 import { Routes } from './runner-route.js';
 import { APIRequestContext, createRequestContext, request } from './runner-request.js';
 import { applyStorageState, saveStorageState } from './runner-storage.js';
@@ -21,6 +22,7 @@ import { canIgnoreUse, checkChoices, checkContextOptions, contextTimeouts, launc
 import { assertions, loadConfig, projectOptions, startWebServers, workerCount } from './runner-config.js';
 
 export { ElementHandle, Frame, FrameLocator, Locator, Page } from './runner-page.js';
+export { expect, mergeExpects } from './runner-expect.js';
 export { defineConfig } from './runner-config.js';
 export { devices } from './runner-devices.js';
 export { request };
@@ -35,11 +37,7 @@ const permissionTypes = new Map([
   ['local-network-access', 'localNetworkAccess'], ['screen-wake-lock', 'wakeLockScreen'],
 ]);
 const runtime = new AsyncLocalStorage();
-export const expect = Object.assign(actual => pageExpect(actual, false, runtime.getStore()?.signal), {
-  poll: pageExpect.poll,
-  stringContaining: pageExpect.stringContaining,
-  arrayContaining: pageExpect.arrayContaining,
-});
+setExpectScope(() => runtime.getStore());
 const timerHook = createHook({
   init(id, type, _trigger, timer) {
     if (type !== 'Timeout') return;
@@ -317,7 +315,7 @@ async function withTimeout(fn, timeout, title, info) {
   const controller = new AbortController();
   const scope = {
     signal: controller.signal, timers: timeout || info ? new Set() : undefined, timedOut: false, test: activeTest,
-    pendingSteps: timeout || info ? new Set() : undefined,
+    pendingSteps: timeout || info ? new Set() : undefined, softErrors: [],
   };
   let elapsed = 0, paused = 0;
   let timer, startedAt = performance.now();
@@ -331,6 +329,7 @@ async function withTimeout(fn, timeout, title, info) {
     const detail = pending.length ? ' while waiting for ' + pending.join('; ') : '';
     fail(new Error('Timed out after ' + timeout + ' ms: ' + title + detail));
   }
+  scope.deadline = () => timeout && !paused ? { timeout, deadline: startedAt + timeout - elapsed } : undefined;
   function arm() {
     if (timeout && !paused) timer = setTimeout(expire, Math.max(0, timeout - elapsed - (performance.now() - startedAt)));
   }
@@ -361,7 +360,10 @@ async function withTimeout(fn, timeout, title, info) {
   });
   const outerPhase = failPhase;
   failPhase = fail;
-  try { return await Promise.race([canceled, runtime.run(scope, fn, controller.signal)]); }
+  const errors = [];
+  let result;
+  try { result = await Promise.race([canceled, runtime.run(scope, fn, controller.signal)]); }
+  catch (error) { errors.push(error); }
   finally {
     failPhase = outerPhase;
     clearTimeout(timer);
@@ -370,6 +372,8 @@ async function withTimeout(fn, timeout, title, info) {
     scope.finished = !controller.signal.aborted;
     controller.abort();
   }
+  checkErrors([...scope.softErrors, ...errors]);
+  return result;
 }
 
 const errorText = error => error?.stack ?? String(error);
@@ -450,6 +454,9 @@ function startFixture(name, setup, deps, info) {
     get timers() { return phase.timers; },
     get timedOut() { return phase.timedOut; },
     get pendingSteps() { return phase.pendingSteps; },
+    get softErrors() { return phase.softErrors; },
+    get finished() { return phase.finished; },
+    get deadline() { return phase.deadline; },
     get test() { return phase.test; },
   };
   const done = Promise.resolve().then(() => runtime.run(scope, setup, deps, async value => {
@@ -516,7 +523,7 @@ async function withSignalCleanup(run, worker = false) {
 
 const closeErrorText = error => error?.message ?? String(error);
 
-function browserOptions({ timeout, shareBrowser: _, expectTimeout: _expect, retries: _retries, use, cliHeadless: _headless, ...options }) {
+function browserOptions({ timeout, shareBrowser: _, expect: _expect, retries: _retries, use, cliHeadless: _headless, ...options }) {
   const given = Object.fromEntries(Object.entries(options).filter(([, value]) => value !== undefined));
   return { timeout: timeout && Math.max(timeout, 30_000), ...launchSettings(use), ...given };
 }
@@ -1356,7 +1363,7 @@ function workerMain() {
     await withSignalCleanup(async shutdown => {
       let reply;
       try {
-        reply = await assertions.run(options.expectTimeout,
+        reply = await assertions.run(options.expect,
           () => execute(workerUnits(unit, knownFiles, shutdown, project), options, workerIndex, shutdown, workerReport, shared));
       } catch (error) { reply = { error: errorText(error) }; }
       if (shutdown.signal.aborted || !process.connected) return;
@@ -1457,7 +1464,7 @@ async function run(paths, { config: configPath, project: selected, workers: cliW
       if (workers > 1) checkTransferable(use);
       const execution = { ...options, use, retries, cliHeadless, headless: cliHeadless ?? use.headless ?? use.launchOptions?.headless,
         timeout: operationTimeout(cliTimeout ?? project.timeout),
-        expectTimeout: expect?.timeout === undefined ? undefined : operationTimeout(expect.timeout) };
+        expect: { timeout: expect?.timeout === undefined ? undefined : operationTimeout(expect.timeout), toPass: expect?.toPass } };
       reports.push(...await runProject(active, units, files, workers, execution, shutdown, project.name, booted));
     }
   } finally {
@@ -1479,7 +1486,7 @@ function checkTransferable(use) {
 async function runProject(active, units, files, workers, execution, shutdown, project, booted) {
   if (workers === 1) {
     const report = collectResults();
-    const { closeError } = await assertions.run(execution.expectTimeout, () => execute([active], execution, 0, shutdown, report));
+    const { closeError } = await assertions.run(execution.expect, () => execute([active], execution, 0, shutdown, report));
     return [{ results: report.results, closeError }];
   }
   const queue = [...units];

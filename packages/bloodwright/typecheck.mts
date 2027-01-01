@@ -7,7 +7,7 @@ import * as directAlias from 'bloodwright-core/direct';
 import { createMcpServer, startMcpServer, type McpOptions } from 'bloodwright-core/mcp';
 import { findNativeBinary, getNativePlatform, NATIVE_PLATFORMS, spawnNativeBinary } from 'bloodwright-core/native';
 import { BrowserPool, reapZombieProfiles, type BrowserLeaseIds, type BrowserPoolOptions, type PoolStatus } from 'bloodwright-core/pool';
-import { defineConfig, expect as fastExpect, request as runnerRequest, runTests, test as fastTest, type APIRequestContext, type Clock, type Page, type Response, type StorageState, type TestInfo } from 'bloodwright-core/runner';
+import { defineConfig, expect as fastExpect, mergeExpects, request as runnerRequest, runTests, test as fastTest, type APIRequestContext, type Clock, type Page, type Response, type StorageState, type TestInfo } from 'bloodwright-core/runner';
 import { chromium as runnerChromium, devices as runnerDevices, type APIResponse, type AttachedBrowser, type DeviceDescriptor, type FrameLocator, type RouteFetchOptions, type RouteFulfillOptions } from 'bloodwright-core/runner';
 import { ActionError, SessionManager, type ActionStatus, type SessionSnapshot } from 'bloodwright-core/session';
 import { diffSnapshots, formatAriaTree, parseRef } from 'bloodwright-core/snapshot';
@@ -237,6 +237,16 @@ fastTest.describe('lightweight runner types', () => {
     await fastExpect(target).toHaveCSS('color', /rgb/);
     await fastExpect.poll(() => ready, { timeout: 1 }).not.toBeNull();
     fastExpect({ id, width }).toMatchObject({ id });
+    const custom = mergeExpects(fastExpect.extend({
+      toBeTen(actual: number, slack: number) { return { pass: Math.abs(actual - 10) <= slack, message: () => this.utils.printReceived(actual) }; },
+    }));
+    custom(10, 'ten').not.toBeTen(0);
+    await custom.poll(() => 10, { intervals: [1] }).toBeTen(0);
+    await fastExpect(Promise.resolve([id])).resolves.toContainEqual(fastExpect.any(String));
+    await fastExpect(Promise.reject(new Error(id))).rejects.toThrowError(id);
+    fastExpect.soft.configure({ timeout: 1 })({ id }).toEqual(fastExpect.not.objectContaining({ width }));
+    // @ts-expect-error A string is not a number.
+    custom('10').toBeTen(0);
     fastExpect(ready).toBeGreaterThan(0);
     fastExpect(ready).toBeGreaterThanOrEqual(1n);
     await fastExpect.poll(() => ready).toBeGreaterThanOrEqual(1);

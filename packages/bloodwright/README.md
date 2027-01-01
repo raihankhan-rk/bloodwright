@@ -156,7 +156,8 @@ The supported subset includes:
 - Context state: `cookies()`, `addCookies()`, `clearPermissions()`, `setExtraHTTPHeaders()`, `setHTTPCredentials()`, `setDefaultTimeout()` and `setDefaultNavigationTimeout()` work as in Playwright.
 - Clock: `page.clock.install`, `fastForward`, `runFor`, `pauseAt`, `resume`, `setFixedTime`, and `setSystemTime`. The fake clock persists across page navigations.
 - Locator: `hover`, `focus`, `evaluate`, `boundingBox`, `pressSequentially`, `all`, and `setInputFiles`, alongside the actions and queries declared in the package types.
-- Matchers: `toBeNull`, `toBeGreaterThan`, `toBeGreaterThanOrEqual`, `toBeLessThan`, `toMatchObject`, `toBeAttached`, `toBeFocused`, `toBeInViewport`, `toHaveCSS`, `expect(callback).toPass`, and `expect.poll`, among others.
+- Value assertions: every Playwright value matcher and asymmetric matcher, `not`, `resolves`, `rejects`, `expect.soft`, `expect.poll`, `expect.extend`, `expect.configure`, `expect(callback).toPass`, custom messages, and `mergeExpects`, with Playwright's comparison rules and failure messages. Snapshot and screenshot matchers are not included.
+- Locator and page assertions: `toBeAttached`, `toBeFocused`, `toBeInViewport`, `toHaveCSS`, and the others declared in the package types.
 - TypeScript: `enum` and `const enum` declarations work in specs and imported TypeScript modules without extra Node flags.
 
 `page.viewportSize()` synchronously returns the configured `{ width, height }` (1280 × 720 by default). With `test.use({ viewport: null })` it returns `null` until you call `page.setViewportSize()`. It takes no arguments and does not measure the browser window.
@@ -195,7 +196,7 @@ The lightweight export supports `chromium.connectOverCDP(endpoint, { timeout })`
 
 Pass `--grep <pattern>` (`-g`) to run only tests whose describe and test titles match. A plain pattern is a case-insensitive regular expression; `/pattern/flags` uses the given flags. Pass `--durations` to print every result with its duration.
 
-The runner looks for `playwright.config.{ts,mts,js,mjs,cjs}` in the current directory. Pass `--config <path>` (`-c`) to use a different file or directory. A config can use `defineConfig` from `@playwright/test` or `bloodwright-core/runner`. Supported options are `testDir`, `testMatch`, `testIgnore`, `timeout`, `expect.timeout`, `workers` (number or percentage), `retries`, `grep`, `grepInvert`, `forbidOnly`, `fullyParallel`, `use`, `webServer`, and `projects`. Use `--project <name>` to select a project (repeat it to select multiple projects). Project and test-level `use` settings override the top-level defaults; explicit CLI launch flags take precedence.
+The runner looks for `playwright.config.{ts,mts,js,mjs,cjs}` in the current directory. Pass `--config <path>` (`-c`) to use a different file or directory. A config can use `defineConfig` from `@playwright/test` or `bloodwright-core/runner`. Supported options are `testDir`, `testMatch`, `testIgnore`, `timeout`, `expect.timeout`, `expect.toPass`, `workers` (number or percentage), `retries`, `grep`, `grepInvert`, `forbidOnly`, `fullyParallel`, `use`, `webServer`, and `projects`. Use `--project <name>` to select a project (repeat it to select multiple projects). Project and test-level `use` settings override the top-level defaults; explicit CLI launch flags take precedence.
 
 The programmatic `runTests()` entry point supports one run per process. Start a new process for each run so imported setup modules execute again.
 

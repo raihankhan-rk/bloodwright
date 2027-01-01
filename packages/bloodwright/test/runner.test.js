@@ -64,7 +64,7 @@ test('runner stringContaining matches strings inside equality and object subsets
   expect(42).not.toEqual(expect.stringContaining(''));
   assert.throws(() => expect(['unrelated']).toEqual([table]), /toEqual/);
   assert.throws(() => expect({ message: 42 }).toMatchObject({ message: table }), /toMatchObject/);
-  assert.throws(() => expect.stringContaining(/text/), TypeError);
+  assert.throws(() => expect.stringContaining(/text/), /Expected is not a string/);
 });
 
 test('runner arrayContaining matches an unordered subset with nested matchers', () => {
@@ -89,18 +89,16 @@ test('toHaveProperty checks nested paths and optional values', async () => {
   expect(value).toHaveProperty(['data', 'items', '0', 'tags', '0'], 'a');
   expect(value).toHaveProperty('data.items[0]', { id: 1, tags: ['a'] });
   expect([{ id: 1 }]).toHaveProperty('[0].id', 1);
-  expect(value).toHaveProperty('data["a.b"]["c\\"d"]', 2);
   expect(value).toHaveProperty(["data", "a.b", 'c"d'], 2);
   expect(value).not.toHaveProperty('missing');
   expect(value).not.toHaveProperty('data.items[1]');
   expect(value).not.toHaveProperty('ok', false);
-  expect(null).not.toHaveProperty('ok');
-  expect(null).not.toHaveProperty([]);
-  expect(value).not.toHaveProperty([]);
+  assert.throws(() => expect(null).not.toHaveProperty('ok'), /must not be null nor undefined/);
+  assert.throws(() => expect(value).not.toHaveProperty([]), /must not be an empty array/);
   assert.throws(() => expect(value).toHaveProperty('ok', undefined), /toHaveProperty/);
   assert.throws(() => expect(value).toHaveProperty('ok', false), /toHaveProperty/);
-  assert.throws(() => expect(value).not.toHaveProperty('ok', true), /not toHaveProperty/);
-  assert.throws(() => expect(value).toHaveProperty(null), TypeError);
+  assert.throws(() => expect(value).not.toHaveProperty('ok', true), /not\.toHaveProperty/);
+  assert.throws(() => expect(value).toHaveProperty(null), /path must be a string or array/);
   await expect.poll(() => value, { timeout: 50 }).toHaveProperty('data.items[0].id', 1);
 });
 test('runner resolves extensionless spec imports and runs nested steps', async (t) => {
@@ -526,7 +524,7 @@ test('runner TodoMVC locator actions, accessible names and assertions', live, as
       await page.evaluate(() => setTimeout(() => { document.querySelector('li').textContent = 'Changed'; }, 40));
       await expect(list).toMatchAriaSnapshot('- listitem: "Changed"');
       await assert.rejects(expect(list).toMatchAriaSnapshot('- listitem: "Missing"', { timeout: 40 }), /toMatchAriaSnapshot/);
-      assert.throws(() => expect(list).toMatchAriaSnapshot('invalid: template'), /Invalid ARIA snapshot/);
+      await assert.rejects(expect(list).toMatchAriaSnapshot('invalid: template'), /Invalid ARIA snapshot/);
     });
   `);
   assert.match((await run(path, '--executable-path', executablePath)).stdout, /1 passed, 0 failed, 0 skipped/);

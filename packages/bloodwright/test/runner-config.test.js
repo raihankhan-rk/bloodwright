@@ -62,8 +62,8 @@ test('config settings that could change a result are rejected, and output settin
     webServer: server, workers: 1 })) {
     assert.throws(() => load({ projects: [{ [key]: value }] }), new RegExp('settings: project\\.' + key + '\\.'));
   }
-  assert.throws(() => load({ expect: { toPass: { timeout: 1 } }, webServer: { ...server, ignoreHTTPSErrors: true } }),
-    /settings: expect\.toPass, webServer\.ignoreHTTPSErrors\./);
+  assert.throws(() => load({ expect: { toMatchAriaSnapshot: { children: 'equal' } }, webServer: { ...server, ignoreHTTPSErrors: true } }),
+    /settings: expect\.toMatchAriaSnapshot, webServer\.ignoreHTTPSErrors\./);
   assert.equal(warn.mock.callCount(), 0);
 
   load({ repeatEach: 1, maxFailures: 0, shard: null, failOnFlakyTests: false, tag: [], quiet: false, projects: [{ dependencies: [] }] });
@@ -537,7 +537,7 @@ test('config discovery loads TypeScript, filters tests and applies project, fixt
         expect(await page.evaluate(() => matchMedia('(prefers-color-scheme: dark)').matches)).toBe(true);
         expect(await page.evaluate(() => matchMedia('(prefers-reduced-motion: reduce)').matches)).toBe(true);
         expect(await page.evaluate(() => localStorage.getItem('role'))).toBe('config');
-        await assert.rejects(expect.poll(() => 0).toBe(1), /Expected polled/);
+        await assert.rejects(expect.poll(() => 0).toBe(1), /Timeout \\d+ms exceeded/);
         expect(info.retry).toBe(1);
       });
       test('smoke independent', ({}, info) => expect(info.retry).toBe(0));

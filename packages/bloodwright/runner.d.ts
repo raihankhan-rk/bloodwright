@@ -21,6 +21,7 @@ interface MouseOptions { button?: MouseButton; clickCount?: number }
 interface LocatorPointerOptions extends Timed {
   modifiers?: readonly ('Alt' | 'Control' | 'ControlOrMeta' | 'Meta' | 'Shift')[];
   position?: { x: number; y: number };
+  trial?: boolean;
 }
 interface Mouse {
   move(x: number, y: number, options?: { steps?: number }): Promise<void>;
@@ -315,33 +316,43 @@ export class FrameLocator implements Finders {
   owner(): Locator;
 }
 
-interface Assertions {
-  readonly not: this;
-  toBe(value: unknown): void;
-  toEqual(value: unknown): void;
-  toContain(value: unknown): void;
-  toBeTruthy(): void;
-  toBeFalsy(): void;
-  toMatch(value: Text): void;
-  toHaveLength(length: number): void;
-  toHaveProperty(keyPath: string | readonly string[], value?: unknown): void;
-  toBeNull(): void;
-  toBeDefined(): void;
-  toBeUndefined(): void;
-  toBeNaN(): void;
-  toBeInstanceOf(value: Function): void;
-  toStrictEqual(value: unknown): void;
-  toBeGreaterThan(value: number | bigint): void;
-  toBeGreaterThanOrEqual(value: number | bigint): void;
-  toBeLessThan(value: number | bigint): void;
-  toBeLessThanOrEqual(value: number | bigint): void;
-  toBeCloseTo(expected: number, numDigits?: number): void;
-  toThrow(expected?: string | RegExp | Error | Function): void;
-  toMatchObject(value: object): void;
+interface AsymmetricMatcher { asymmetricMatch(actual: unknown): boolean }
+interface AsymmetricMatchers {
+  any(sample: unknown): AsymmetricMatcher;
+  anything(): AsymmetricMatcher;
+  arrayContaining(sample: readonly unknown[]): AsymmetricMatcher;
+  arrayOf(sample: unknown): AsymmetricMatcher;
+  closeTo(sample: number, precision?: number): AsymmetricMatcher;
+  objectContaining(sample: object): AsymmetricMatcher;
+  stringContaining(sample: string): AsymmetricMatcher;
+  stringMatching(sample: Text): AsymmetricMatcher;
 }
-type PollAssertions = { [Key in Exclude<keyof Assertions, 'not'>]: (...args: Parameters<Assertions[Key]>) => Promise<void> }
-  & { readonly not: PollAssertions };
-interface LocatorAssertions extends Assertions {
+interface GenericAssertions<R> {
+  toBe(value: unknown): R;
+  toBeCloseTo(expected: number, numDigits?: number): R;
+  toBeDefined(): R;
+  toBeFalsy(): R;
+  toBeGreaterThan(value: number | bigint): R;
+  toBeGreaterThanOrEqual(value: number | bigint): R;
+  toBeInstanceOf(value: Function): R;
+  toBeLessThan(value: number | bigint): R;
+  toBeLessThanOrEqual(value: number | bigint): R;
+  toBeNaN(): R;
+  toBeNull(): R;
+  toBeTruthy(): R;
+  toBeUndefined(): R;
+  toContain(value: unknown): R;
+  toContainEqual(value: unknown): R;
+  toEqual(value: unknown): R;
+  toHaveLength(length: number): R;
+  toHaveProperty(keyPath: string | readonly string[], value?: unknown): R;
+  toMatch(value: Text): R;
+  toMatchObject(value: object): R;
+  toStrictEqual(value: unknown): R;
+  toThrow(expected?: unknown): R;
+  toThrowError(expected?: unknown): R;
+}
+interface LocatorAssertions {
   toBeAttached(options?: Timed & { attached?: boolean }): Promise<void>;
   toBeVisible(options?: Timed): Promise<void>;
   toBeHidden(options?: Timed): Promise<void>;
@@ -361,22 +372,65 @@ interface LocatorAssertions extends Assertions {
   toBeInViewport(options?: Timed & { ratio?: number }): Promise<void>;
   toHaveCSS(name: string, value: Text, options?: Timed): Promise<void>;
 }
-interface PageAssertions extends Assertions {
+interface PageAssertions {
   toHaveTitle(title: Text, options?: Timed): Promise<void>;
   toHaveURL(url: Text, options?: Timed): Promise<void>;
 }
-interface CallbackAssertions extends Assertions {
+interface FunctionAssertions {
   toPass(options?: Timed & { intervals?: readonly number[] }): Promise<void>;
 }
-export function expect(actual: Locator): LocatorAssertions;
-export function expect(actual: Page): PageAssertions;
-export function expect(actual: () => unknown): CallbackAssertions;
-export function expect(actual: unknown): Assertions;
-export namespace expect {
-  function poll(probe: () => unknown, options?: { timeout?: number; message?: string }): PollAssertions;
-  function stringContaining(value: string): { asymmetricMatch(actual: unknown): boolean };
-  function arrayContaining(value: readonly unknown[]): { asymmetricMatch(actual: unknown): boolean };
+type BasicAssertions<R> = Pick<GenericAssertions<R>, 'toBe' | 'toBeDefined' | 'toBeFalsy' | 'toBeNull' | 'toBeTruthy' | 'toBeUndefined'>;
+type SpecificAssertions<R, T> = T extends Page ? PageAssertions & BasicAssertions<R>
+  : T extends Locator ? LocatorAssertions & BasicAssertions<R>
+  : GenericAssertions<R> & (T extends Function ? FunctionAssertions : {});
+type IfAny<T, Yes, No> = 0 extends (1 & T) ? Yes : No;
+type CustomAssertion<F, R> = F extends (first: any, ...args: infer Rest) => infer Result
+  ? (...args: Rest) => Result extends PromiseLike<unknown> ? Promise<void> : R : never;
+type CustomAssertions<Custom, R, T> = {
+  [Key in keyof Custom as Custom[Key] extends (actual: T, ...rest: any[]) => any ? Key : never]: CustomAssertion<Custom[Key], R>;
+};
+type BoundAssertions<R, T, Custom> = {
+  readonly not: BoundAssertions<R, T, Custom>;
+  readonly resolves: BoundAssertions<Promise<void>, Awaited<T>, Custom>;
+  readonly rejects: BoundAssertions<Promise<void>, any, Custom>;
+} & IfAny<T, PageAssertions & LocatorAssertions & FunctionAssertions & GenericAssertions<R> & CustomAssertions<Custom, R, any>,
+  SpecificAssertions<R, T> & CustomAssertions<Custom, R, T>>;
+type PollAssertions<T, Custom> = { readonly not: PollAssertions<T, Custom> }
+  & GenericAssertions<Promise<void>> & CustomAssertions<Custom, Promise<void>, T>;
+
+type MatcherHintColor = (text: string) => string;
+export interface MatcherHintOptions {
+  comment?: string; expectedColor?: MatcherHintColor; isDirectExpectCall?: boolean; isNot?: boolean; promise?: string;
+  receivedColor?: MatcherHintColor; secondArgument?: string; secondArgumentColor?: MatcherHintColor;
 }
+export interface ExpectMatcherUtils {
+  matcherHint(matcherName: string, received: unknown, expected: unknown, options?: MatcherHintOptions): string;
+  printDiffOrStringify(expected: unknown, received: unknown, expectedLabel: string, receivedLabel: string, expand: boolean): string;
+  printExpected(value: unknown): string;
+  printReceived(value: unknown): string;
+  printWithType<T>(name: string, value: T, print: (value: T) => string): string;
+  diff(a: unknown, b: unknown): string | null;
+  stringify(value: unknown, maxDepth?: number, maxWidth?: number): string;
+}
+export interface ExpectMatcherState {
+  isNot: boolean; promise: 'rejects' | 'resolves' | ''; utils: ExpectMatcherUtils; timeout: number;
+}
+export interface MatcherReturnType {
+  message: () => string; pass: boolean; name?: string; expected?: unknown; actual?: any; log?: string[]; timeout?: number;
+}
+type CustomMatcher = (this: ExpectMatcherState, actual: any, ...args: any[]) => MatcherReturnType | Promise<MatcherReturnType>;
+export interface Expect<Custom = {}> extends AsymmetricMatchers {
+  <T = unknown>(actual: T, messageOrOptions?: string | { message?: string }): BoundAssertions<void, T, Custom>;
+  readonly soft: Expect<Custom>;
+  readonly not: Omit<AsymmetricMatchers, 'any' | 'anything'>;
+  poll<T = unknown>(probe: () => T | Promise<T>, messageOrOptions?: string | { message?: string; timeout?: number; intervals?: readonly number[] }): PollAssertions<T, Custom>;
+  extend<More extends Record<string, CustomMatcher>>(matchers: More): Expect<Custom & More>;
+  configure(configuration: { message?: string; timeout?: number; soft?: boolean }): Expect<Custom>;
+  getState(): unknown;
+}
+export const expect: Expect;
+type MergedMatchers<List> = List extends [Expect<infer Custom>, ...infer Rest] ? Custom & MergedMatchers<Rest> : {};
+export function mergeExpects<List extends any[]>(...expects: List): Expect<MergedMatchers<List>>;
 
 export interface TestInfo {
   workerIndex: number;
@@ -584,7 +638,7 @@ export type RunnerWebServer = {
   command: string; cwd?: string; env?: Record<string, string>; timeout?: number; reuseExistingServer?: boolean;
 } & ({ url: string; port?: never } | { port: number; url?: never });
 export interface RunnerConfig extends RunnerProject {
-  expect?: Timed;
+  expect?: Timed & { toPass?: Timed & { intervals?: readonly number[] } };
   workers?: number | `${number}%`;
   forbidOnly?: boolean;
   webServer?: RunnerWebServer | RunnerWebServer[];

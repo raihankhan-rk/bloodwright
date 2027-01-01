@@ -1127,7 +1127,7 @@ export const chromium = {
     if (!endpoint) throw new Error('options.wsEndpoint is required');
     const { headers, slowMo, timeout } = options;
     const client = await openConnection(endpoint, { headers, timeout },
-      'The server did not answer. bloodwright connects to browsers that bloodwright shares, not to a Playwright server');
+      'chromium.connect() can only use a browser shared by bloodwright\'s launchServer() or browser.bind(). Playwright servers are not supported');
     return attachedBrowser(client, { launched: defined({ slowMo }) });
   },
   async connectOverCDP(endpoint, options = {}) {

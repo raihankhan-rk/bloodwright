@@ -1189,8 +1189,11 @@ async function launchClient(options, { profile, startupPage } = {}) {
   const signal = AbortSignal.any([runtime.getStore()?.signal, worker?.controller.signal].filter(Boolean));
   const launch = { ...launchSettings({ launchOptions: settings }), engine: settings.engine, headless: settings.headless, ...defined({ profile }) };
   if (startupPage) launch.args = [...launch.args ?? [], 'about:blank'];
-  return { client: logProtocol(await launchDirect(launch, signal), settings.logger), settings };
+  return { client: logProtocol(await openOutside(launch, signal), settings.logger), settings };
 }
+
+/** Opens a browser outside the running test or hook, because later events, such as popups, would stop with it. */
+const openOutside = (options, signal) => runtime.exit(() => launchDirect(options, signal));
 
 async function openConnection(endpoint, options, silent) {
   const timeout = operationTimeout(options.timeout);
@@ -1202,7 +1205,7 @@ async function openConnection(endpoint, options, silent) {
   let probing = false;
   const abort = () => { void client.close(); };
   try {
-    client = await launchDirect({ cdpUrl: endpoint, timeout: baseTimeout && Math.max(baseTimeout, timeout), headers: options.headers }, signal);
+    client = await openOutside({ cdpUrl: endpoint, timeout: baseTimeout && Math.max(baseTimeout, timeout), headers: options.headers }, signal);
     signal.throwIfAborted();
     signal.addEventListener('abort', abort, { once: true });
     probing = true;

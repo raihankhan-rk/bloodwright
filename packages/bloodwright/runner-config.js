@@ -15,7 +15,7 @@ import { defined } from './runner-options.js';
 import { reporterNames } from './runner-reporter.js';
 import { normalizeRetries } from './runner-suite.js';
 
-const names = ['ts', 'mts', 'js', 'mjs', 'cjs'].map(ext => 'playwright.config.' + ext);
+const names = ['ts', 'js', 'mts', 'mjs', 'cts', 'cjs'].map(ext => 'playwright.config.' + ext);
 // The Playwright Test version whose behavior the runner follows, reported as `testInfo.config.version`.
 const playwrightVersion = '1.66.1';
 export const assertions = new AsyncLocalStorage();
@@ -59,6 +59,8 @@ export async function loadConfig(explicit, { tsconfig } = {}) {
   let config = await import(url.href);
   for (let depth = 0; depth < 2 && config && typeof config === 'object' && 'default' in config; depth++) config = config.default;
   if (!config || typeof config !== 'object' || Array.isArray(config)) throw new TypeError('Playwright config must export an object');
+  if (config.tsconfig !== undefined && typeof config.tsconfig !== 'string') throw new Error(path + ': config.tsconfig must be a string');
+  if (config.tsconfig !== undefined && !existsSync(resolve(path, '..', config.tsconfig))) throw new Error(path + ': config.tsconfig does not exist');
   return { config, root: dirname(path), path, configured: true };
 }
 

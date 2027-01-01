@@ -53,9 +53,6 @@ test('a single webServer port supplies the default baseURL', () => {
 
 test('config settings that could change a result are rejected, and output settings are named', () => {
   const server = { command: 'node server.js', port: 5173 };
-  for (const [key, value] of Object.entries({ build: { external: ['**/*.js'] }, tsconfig: './tsconfig.json' })) {
-    assert.throws(() => load({ [key]: value }), new RegExp('does not support these config settings: ' + key + '\\.'));
-  }
   assert.throws(() => load({ expect: { toMatchAriaSnapshot: { children: 'equal' } }, webServer: { ...server, ignoreHTTPSErrors: true } }),
     /settings: webServer\.ignoreHTTPSErrors\./);
   assert.deepEqual(load({ repeatEach: 1, maxFailures: 0, shard: null, failOnFlakyTests: false, tag: [], quiet: false, projects: [{ dependencies: [] }] }), []);

@@ -224,6 +224,7 @@
     "@babel/plugin-proposal-explicit-resource-management": "7.27.4",
     "@babel/plugin-syntax-import-attributes": "7.29.17",
     "@babel/plugin-transform-class-properties": "7.29.17",
+    "@babel/plugin-transform-class-static-block": "7.29.17",
     "@babel/plugin-transform-modules-commonjs": "7.29.17",
     "@babel/plugin-transform-private-methods": "7.29.17",
     "@babel/plugin-transform-react-jsx": "7.29.17",

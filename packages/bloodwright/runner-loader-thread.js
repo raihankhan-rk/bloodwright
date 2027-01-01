@@ -1,5 +1,5 @@
 /* Runs the loader in Node's hooks thread, for versions without `module.registerHooks()`. */
-import { importEdges, loadModule, recordImport, redirect, setUpLoader } from './runner-loader.js';
+import { importEdges, loadImport, recordImport, redirect, setUpLoader } from './runner-loader.js';
 
 export function initialize({ port }) {
   port.on('message', ({ settings, edges }) => {
@@ -14,9 +14,4 @@ export async function resolve(specifier, context, nextResolve) {
   return result;
 }
 
-export async function load(url, context, nextLoad) {
-  const loaded = loadModule(url);
-  // Without a source, Node loads CommonJS through `require()`, which the main thread hooks.
-  if (loaded?.format === 'commonjs') return { format: 'commonjs', source: null, shortCircuit: true };
-  return loaded ?? nextLoad(url, context);
-}
+export const load = async (url, context, nextLoad) => loadImport(url) ?? nextLoad(url, context);

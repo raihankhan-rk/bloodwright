@@ -40,7 +40,8 @@ import { canIgnoreUse, checkChoices, checkContextOptions, checkFileLaunchOptions
 import { watchTargets } from './runner-targets.js';
 import { applyLoaderSettings, assertions, decodeConfig, encodeConfig, loadConfig, resolveConfig, startWebServers, workerConfig } from './runner-config.js';
 import { changedFiles } from './runner-git-info.js';
-import { configureLoader, filesAffectedBy } from './runner-loader.js';
+import { configureLoader, filesAffectedBy, provideTestPackage } from './runner-loader.js';
+import * as testPackage from './runner.js';
 import { Dispatcher } from './runner-dispatcher.js';
 import { createFileFinder, filterProjects, loadTestList, locationFilters, projectClosure, projectPhases, setupsOf } from './runner-projects.js';
 import { createMergeReporters, createReporters, isReporting, readLastFailed, writeLastRun } from './runner-reporter.js';
@@ -2451,4 +2452,5 @@ async function run(paths, { config: configPath, list = false, lastFailed, lastFa
   return { ...result, ...(state.error && { error: state.error }) };
 }
 
+provideTestPackage(testPackage);
 if (process.send && process.argv[2] === workerFlag && process.argv[1] === fileURLToPath(import.meta.url)) void workerMain();

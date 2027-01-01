@@ -5,7 +5,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { MessageChannel } from 'node:worker_threads';
 import { once } from 'node:events';
 import { fileMatcher } from './runner-glob.js';
-import { transform } from './runner-transform.js';
+import { needsModule, transform } from './runner-transform.js';
 import { closestTsconfig, readTsconfig } from './runner-tsconfig.js';
 
 const runner = new URL('./runner.js', import.meta.url).href;
@@ -17,6 +17,7 @@ const scripts = new Set(['', '.ts', '.tsx', '.js', '.jsx', '.mjs', '.mts', '.cjs
 const nodeModules = sep + 'node_modules' + sep;
 
 let active = false;
+let required;
 let isExternal = () => false;
 let singleTsconfig;
 const importedBy = new Map();
@@ -24,6 +25,9 @@ const importedBy = new Map();
 const belongsToNodeModules = path => path.includes(nodeModules) || path.startsWith(packageRoot) && /\.m?js$/.test(path);
 const isProjectFile = path => !belongsToNodeModules(path) && !isExternal(path);
 const tsconfigsOf = path => singleTsconfig ?? closestTsconfig(dirname(path));
+
+/** Sets what `require('@playwright/test')` returns, which then needs no support for ES modules in `require()`. */
+export function provideTestPackage(exported) { required = { ...exported, __esModule: true }; }
 
 /** Applies settings that `configureLoader` sent. */
 export function setUpLoader(settings) {
@@ -90,6 +94,7 @@ function findMapped({ base, paths }, specifier) {
 function findImport(specifier, parent) {
   if (specifier.startsWith('node:') || builtins.has(specifier) || !isProjectFile(parent)) return undefined;
   if (/^\.\.?(?:\/|$)/.test(specifier)) return findModule(resolvePath(dirname(parent), specifier));
+  if (specifier.startsWith('file:')) return findModule(fileURLToPath(specifier));
   const isTyped = /\.tsx?$/.test(parent);
   for (const tsconfig of tsconfigsOf(parent)) {
     const file = (isTyped || tsconfig.allowJs) && findMapped(tsconfig, specifier);
@@ -134,42 +139,68 @@ function isModuleFolder(folder) {
 const isModuleFile = path => /\.m[jt]s$/.test(path) || !/\.c[jt]s$/.test(path) && isModuleFolder(dirname(path));
 
 /** The module to run for a project file, or undefined when Node should load it. */
-export function loadModule(url) {
+export function loadModule(url, mayBeModule = true) {
   if (!active || !url.startsWith('file:')) return undefined;
   const path = fileURLToPath(url);
   const extension = extname(path);
   if (styles.has(extension) && isProjectFile(path)) return { format: 'commonjs', source: '', shortCircuit: true };
   if (!scripts.has(extension) || !isProjectFile(path)) return undefined;
-  const isModule = isModuleFile(path);
-  const source = transform({ source: readFileSync(path, 'utf8'), path, url, isModule, tsconfigs: tsconfigsOf(path) });
-  return source === undefined ? undefined : { format: isModule ? 'module' : 'commonjs', source, shortCircuit: true };
+  const original = readFileSync(path, 'utf8');
+  const isModule = needsModule(original) ? !/\.c[jt]s$/.test(path) : mayBeModule && isModuleFile(path);
+  const source = transform({ source: original, path, url, isModule, tsconfigs: tsconfigsOf(path) });
+  if (source === undefined && isModule === isModuleFile(path)) return undefined;
+  return { format: isModule ? 'module' : 'commonjs', source: source ?? original, shortCircuit: true };
 }
 
 function resolve(specifier, context, nextResolve) {
-  const url = redirect(specifier, context.parentURL);
-  if (url === runner) return { url, format: 'module', shortCircuit: true };
-  const result = nextResolve(url && !context.conditions.includes('import') ? fileURLToPath(url) : url ?? specifier, context);
+  if (!context.conditions.includes('import')) return nextResolve(specifier, context);
+  const result = nextResolve(redirect(specifier, context.parentURL) ?? specifier, context);
   recordImport(result.url, context.parentURL);
   return result;
 }
-const load = (url, context, nextLoad) => loadModule(url) ?? nextLoad(url, context);
 
-/** Hooks `require()` on Node versions whose module hooks cover only `import`. */
+/**
+ * Gets an imported CommonJS file through `require()`, which `hookRequire` covers in every Node version. Node may have
+ * cached the importing module for it.
+ */
+const requireImported = `const { _cache, createRequire } = require('node:module');
+if (_cache[__filename] === module) delete _cache[__filename];
+return module.exports = createRequire(__filename)(__filename);
+`;
+
+/** The module to import. Node finds the named exports of CommonJS in the source, so that follows the `require()` call. */
+export function loadImport(url) {
+  const loaded = loadModule(url);
+  return loaded?.format === 'commonjs' ? { ...loaded, source: requireImported + loaded.source } : loaded;
+}
+const load = (url, context, nextLoad) => context.conditions.includes('import') && loadImport(url) || nextLoad(url, context);
+
+/** Hooks `require()`. What `module.registerHooks()` does for it differs between Node versions. */
 function hookRequire() {
+  const resolved = new Map();
   const resolveFilename = nodeModule._resolveFilename;
   nodeModule._resolveFilename = function (specifier, parent, ...rest) {
     const parentURL = parent?.filename && pathToFileURL(parent.filename).href;
     const url = redirect(specifier, parentURL);
     const path = resolveFilename.call(this, url ? fileURLToPath(url) : specifier, parent, ...rest);
-    if (isAbsolute(path)) recordImport(pathToFileURL(path).href, parentURL);
+    if (isAbsolute(path) && parentURL) resolved.set(dirname(parent.filename) + '\0' + specifier, pathToFileURL(path).href);
     return path;
+  };
+  // Node resolves a specifier once for all files of a folder, but each of them imports it.
+  const loadRequired = nodeModule._load;
+  nodeModule._load = function (specifier, parent, ...rest) {
+    if (active && testPackages.has(specifier)) return required;
+    const exported = loadRequired.call(this, specifier, parent, ...rest);
+    if (parent?.filename) recordImport(resolved.get(dirname(parent.filename) + '\0' + specifier), pathToFileURL(parent.filename).href);
+    return exported;
   };
   const extensions = nodeModule._extensions;
   const original = extensions['.js'];
   for (const extension of [...scripts, ...styles].filter(Boolean)) {
     const next = extensions[extension] ?? original;
     extensions[extension] = (module, path) => {
-      const loaded = loadModule(pathToFileURL(path).href);
+      // Without `module.registerHooks()`, the imports of a required ES module would skip this loader.
+      const loaded = loadModule(pathToFileURL(path).href, Boolean(nodeModule.registerHooks));
       return loaded ? module._compile(loaded.source, path, loaded.format) : next(module, path);
     };
   }
@@ -195,12 +226,12 @@ export async function configureLoader(settings) {
     isInstalled = true;
     // Transformed code moves lines, so locations need its source map.
     nodeModule.setSourceMapsSupport?.(true, { nodeModules: false, generatedCode: false });
+    hookRequire();
     if (nodeModule.registerHooks) nodeModule.registerHooks({ resolve, load });
     else {
       const channel = new MessageChannel();
       port = channel.port1;
       nodeModule.register('./runner-loader-thread.js', import.meta.url, { data: { port: channel.port2 }, transferList: [channel.port2] });
-      hookRequire();
     }
   }
   setUpLoader(settings);

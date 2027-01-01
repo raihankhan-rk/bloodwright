@@ -58,6 +58,7 @@ async function runProject(t, tool, files, { config, args, env, outputs, isBare }
     ...Object.fromEntries(Object.entries(files).map(([name, source]) => [name, !isBare && /\.[jt]s$/.test(name) ? header + source : source])),
   };
   for (const [name, source] of Object.entries(sources)) {
+    if (source === undefined) continue;
     await mkdir(dirname(join(root, name)), { recursive: true });
     await writeFile(join(root, name), source);
   }

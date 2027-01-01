@@ -73,3 +73,31 @@ parity('files that build.external leaves alone', {
   'a.spec.ts': base + `import { source } from './vendor/lib'; import { kind } from './plain'; test('x', () => log(source + kind));`,
 }, { config: `{ build: { external: ['**/vendor/**'] } }` });
 
+
+// The config makes a commit, then changes files, so that each tool runs in its own repository.
+const repository = `import { execFileSync } from 'node:child_process'; import { appendFileSync, existsSync, writeFileSync } from 'node:fs';
+const git = (...args: string[]) => execFileSync('git', ['-c', 'user.name=a', '-c', 'user.email=a@example.com', ...args], { stdio: 'pipe' });
+if (!existsSync('.git')) {
+  writeFileSync('.gitignore', 'node_modules\\nlog.txt\\ntest-results\\n'); git('init', '-q'); git('add', '-A'); git('commit', '-qm', 'first');
+  for (const file of CHANGED) appendFileSync(file, '\\n');
+}
+export default { workers: 1, projects: [{ name: 'setup', testMatch: 'setup.ts' }, { name: 'main', dependencies: ['setup'] }] };`;
+const logging = (name, imports = '') => base + imports + `test('${name}', () => log('${name}'));`;
+for (const [title, changed, args, options] of [
+  ['through the files that they import', ['deep.ts'], ['--only-changed'], { log: ['setup', 'a', 'c'] }],
+  ['that are new or changed themselves', ['b.spec.ts', 'new.spec.ts'], ['--only-changed=HEAD'], {}],
+  ['when nothing changed', [], ['--only-changed'], { code: undefined, mayBeEmpty: true }],
+  ['against an unknown commit', [], ['--only-changed=missing'], { code: 1, mayBeEmpty: true }],
+]) for (const [kind, manifest] of [['ES module', modulePackage], ['CommonJS', commonPackage]]) {
+  parity('--only-changed runs the tests ' + title + ' in ' + kind + ' files', {
+    'package.json': manifest, 'playwright.config.ts': repository.replace('CHANGED', JSON.stringify(changed)), 'setup.ts': logging('setup'),
+    'deep.ts': 'export const deep = 1;', 'helper.ts': `export { deep } from './deep';`,
+    'a.spec.ts': logging('a', `import { deep } from './helper'; log.length + deep;\n`), 'b.spec.ts': logging('b'),
+    'c.spec.ts': logging('c', `import * as all from './deep'; all.deep;\n`),
+  }, { args, ...options });
+}
+
+parity('a playwright.config.cts', {
+  'package.json': modulePackage, 'playwright.config.ts': undefined, 'playwright.config.cts': `module.exports = { testMatch: 'only.ts' as string };`,
+  'only.ts': logging('only'), 'a.spec.ts': logging('a'),
+});

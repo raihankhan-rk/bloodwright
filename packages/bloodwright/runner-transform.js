@@ -60,6 +60,9 @@ function stripTypes(source, url) {
   }
 }
 
+/** Whether the code uses what only ES modules can, so that it cannot become CommonJS. */
+export const needsModule = source => /\bimport\.meta\b|^(?:(?:const|let|var)\s[^=\n]*=\s*)?await\b/m.test(source);
+
 const moduleSyntax = /^\s*(?:import\b(?!\s*\()|export\b)|[;}]\s*(?:import\b(?!\s*\()|export\b)|\bimport\.meta\b/m;
 
 /**
@@ -82,7 +85,7 @@ export function transform({ source, path, url, isModule, tsconfigs }) {
   return withBabel(source, path, { isModule, isTyped, useDefineForClassFields, jsx: tsconfigs.find(config => config.jsx)?.jsx });
 }
 
-const cacheFolder = process.env.PWTEST_CACHE_DIR || join(tmpdir(), 'bloodwright-transform-' + (process.getuid?.() ?? userInfo().username));
+const cacheFolder = process.env.PWTEST_CACHE_DIR || join(tmpdir(), 'transform-cache-bloodwright-' + (process.getuid?.() ?? userInfo().username));
 
 function withBabel(source, path, options) {
   const key = createHash('sha1').update(JSON.stringify([version, nodeMajor, path, options, source])).digest('hex');
@@ -119,6 +122,17 @@ const replaceExportAssignment = ({ template }) => ({
   visitor: { TSExportAssignment(path) { path.replaceWith(template('module.exports = ASSIGNMENT;')({ ASSIGNMENT: path.node.expression })); } },
 });
 
+/** Makes a call of an import start at the name of the function, which Node then reports as its location. */
+const mapImportedCallsToStart = () => ({
+  name: 'map-interop-calls-to-callee-start',
+  visitor: {},
+  post(file) {
+    file.path.traverse({ CallExpression({ node: { callee } }) {
+      if (callee.type === 'SequenceExpression' && !callee.loc) callee.expressions.at(-1).loc = null;
+    } });
+  },
+});
+
 function jsxPlugin(jsx) {
   if (jsx?.jsx === 'react') {
     return [require('@babel/plugin-transform-react-jsx'), { throwIfNamespace: false, runtime: 'classic', pragma: jsx.jsxFactory, pragmaFrag: jsx.jsxFragmentFactory }];
@@ -140,12 +154,12 @@ function babelOptions(filename, { isModule, isTyped, useDefineForClassFields, js
       ...isTyped ? [
         stripTypeOnlyFields(useDefineForClassFields),
         [require('@babel/plugin-proposal-decorators'), { version: '2023-05' }],
-        ...useDefineForClassFields ? [] : [require('@babel/plugin-transform-class-properties'), require('@babel/plugin-transform-private-methods')],
+        ...useDefineForClassFields ? [] : [require('@babel/plugin-transform-class-properties'), require('@babel/plugin-transform-class-static-block'), require('@babel/plugin-transform-private-methods')],
         replaceExportAssignment,
         ...nodeMajor < 24 ? [require('@babel/plugin-proposal-explicit-resource-management')] : [],
       ] : [],
       jsxPlugin(jsx),
-      ...isModule ? [] : [require('@babel/plugin-transform-modules-commonjs')],
+      ...isModule ? [] : [require('@babel/plugin-transform-modules-commonjs'), mapImportedCallsToStart],
     ],
     compact: false,
     sourceMaps: 'inline',

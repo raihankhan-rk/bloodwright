@@ -12,7 +12,8 @@ export const closedMessage = reason => reason || 'Target page, context or browse
 
 /**
  * Resolves with the next `event` that satisfies the predicate.
- * `failures` lists `[emitter, event, createError]` for events that end the wait,
+ * `failures` lists `[emitter, event, createError]` for events that end the wait
+ * (an event without an error does not),
  * and `scope` is the running test's own signal.
  */
 export function waitForEvent(emitter, event, { predicate, timeout, signal, scope, failures = [], settled } = {}) {
@@ -37,7 +38,10 @@ export function waitForEvent(emitter, event, { predicate, timeout, signal, scope
     catch (error) { fail(error); }
   });
   for (const [target, name, createError] of failures) {
-    if (target !== emitter || name !== event) listen(target, name, value => fail(createError(value)));
+    if (target !== emitter || name !== event) listen(target, name, value => {
+      const error = createError(value);
+      if (error) fail(error);
+    });
   }
   const abortOn = (source, error) => {
     if (!source || done) return;

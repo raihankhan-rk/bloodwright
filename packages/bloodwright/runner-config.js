@@ -8,7 +8,7 @@ import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 import { deserialize, serialize } from 'node:v8';
-import { operationTimeout, timeoutSignal } from './launcher.js';
+import { groupExitsWithin, operationTimeout, signalProcess, timeoutSignal } from './launcher.js';
 import { devices } from './runner-devices.js';
 import { configureLoader } from './runner-loader.js';
 import { defined } from './runner-options.js';
@@ -294,18 +294,13 @@ export async function startWebServers(servers, root, shutdown) {
         child.once('error', cause => { error = cause; done(); });
         child.once('exit', (code, signal) => { error = new Error('webServer exited with ' + (signal ?? code)); done(); });
       });
-      function kill(signal) {
-        if (!child.pid) return;
-        try {
-          process.kill(-child.pid, signal);
-        } catch (cause) { if (cause.code !== 'ESRCH') throw cause; }
-      }
       let closing;
       const cleanup = () => closing ??= (async () => {
         if (detached) {
-          kill('SIGTERM');
+          signalProcess(child, 'SIGTERM', true);
           await Promise.race([exited, delay(500, undefined, { ref: false })]);
-          kill('SIGKILL');
+          const killError = signalProcess(child, 'SIGKILL', true);
+          if (killError && !await groupExitsWithin(child.pid, 500)) throw killError;
         } else if (child.pid && child.exitCode === null && child.signalCode === null) {
           await new Promise(resolve => {
             execFile('taskkill', ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true }, error => {

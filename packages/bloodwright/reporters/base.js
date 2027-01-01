@@ -69,7 +69,7 @@ export const nonTerminalScreen = {
   ttyHeight: 0,
   resolveFiles: 'rootDir'
 }
-const internalScreen = {
+export const internalScreen = {
   colors: supportedColors,
   isTTY: false,
   ttyWidth: 0,

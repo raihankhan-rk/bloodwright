@@ -148,6 +148,7 @@
     "runner-projects.js",
     "runner-reporter.js",
     "runner-suite.js",
+    "runner-zip.js",
     "runner-devices.js",
     "runner-emulation.js",
     "runner-options.js",

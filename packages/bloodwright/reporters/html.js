@@ -1,8 +1,24 @@
 // Adapted from Playwright 1.66.1 (Apache-2.0). See NOTICE.
+import { createHash } from 'node:crypto';
+import fs from 'node:fs';
+import { createRequire } from 'node:module';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { extensionOf } from '../runner-mime.js';
+import { zip } from '../runner-zip.js';
+import { createTestFilter, filterTests, formatError, formatResultFailure, internalScreen } from './base.js';
+import { codeFrame } from './code-frame.js';
+import { MultiMap, getPackageManagerExecCommand, resolveReporterOutputPath, sanitizeForFilePath, stripAnsiEscapes, supportedColors as colors, toPosixPath } from './utils.js';
+
+// Playwright's report page, as built for its package.
+const appFolder = fileURLToPath(new URL('html-report', import.meta.url));
+const calculateSha1 = data => createHash('sha1').update(data).digest('hex');
+const isCodingAgent = () => !!process.env.CLAUDECODE || !!process.env.COPILOT_CLI;
+const htmlReportOptions = ["always", "never", "on-failure"];
 const isHtmlReportOption = (type) => {
   return htmlReportOptions.includes(type);
 };
-class HtmlReporter {
+export class HtmlReporter {
   constructor(options) {
     this._topLevelErrors = [];
     this._reportConfigs = new Map();
@@ -19,7 +35,7 @@ class HtmlReporter {
     this.config = config;
   }
   onBegin(suite) {
-    const { outputFolder, open: open, attachmentsBaseURL, host, port } = this._resolveOptions();
+    const { outputFolder, open, attachmentsBaseURL, host, port } = this._resolveOptions();
     this._outputFolder = outputFolder;
     this._open = open;
     this._host = host;
@@ -44,7 +60,7 @@ class HtmlReporter {
     this.suite = suite;
   }
   _resolveOptions() {
-    const outputFolder = reportFolderFromEnv() ?? resolveReporterOutputPath("playwright-report", this._options.configDir, this._options.outputFolder);
+    const outputFolder = reportFolderFromEnv() ?? (this._options.outputFolder ? path.resolve(this._options.configDir, this._options.outputFolder) : resolveReporterOutputPath("playwright-report", this._options.configDir));
     return {
       outputFolder,
       open: getHtmlReportOptionProcessEnv() || this._options.open || "on-failure",
@@ -70,12 +86,12 @@ class HtmlReporter {
   }
   async onEnd(result) {
     const projectSuites = this.suite.suites;
-    await removeFolders([this._outputFolder]);
+    await fs.promises.rm(this._outputFolder, { recursive: true, force: true });
     const noSnippets = parseBooleanEnvVar("PLAYWRIGHT_HTML_NO_SNIPPETS") ?? this._options.noSnippets;
     const noCopyPrompt = parseBooleanEnvVar("PLAYWRIGHT_HTML_NO_COPY_PROMPT") ?? this._options.noCopyPrompt;
     const doNotInlineAssets = parseBooleanEnvVar("PLAYWRIGHT_HTML_DO_NOT_INLINE_ASSETS") ?? this._options.doNotInlineAssets ?? false;
     const mergeFiles = parseBooleanEnvVar("PLAYWRIGHT_HTML_MERGE_FILES") ?? this._options.mergeFiles;
-    const builder = new HtmlBuilder(yazl, this.config, this._outputFolder, this._attachmentsBaseURL, doNotInlineAssets, {
+    const builder = new HtmlBuilder(this.config, this._outputFolder, this._attachmentsBaseURL, doNotInlineAssets, {
       title: process.env.PLAYWRIGHT_HTML_TITLE || this._options.title,
       noSnippets,
       noCopyPrompt,
@@ -89,6 +105,7 @@ class HtmlReporter {
     const { ok, singleTestId } = this._buildResult;
     const shouldOpen = !isCodingAgent() && !!process.stdin.isTTY && (this._open === "always" || !ok && this._open === "on-failure");
     if (shouldOpen) {
+      const { showHTMLReport } = await import("./show-report.js");
       await showHTMLReport(this._outputFolder, this._host, this._port, singleTestId);
     } else if (this._options._mode === "test" && !!process.stdin.isTTY) {
       const packageManagerCommand = getPackageManagerExecCommand();
@@ -127,70 +144,14 @@ function parseBooleanEnvVar(name) {
     return true;
   return void 0;
 }
-function standaloneDefaultFolder() {
-  return reportFolderFromEnv() ?? resolveReporterOutputPath("playwright-report", process.cwd(), void 0);
-}
-async function resolveReportFolder(reportPath) {
-  const stat = await fs.promises.stat(reportPath).catch(() => null);
-  if (!stat)
-    throw new Error(`No report found at "${reportPath}"`);
-  if (stat.isDirectory())
-    return reportPath;
-  if (stat.isFile() && reportPath.toLowerCase().endsWith(".zip"))
-    return await extractReportZip(reportPath);
-  throw new Error(`No report found at "${reportPath}"`);
-}
-async function extractReportZip(zipPath) {
-  const tempDir = await fs.promises.mkdtemp(path.join(import_os.default.tmpdir(), "playwright-show-report-"));
-  const cleanup = () => {
-    try {
-      fs.rmSync(tempDir, { recursive: true, force: true });
-    } catch {
-    }
-  };
-  process.on("exit", cleanup);
-  try {
-    await extractZip(zipPath, { dir: tempDir });
-  } catch (e) {
-    cleanup();
-    throw new Error(`Failed to extract report from "${zipPath}": ${e.message}`);
-  }
-  const hasIndex = await fs.promises.access(path.join(tempDir, "index.html")).then(() => true, () => false);
-  if (!hasIndex) {
-    cleanup();
-    throw new Error(`No "index.html" found at the top level of "${zipPath}"`);
-  }
-  return tempDir;
-}
-async function showHTMLReport(reportFolder, host = "localhost", port, testId) {
-  const requestedPath = reportFolder ?? standaloneDefaultFolder();
-  let folder;
-  try {
-    folder = await resolveReportFolder(requestedPath);
-  } catch (e) {
-    writeLine(colors.red(e.message));
-    gracefullyProcessExitDoNotHang(1);
-    return;
-  }
-  const server = false ? await serveHtmlReportWithHMR(folder) : serveFolder(folder);
-  await server.start({ port, host, preferredPort: port ? void 0 : 9323 });
-  let url = server.urlPrefix("human-readable");
-  writeLine("");
-  writeLine(colors.cyan(`  Serving HTML report at ${url}. Press Ctrl+C to quit.`));
-  if (testId)
-    url += `#?testId=${testId}`;
-  url = url.replace("0.0.0.0", "localhost");
-  if (!isCodingAgent())
-    await open(url, { wait: true }).catch(() => {
-    });
-  await new Promise(() => {
-  });
+export function standaloneDefaultFolder() {
+  return reportFolderFromEnv() ?? resolveReporterOutputPath("playwright-report", process.cwd());
 }
 class HtmlBuilder {
-  constructor(yazl, config, outputDir, attachmentsBaseURL, doNotInlineAssets, options, testFilter) {
+  constructor(config, outputDir, attachmentsBaseURL, doNotInlineAssets, options, testFilter) {
     this._stepsInFile = new MultiMap();
     this._hasTraces = false;
-    this._dataZipFile = new yazl.ZipFile();
+    this._dataFiles = new Map();
     this._config = config;
     this._reportFolder = outputDir;
     this._options = options;
@@ -263,27 +224,11 @@ class HtmlBuilder {
       singleTestId = testFile.tests[0].testId;
     }
     const reportIndexFile = await this._writeStaticAssets();
-    if (this._hasTraces) {
-      const traceViewerFolder = path.join(require.resolve("playwright-core"), "..", "lib", "vite", "traceViewer");
-      const traceViewerTargetFolder = path.join(this._reportFolder, "trace");
-      const traceViewerAssetsTargetFolder = path.join(traceViewerTargetFolder, "assets");
-      fs.mkdirSync(traceViewerAssetsTargetFolder, { recursive: true });
-      for (const file of fs.readdirSync(traceViewerFolder)) {
-        if (file.endsWith(".map") || file.includes("watch") || file.includes("assets"))
-          continue;
-        await copyFileAndMakeWritable(path.join(traceViewerFolder, file), path.join(traceViewerTargetFolder, file));
-      }
-      for (const file of fs.readdirSync(path.join(traceViewerFolder, "assets"))) {
-        if (file.endsWith(".map") || file.includes("xtermModule"))
-          continue;
-        await copyFileAndMakeWritable(path.join(traceViewerFolder, "assets", file), path.join(traceViewerAssetsTargetFolder, file));
-      }
-    }
+    if (this._hasTraces) copyTraceViewer(path.join(this._reportFolder, "trace"));
     await this._writeReportData(reportIndexFile);
     return { ok, singleTestId };
   }
   async _writeStaticAssets() {
-    const appFolder = path.join(require.resolve("playwright-core"), "..", "lib", "vite", "htmlReport");
     const reportIndexFile = path.join(this._reportFolder, "index.html");
     if (this._doNotInlineAssets) {
       const html = await fs.promises.readFile(path.join(appFolder, "index.html"), "utf-8");
@@ -305,16 +250,10 @@ class HtmlBuilder {
     return reportIndexFile;
   }
   async _writeReportData(filePath) {
-    fs.appendFileSync(filePath, '<template id="playwrightReportBase64">data:application/zip;base64,');
-    await new Promise((resolve, reject) => {
-      this._dataZipFile.end(void 0, () => {
-        this._dataZipFile.outputStream.pipe(new Base64Encoder()).pipe(fs.createWriteStream(filePath, { flags: "a" })).on("close", resolve).on("error", reject);
-      });
-    });
-    fs.appendFileSync(filePath, "</template>");
+    fs.appendFileSync(filePath, '<template id="playwrightReportBase64">data:application/zip;base64,' + zip(this._dataFiles).toString("base64") + "</template>");
   }
   _addDataFile(fileName, data) {
-    this._dataZipFile.addBuffer(Buffer.from(JSON.stringify(data)), fileName);
+    this._dataFiles.set(fileName, Buffer.from(JSON.stringify(data)));
   }
   _createEntryForSuite(data, projectName, suite, fileName, deep) {
     const fileId = calculateSha1(fileName).slice(0, 20);
@@ -432,7 +371,7 @@ class HtmlBuilder {
           }
         }
         fs.mkdirSync(path.join(this._reportFolder, "data"), { recursive: true });
-        const extension = sanitizeForFilePath(path.extname(a.name).replace(/^\./, "")) || mime.getExtension(a.contentType) || "dat";
+        const extension = sanitizeForFilePath(path.extname(a.name).replace(/^\./, "")) || extensionOf(a.contentType) || "dat";
         const sha1 = calculateSha1(a.body) + "." + extension;
         fs.writeFileSync(path.join(this._reportFolder, "data", sha1), a.body);
         return {
@@ -519,6 +458,17 @@ class HtmlBuilder {
     };
   }
 };
+/** Copies the trace viewer of an installed Playwright. Without one, the report has the trace files but cannot show them. */
+function copyTraceViewer(target) {
+  let source;
+  try {
+    source = path.join(createRequire(path.resolve("package.json")).resolve("playwright-core"), "..", "lib", "vite", "traceViewer");
+  } catch {
+    return;
+  }
+  const isNeeded = file => !file.endsWith(".map") && !/^(watch|uiMode|xtermModule)/.test(path.basename(file));
+  fs.cpSync(source, target, { recursive: true, filter: isNeeded });
+}
 const emptyStats = () => {
   return {
     total: 0,
@@ -537,27 +487,6 @@ const addStats = (stats, delta) => {
   stats.flaky += delta.flaky;
   stats.ok = stats.ok && delta.ok;
   return stats;
-};
-class Base64Encoder extends import_stream3.Transform {
-  _transform(chunk, encoding, callback) {
-    if (this._remainder) {
-      chunk = Buffer.concat([this._remainder, chunk]);
-      this._remainder = void 0;
-    }
-    const remaining = chunk.length % 3;
-    if (remaining) {
-      this._remainder = chunk.slice(chunk.length - remaining);
-      chunk = chunk.slice(0, chunk.length - remaining);
-    }
-    chunk = chunk.toString("base64");
-    this.push(Buffer.from(chunk));
-    callback();
-  }
-  _flush(callback) {
-    if (this._remainder)
-      this.push(Buffer.from(this._remainder.toString("base64")));
-    callback();
-  }
 };
 function isTextContentType(contentType) {
   return contentType.startsWith("text/") || contentType.startsWith("application/json");
@@ -633,4 +562,3 @@ function createErrorCodeframe(message, location) {
 function writeLine(line) {
   process.stdout.write(line + "\n");
 }
-const html_default = HtmlReporter;

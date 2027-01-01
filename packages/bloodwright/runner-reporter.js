@@ -105,14 +105,17 @@ class Reporters {
 }
 
 const builtIn = {
+  blob: () => import('./reporters/blob.js').then(module => module.BlobReporter),
   dot: () => import('./reporters/dot.js').then(module => module.DotReporter),
   failures: () => import('./reporters/failures.js').then(module => module.FailuresReporter),
   github: () => import('./reporters/github.js').then(module => module.GitHubReporter),
+  html: () => import('./reporters/html.js').then(module => module.HtmlReporter),
   json: () => import('./reporters/json.js').then(module => module.JSONReporter),
   junit: () => import('./reporters/junit.js').then(module => module.JUnitReporter),
   line: () => import('./reporters/line.js').then(module => module.LineReporter),
   list: () => import('./reporters/list.js').then(module => module.ListReporter),
   null: () => import('./reporters/null.js').then(module => module.EmptyReporter),
+  perfetto: () => import('./reporters/perfetto.js').then(module => module.PerfettoReporter),
 };
 const loadListMode = () => import('./reporters/list-mode.js').then(module => module.ListModeReporter);
 const terminal = ['dot', 'failures', 'line', 'list'];

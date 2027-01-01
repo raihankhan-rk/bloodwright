@@ -15,7 +15,7 @@ const errors = {
   webServer: { ignoreHTTPSErrors: false, wait: undefined },
 };
 /** Playwright's own reporters that this runner does not have. */
-export const missingReporters = ['blob', 'perfetto', 'html', 'coverage'];
+export const missingReporters = ['coverage'];
 const artifacts = { ignoreSnapshots: false };
 const warnings = {
   use: { screenshot: 'off', trace: 'off', video: 'off' },

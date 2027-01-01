@@ -314,7 +314,7 @@ async function poll(probe, timeout, message, signal, strict = false) {
   throw new TimeoutError(typeof message === 'function' ? message() : message);
 }
 
-async function inspect({ selectors, operation, value, remaining, previous, motionEv, readKey, position, frame, roles, readElement }) {
+async function inspect({ selectors, operation, value, remaining, previous, motionEv, readKey, position, frame, roleRules, readElement }) {
   const normalize = text => String(text ?? '').replace(/\s+/g, ' ').trim();
   const match = (text, query) => {
     text = normalize(text);
@@ -533,7 +533,7 @@ async function inspect({ selectors, operation, value, remaining, previous, motio
     return nodes.map(el => value.useInnerText ? el.innerText : assertionText(el));
   }
   if (operation === 'expect') {
-    return nodes.length ? readElement(nodes.length > 1 ? nodes : nodes[0], value, { roles, visible, textOf: assertionText }) : { count: 0 };
+    return nodes.length ? readElement(nodes.length > 1 ? nodes : nodes[0], value, { roles: roleRules, visible, textOf: assertionText }) : { count: 0 };
   }
   if (operation === 'state') return { count: nodes.length, visible: nodes.length === 1 && visible(nodes[0]) };
   if (operation === 'element') return nodes.length === 1 ? nodes[0] : nodes.length;

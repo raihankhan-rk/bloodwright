@@ -13,9 +13,9 @@ import { roleUtils } from './runner-role-utils.js';
 const roleSource = {
   name: '__bwInspectRoles',
   script: `(() => {
-    const roles = (${roleUtils})();
+    const roleRules = (${roleUtils})();
     const inspect = ${inspectSource};
-    return args => inspect({ ...args, roles });
+    return args => inspect({ ...args, roleRules });
   })()`,
 };
 const roleExpressions = new Set(['disabled', 'editable', 'checked', 'accessible name', 'accessible description', 'accessible error message', 'role']);

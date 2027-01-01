@@ -11,7 +11,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { MessageChannel } from 'node:worker_threads';
 import { launchDirect } from './direct.js';
 import { shareBrowser, sharedBrowserClient } from './shared-browser.js';
-import { browserPath, operationTimeout } from './launcher.js';
+import { browserPath, operationTimeout, timeoutSignal } from './launcher.js';
 import { disposable, installBinding } from './runner-bindings.js';
 import { devices } from './runner-devices.js';
 import { cookieFilter, filterCookies, fromProtocolCookie, toProtocolCookie } from './runner-cookies.js';
@@ -753,6 +753,7 @@ async function createRunnerContext(client, browserValue, settings, activeDownloa
   const downloads = new DownloadStore(client, browserContextId, livePages, settings);
   const scripts = new Set();
   const bindings = new Map();
+  const sessions = new Set();
   const grantedPermissions = new Map();
   let granting = Promise.resolve();
   let offline = settings.offline || undefined, primary, touched = false;
@@ -861,7 +862,10 @@ async function createRunnerContext(client, browserValue, settings, activeDownloa
       assertOpen();
       // What the session changes stays on the page. With reuseContext, the next test gets that page, as in Playwright.
       if (!settings.reuseContext) touched = true;
-      return CDPSession.attach(client, target instanceof Page ? target.targetId : await target.ownTargetId());
+      const session = await CDPSession.attach(client, target instanceof Page ? target.targetId : await target.ownTargetId());
+      sessions.add(session);
+      session.once('close', () => sessions.delete(session));
+      return session;
     },
     backgroundPages: () => [],
     serviceWorkers: () => serviceWorkers.list(),
@@ -1059,6 +1063,7 @@ async function createRunnerContext(client, browserValue, settings, activeDownloa
     }
   }
   return { context, browserContextId, client, getPrimary: () => primary,
+    releaseSessions: () => { for (const session of sessions) session.release(); },
     canRecycle: () => !closing && canRecycleOptions(settings) && !geolocation && opened === 1 && !requestContext && !touched && !scripts.size && !grantedPermissions.size && offline === undefined
       && Boolean(primary?.isRecyclable()) && primary.routing.errors.length === 0 };
 }
@@ -1207,7 +1212,7 @@ async function openConnection(endpoint, options, silent) {
   const timeout = operationTimeout(options.timeout);
   if (!timeout) throw new TypeError('CDP connection timeout must be greater than zero');
   const baseTimeout = connectionTimeout();
-  const deadline = AbortSignal.timeout(timeout);
+  const deadline = timeoutSignal(timeout);
   const signal = AbortSignal.any([deadline, runtime.getStore()?.signal, attachments.getStore()?.controller.signal].filter(Boolean));
   let client;
   let probing = false;
@@ -1562,6 +1567,7 @@ async function executeWorker(units, options, workerIndex, shutdown, report, shar
           const primary = managedContext.getPrimary();
           const desc = primary.recycleDescriptor();
           primary.dispose();
+          managedContext.releaseSessions();
           defaultBrowser.contextReleased(managedContext.context);
           const ready = Page.resetForRecycle(
             managedContext.client, managedContext.browserContextId,
@@ -1796,7 +1802,7 @@ export function legacyTypeScriptArgs() {
 async function workerExitedWithin(child, timeout) {
   if (!child.pid || child.exitCode !== null || child.signalCode !== null) return true;
   try {
-    await once(child, 'exit', { signal: AbortSignal.timeout(timeout) });
+    await once(child, 'exit', { signal: timeoutSignal(timeout) });
     return true;
   } catch (error) {
     if (error.name === 'AbortError') return false;

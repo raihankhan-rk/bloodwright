@@ -469,7 +469,7 @@ export class DirectPage extends EventEmitter {
 
   title() { return this.evaluate('document.title'); }
 
-  async #navigate(action, timeout) {
+  async #navigate(action, timeout, lifecycle = 'load') {
     const milliseconds = operationTimeout(timeout);
     await this.attach();
     const signal = milliseconds
@@ -484,7 +484,7 @@ export class DirectPage extends EventEmitter {
     const onProtocol = (method, params) => {
       if ((params?.frameId ?? params?.frame?.id) !== this.#frameId) return;
       if (method !== 'Page.navigatedWithinDocument'
-          && !(method === 'Page.lifecycleEvent' && params.name === 'load')
+          && !(method === 'Page.lifecycleEvent' && params.name === lifecycle)
           && !(method === 'Page.frameNavigated' && params.type === 'BackForwardCacheRestore')) return;
       if (matches(method, params)) resolve();
       else events.push([method, params]);
@@ -514,16 +514,16 @@ export class DirectPage extends EventEmitter {
     }
   }
 
-  goto(url, { timeout, onDispatch, onRejected } = {}) {
+  goto(url, { timeout, referer, lifecycle, onDispatch, onRejected } = {}) {
     return this.#navigate(async () => {
-      const navigation = await this.send('Page.navigate', { url }, onDispatch);
+      const navigation = await this.send('Page.navigate', referer === undefined ? { url } : { url, referrer: referer, referrerPolicy: 'unsafeUrl' }, onDispatch);
       if (!navigation.isDownload && rejectedNavigation.test(navigation.errorText)) onRejected?.();
       return navigation;
-    }, timeout);
+    }, timeout, lifecycle);
   }
 
-  reload({ timeout, onDispatch } = {}) {
-    return this.#navigate(async () => { await this.send('Page.reload', undefined, onDispatch); }, timeout);
+  reload({ timeout, lifecycle, onDispatch } = {}) {
+    return this.#navigate(async () => { await this.send('Page.reload', undefined, onDispatch); }, timeout, lifecycle);
   }
 
   async #history(offset, timeout, onDispatch) {

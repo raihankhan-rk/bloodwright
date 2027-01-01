@@ -88,6 +88,6 @@ test('storage state round-trips cookies and origin values without reapplying the
       });
     });
   `);
-  const { stdout } = await exec(process.execPath, [cli, 'test', spec, '--executable-path', chrome], { timeout: 30_000 });
+  const { stdout } = await exec(process.execPath, [cli, 'test', '--reporter', 'summary', spec, '--executable-path', chrome], { timeout: 30_000 });
   assert.match(stdout, /2 passed, 0 failed, 0 skipped/);
 });

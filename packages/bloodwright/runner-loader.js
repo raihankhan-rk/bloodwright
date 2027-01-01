@@ -225,7 +225,8 @@ export async function configureLoader(settings) {
   if (!isInstalled) {
     isInstalled = true;
     // Transformed code moves lines, so locations need its source map.
-    nodeModule.setSourceMapsSupport?.(true, { nodeModules: false, generatedCode: false });
+    if (nodeModule.setSourceMapsSupport) nodeModule.setSourceMapsSupport(true, { nodeModules: false, generatedCode: false });
+    else process.setSourceMapsEnabled(true);
     hookRequire();
     if (nodeModule.registerHooks) nodeModule.registerHooks({ resolve, load });
     else {

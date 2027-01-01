@@ -170,7 +170,7 @@ export function resolveConfig({ config, root, path }, overrides = {}) {
   linkProjects(projects);
   const all = projects.map(({ project }) => project);
   return {
-    givenMetadata, hasReporter: Boolean(overrides.reporter ?? overrides.additionalReporters ?? config.reporter), configDir: root, path, projects, webServers, tsconfig: overrides.tsconfig ?? folder(config.tsconfig), build: config.build,
+    givenMetadata, configDir: root, path, projects, webServers, tsconfig: overrides.tsconfig ?? folder(config.tsconfig), build: config.build,
     retryStrategy: first(config.retryStrategy, 'immediate'), captureGitInfo: config.captureGitInfo, shuffle: overrides.shuffle,
     globalSetups: list(config.globalSetup).map(id => resolveScript(id, root)), globalTeardowns: list(config.globalTeardown).map(id => resolveScript(id, root)),
     config: {

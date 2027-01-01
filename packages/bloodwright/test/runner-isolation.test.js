@@ -17,7 +17,7 @@ async function failing(t, source, workers, config = '') {
   await writeFile(join(dir, 'playwright.config.mjs'), 'export default {' + config + '};');
   await writeFile(join(dir, 'a.spec.mjs'), `import { test } from '@playwright/test';\n` + source);
   await writeFile(join(dir, 'b.spec.mjs'), `import { test } from '@playwright/test';\ntest('other file', () => {});`);
-  const error = await exec(process.execPath, [cli, 'test', '--workers', workers, '--durations'], { cwd: dir, timeout: 30_000 })
+  const error = await exec(process.execPath, [cli, 'test', '--reporter', 'summary', '--workers', workers, '--durations'], { cwd: dir, timeout: 30_000 })
     .then(() => assert.fail('Expected the run to fail'), error => error);
   assert.equal(error.code, 1, error.stderr);
   return error;

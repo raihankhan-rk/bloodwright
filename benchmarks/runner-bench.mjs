@@ -166,7 +166,7 @@ try {
     const adapterDir = join(workRoot, `adapter-${totalSpecs}-${w.workers}`);
     const pwConfig = await setupSuiteDir(pwDir, '@playwright/test', w.files, w.testsPerFile, false);
     const adapterConfig = await setupSuiteDir(adapterDir, adapterModule, w.files, w.testsPerFile, true);
-    const bwPassed = new RegExp(`${totalSpecs} passed, 0 failed, 0 skipped`);
+    const bwPassed = new RegExp(`\\b${totalSpecs} passed`);
     const pwPassed = new RegExp(`\\b${totalSpecs} passed`);
     const arms = [
       { name: 'bloodwright test', cwd: pwDir, args: [cli, 'test', '--workers', String(w.workers), '--executable-path', browser, '.'], passed: bwPassed },

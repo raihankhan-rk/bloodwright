@@ -22,7 +22,7 @@ async function spec(t, source) {
   return path;
 }
 
-const run = (path, ...args) => exec(process.execPath, [cli, 'test', path, ...args], { timeout: 40_000 });
+const run = (path, ...args) => exec(process.execPath, [cli, 'test', '--reporter', 'summary', path, ...args], { timeout: 40_000 });
 
 test('locators pierce nested open shadow roots for queries, pointer actions and text assertions', live, async t => {
   const path = await spec(t, `
@@ -1039,7 +1039,7 @@ test('runner locators support attachment, indexed lists, sequential keys, and fi
   `);
   const cwd = dirname(path);
   await writeFile(join(cwd, 'local.txt'), 'local file');
-  const { stdout } = await exec(process.execPath, [cli, 'test', path, '--executable-path', executablePath], { cwd, timeout: 40_000 });
+  const { stdout } = await exec(process.execPath, [cli, 'test', '--reporter', 'summary', path, '--executable-path', executablePath], { cwd, timeout: 40_000 });
   assert.match(stdout, /4 passed, 0 failed, 0 skipped/);
 });
 

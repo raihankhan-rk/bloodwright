@@ -1906,12 +1906,6 @@ const builtInStep = name => ({ title: 'Fixture "' + name + '"', category: 'fixtu
 
 const workerFlag = '--bloodwright-test-worker';
 
-export function legacyTypeScriptArgs() {
-  const [major, minor] = process.versions.node.split('.').map(Number);
-  return (major > 22 || major === 22 && minor >= 7) && !nodeModule.stripTypeScriptTypes
-    ? ['--experimental-transform-types'] : [];
-}
-
 async function workerExitedWithin(child, timeout) {
   if (!child.pid || child.exitCode !== null || child.signalCode !== null) return true;
   try {
@@ -1925,9 +1919,8 @@ async function workerExitedWithin(child, timeout) {
 
 /** Starts a worker process. `env` is the environment it inherited. */
 function forkWorker() {
-  const execArgv = legacyTypeScriptArgs().filter(flag => process.execArgv.includes(flag) || process.features.typescript === 'transform');
   const env = { ...process.env };
-  const child = fork(fileURLToPath(import.meta.url), [workerFlag], { execArgv, env });
+  const child = fork(fileURLToPath(import.meta.url), [workerFlag], { execArgv: [], env });
   // An early spawn failure also fails the first send.
   child.on('error', () => {});
   return { child, env };
@@ -2390,7 +2383,7 @@ async function run(paths, { config: configPath, list = false, lastFailed, lastFa
   const { reporter, isReported } = await createReporters(resolved, { durations, list, load: path => importDefault(path, 'class'),
     selection: { project: selected, paths, grep, grepInvert, onlyChanged, testList, testListInvert } });
   const ignored = checkSettings(loaded.config, [...projectClosure(projects).keys()]
-    .map(({ index, project: { use } }) => ({ ...loaded.config.projects?.[index], use })), resolved.hasReporter);
+    .map(({ index, project: { use } }) => ({ ...loaded.config.projects?.[index], use })));
   if (ignored.length) console.warn('bloodwright test ignores these config settings: ' + ignored.join(', '));
 
   const state = { reporter, maxFailures: config.maxFailures, failedCount: 0, retryStrategy: resolved.retryStrategy,

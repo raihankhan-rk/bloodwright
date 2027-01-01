@@ -17,7 +17,7 @@ export const missingReporters = ['coverage'];
 const warnings = {
   use: {},
   launch: { tracesDir: undefined },
-  config: { reporter: undefined, reportSlowTests: null, updateSourceMethod: undefined },
+  config: { reporter: undefined, updateSourceMethod: undefined },
   webServer: { gracefulShutdown: undefined, name: undefined, stderr: 'pipe', stdout: 'ignore' },
 };
 
@@ -107,11 +107,9 @@ export function canIgnoreUse(key, value) {
 }
 
 /** Throws for settings that could change a result, and returns the ones that only change output. */
-export function checkSettings(config, projects, hasReporter = Boolean(config.reporter)) {
+export function checkSettings(config, projects) {
   const check = table => [...new Set([
-    ...unsupported(table.config, { ...config, reporter: [config.reporter ?? []].flat(2).find(name => missingReporters.includes(name)),
-      // Playwright's terminal reporters print the slow tests.
-      reportSlowTests: hasReporter ? undefined : config.reportSlowTests }, ''),
+    ...unsupported(table.config, { ...config, reporter: [config.reporter ?? []].flat(2).find(name => missingReporters.includes(name)) }, ''),
     ...unsupported(table.expect, config.expect, 'expect.'),
     ...[config.webServer ?? []].flat().flatMap(server => unsupported(table.webServer, server, 'webServer.')),
     ...projects.flatMap(({ use }) => [

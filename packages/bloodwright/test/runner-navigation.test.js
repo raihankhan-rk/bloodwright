@@ -67,7 +67,7 @@ test('fill survives redirects between sites', live, async t => {
   await writeFile(path, redirects(`
     fill: async page => { while (!await done(page)) await page.locator('input').fill('abc'); },
   `));
-  const { stdout } = await promisify(execFile)(process.execPath, [cli, 'test', path, '--executable-path', chrome]);
+  const { stdout } = await promisify(execFile)(process.execPath, [cli, 'test', '--reporter', 'summary', path, '--executable-path', chrome]);
   assert.match(stdout, /1 passed, 0 failed, 0 skipped/);
 });
 
@@ -106,7 +106,7 @@ test('a click after a navigation waits for the module scripts that the page is s
       await expect(page.locator('button')).toHaveText('clicked', { timeout: 1_000 });
     });
   `);
-  const { stdout } = await promisify(execFile)(process.execPath, [cli, 'test', path, '--executable-path', chrome]);
+  const { stdout } = await promisify(execFile)(process.execPath, [cli, 'test', '--reporter', 'summary', path, '--executable-path', chrome]);
   assert.match(stdout, /3 passed, 0 failed/);
 });
 
@@ -321,6 +321,6 @@ test('reload and history work right after commit', live, async t => {
       }
     });
   `);
-  const { stdout } = await promisify(execFile)(process.execPath, [cli, 'test', path, '--executable-path', chrome]);
+  const { stdout } = await promisify(execFile)(process.execPath, [cli, 'test', '--reporter', 'summary', path, '--executable-path', chrome]);
   assert.match(stdout, /1 passed, 0 failed/);
 });

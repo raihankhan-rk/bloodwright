@@ -32,7 +32,7 @@ function load(config) {
   return checkSettings(config, projects.map(({ index, project: { use } }) => ({ ...config.projects?.[index], use })));
 }
 
-const run = (cwd, ...args) => exec(process.execPath, [cli, 'test', ...args], { cwd, timeout: 30_000 });
+const run = (cwd, ...args) => exec(process.execPath, [cli, 'test', '--reporter', 'summary', ...args], { cwd, timeout: 30_000 });
 
 test('a single webServer port supplies the default baseURL', () => {
   const port = { command: 'node server.js', port: 5173 };
@@ -99,7 +99,7 @@ test('config use sets custom fixture options, below later fixtures and test.use'
     `,
   });
   for (const workers of ['1', '2']) assert.match((await run(dir, '--workers', workers)).stdout, /3 passed, 0 failed/);
-  await exec(process.execPath, [cli, 'test', '--workers', '2'], { cwd: dir, env: { ...process.env, PATTERN: '1' } });
+  await exec(process.execPath, [cli, 'test', '--reporter', 'summary', '--workers', '2'], { cwd: dir, env: { ...process.env, PATTERN: '1' } });
 });
 
 test('use, context and launch options without an effect are rejected, or warn when they only change output', async t => {
@@ -243,7 +243,7 @@ test('ignoreHTTPSErrors opens a page with a self-signed certificate', live, asyn
   const server = createSecureServer({ key: await readFile(key), cert: await readFile(cert) }, (_, res) => res.end('<title>secure</title>'));
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   t.after(() => server.close());
-  const { stdout } = await exec(process.execPath, [cli, 'test', '--executable-path', chrome],
+  const { stdout } = await exec(process.execPath, [cli, 'test', '--reporter', 'summary', '--executable-path', chrome],
     { cwd: dir, timeout: 30_000, env: { ...process.env, ORIGIN: 'https://localhost:' + server.address().port } });
   assert.match(stdout, /3 passed, 0 failed/);
 });
@@ -281,7 +281,7 @@ test('baseURL fixture reflects config, project and suite use', async t => {
     `,
   });
   for (const [project, expected] of [['default', 'http://config.example'], ['override', 'http://project.example'], ['unset', 'http://config.example']]) {
-    const { stdout } = await exec(process.execPath, [cli, 'test', '--project', project], {
+    const { stdout } = await exec(process.execPath, [cli, 'test', '--reporter', 'summary', '--project', project], {
       cwd: dir, timeout: 30_000, env: { ...process.env, EXPECTED_BASE_URL: expected },
     });
     assert.match(stdout, /3 passed, 0 failed, 0 skipped/);
@@ -324,7 +324,7 @@ test('built-in device and browser fixtures reflect effective use', async t => {
     `,
   });
   for (const [project, expected] of [['default', [false, 'chromium']], ['mobile', [true, 'chromium']]]) {
-    const { stdout } = await exec(process.execPath, [cli, 'test', '--project', project], {
+    const { stdout } = await exec(process.execPath, [cli, 'test', '--reporter', 'summary', '--project', project], {
       cwd: dir, timeout: 30_000, env: { ...process.env, EXPECTED_DEVICE: JSON.stringify(expected) },
     });
     assert.match(stdout, /2 passed, 0 failed, 0 skipped/);

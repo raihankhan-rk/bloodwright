@@ -110,6 +110,7 @@
     "runner-expect-library.js",
     "runner-browser.js",
     "runner-browser-server.js",
+    "playwright-server.js",
     "runner-cdp-session.js",
     "runner-cookies.js",
     "runner-coverage.js",

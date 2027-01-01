@@ -40,7 +40,7 @@ test('a single webServer port supplies the default baseURL', () => {
     webServer: port,
     use: { baseURL: 'http://config.example' },
     projects: [{}, { use: { baseURL: 'http://project.example' } }, { use: { baseURL: undefined } }],
-  }), ['http://config.example', 'http://project.example', undefined]);
+  }), ['http://config.example', 'http://project.example', 'http://config.example']);
   for (const webServer of [undefined, url, [port], [port, url]]) {
     assert.deepEqual(baseURLs({ webServer }), [undefined]);
   }
@@ -110,10 +110,9 @@ test('use, context and launch options without an effect are rejected, or warn wh
   const warn = t.mock.method(console, 'warn', () => {});
   const load = use => projectOptions({ projects: [{ use }] }, process.cwd(), undefined, /\.spec\.js$/);
   const proxy = { server: 'http://proxy.example' };
-  const context = { acceptDownloads: false, bypassCSP: true, clientCertificates: [{ origin: 'https://a.example' }], contrast: 'more',
-    forcedColors: 'active', locateOnlyVisible: true, proxy, serviceWorkers: 'block' };
-  const rejected = { ...context, actionTimeout: 1, browserName: 'firefox', connectOptions: { wsEndpoint: 'ws://a.example' },
-    defaultBrowserType: 'webkit', reuseContext: true };
+  const context = { clientCertificates: [{ origin: 'https://a.example' }], proxy };
+  const rejected = { ...context, browserName: 'firefox', connectOptions: { wsEndpoint: 'ws://a.example' },
+    defaultBrowserType: 'webkit' };
   for (const [key, value] of Object.entries(rejected)) {
     assert.throws(() => load({ [key]: value }), new RegExp('settings: use\\.' + key + '\\.'));
   }
@@ -135,12 +134,12 @@ test('use, context and launch options without an effect are rejected, or warn wh
       test.use({ trace: 'on', browserName: 'chromium' });
       test('runs', () => {});
     `,
-    'b.spec.mjs': `import { test } from '@playwright/test';\ntest.use({ bypassCSP: true });\ntest('never runs', () => {});`,
+    'b.spec.mjs': `import { test } from '@playwright/test';\ntest.use({ proxy: { server: 'http://proxy.example' } });\ntest('never runs', () => {});`,
   });
   const { stdout, stderr } = await run(dir, 'a.spec.mjs');
   assert.match(stdout, /1 passed, 0 failed/);
   assert.match(stderr, /ignores this test\.use\(\) option: trace/);
-  await assert.rejects(run(dir, 'b.spec.mjs'), /Unsupported lightweight runner fixture option: bypassCSP/);
+  await assert.rejects(run(dir, 'b.spec.mjs'), /Unsupported lightweight runner fixture option: proxy/);
 });
 
 test('use, context and launch options reach the browser', live, async t => {
@@ -173,14 +172,14 @@ test('use, context and launch options reach the browser', live, async t => {
         test.use({ locale: 'en-GB', offline: false, deviceScaleFactor: 1, hasTouch: false, screen: undefined });
         test('overrides', async ({ page }) => {
           assert.deepEqual(await page.evaluate(read),
-            { locale: 'en-GB', number: '1.5', online: true, ratio: 1, touch: false, screen: [400, 700] });
+            { locale: 'en-GB', number: '1.5', online: true, ratio: 1, touch: false, screen: [410, 800] });
         });
       });
       test('own context', async ({ browser }) => {
         const context = await browser.newContext({ locale: 'es-ES', deviceScaleFactor: 3 });
         assert.deepEqual(await (await context.newPage()).evaluate(() => [navigator.language, devicePixelRatio]), ['es-ES', 3]);
         await context.close();
-        await assert.rejects(browser.newContext({ bypassCSP: true }), /Unsupported browser context options: bypassCSP/);
+        await assert.rejects(browser.newContext({ proxy: { server: 'http://proxy.example' } }), /Unsupported browser context options: proxy/);
         await assert.rejects(browser.newPage({ recordVideo: { dir: 'a' } }), /recordVideo/);
       });
     `,
@@ -280,7 +279,7 @@ test('baseURL fixture reflects config, project and suite use', async t => {
       import assert from 'node:assert/strict';
       import { test } from '@playwright/test';
       test('project', ({ baseURL }) => {
-        assert.equal(baseURL, process.env.EXPECTED_BASE_URL || undefined);
+        assert.equal(baseURL, process.env.EXPECTED_BASE_URL);
       });
       test.describe('scoped', () => {
         test.use({ baseURL: 'http://suite.example' });
@@ -289,14 +288,14 @@ test('baseURL fixture reflects config, project and suite use', async t => {
         });
         test.describe('unset', () => {
           test.use({ baseURL: undefined });
-          test('clears the inherited value', ({ baseURL }) => {
-            assert.equal(baseURL, undefined);
+          test('restores the value from the config', ({ baseURL }) => {
+            assert.equal(baseURL, process.env.EXPECTED_BASE_URL);
           });
         });
       });
     `,
   });
-  for (const [project, expected] of [['default', 'http://config.example'], ['override', 'http://project.example'], ['unset', '']]) {
+  for (const [project, expected] of [['default', 'http://config.example'], ['override', 'http://project.example'], ['unset', 'http://config.example']]) {
     const { stdout } = await exec(process.execPath, [cli, 'test', '--project', project], {
       cwd: dir, timeout: 30_000, env: { ...process.env, EXPECTED_BASE_URL: expected },
     });

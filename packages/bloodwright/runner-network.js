@@ -276,6 +276,7 @@ export class WebSocket extends EventEmitter {
   #url;
   #closed = false;
   announced = false;
+  failed = false;
 
   constructor(page, url) {
     super();
@@ -380,6 +381,14 @@ export class PageNetwork {
     this.#emit('websocket', socket);
   }
 
+  /** A socket that never connected is announced by its error, so code that waits for the socket needs a turn to listen. */
+  #conclude(socket, emit) {
+    socket.failed ||= !socket.announced;
+    this.#announce(socket);
+    if (socket.failed) setImmediate(emit);
+    else emit();
+  }
+
   onProtocol(method, params, sessionId, worker) {
     if (!method.startsWith('Network.')) return;
     // A navigation can start in one process and end in another, so its id alone identifies it.
@@ -412,12 +421,10 @@ export class PageNetwork {
     } else if (method === 'Network.webSocketFrameSent') socket.frame('framesent', params.response);
     else if (method === 'Network.webSocketFrameReceived') socket.frame('framereceived', params.response);
     else if (method === 'Network.webSocketFrameError') {
-      this.#announce(socket);
-      socket.emit('socketerror', params.errorMessage);
+      this.#conclude(socket, () => socket.emit('socketerror', params.errorMessage));
     } else if (method === 'Network.webSocketClosed') {
-      this.#announce(socket);
       this.#sockets.delete(key);
-      socket.close();
+      this.#conclude(socket, () => socket.close());
     }
   }
 

@@ -1,5 +1,5 @@
 import { readFile } from 'node:fs/promises';
-import { STATUS_CODES } from 'node:http';
+import { lazy } from './runner-lazy.js';
 import { headerList, headerObject, Request } from './runner-network.js';
 
 const escape = char => /[\\^$.*+?()[\]{}|]/.test(char) ? '\\' + char : char;
@@ -424,7 +424,7 @@ const allow = (name, value) => ({ name: 'access-control-allow-' + name, value })
 /** With routes on, Chrome would send a CORS preflight for each mocked request. */
 function preflight(headers) {
   const requested = headers['access-control-request-headers'];
-  return { responseCode: 204, responsePhrase: STATUS_CODES[204], body: '', responseHeaders: [
+  return { responseCode: 204, responsePhrase: lazy.http.STATUS_CODES[204], body: '', responseHeaders: [
     allow('origin', headers.origin || '*'),
     allow('methods', headers['access-control-request-method'] || 'GET, POST, OPTIONS, DELETE'),
     allow('credentials', 'true'),
@@ -453,5 +453,5 @@ async function fulfillment(request, { response, status, headers, contentType, bo
     responseHeaders.push(allow('origin', origin), allow('credentials', 'true'), { name: 'vary', value: 'Origin' });
   }
   const responseCode = status ?? response?.status() ?? 200;
-  return { responseCode, responsePhrase: STATUS_CODES[responseCode], responseHeaders, body: bytes };
+  return { responseCode, responsePhrase: lazy.http.STATUS_CODES[responseCode], responseHeaders, body: bytes };
 }

@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
-import { resolveConfig } from '../runner-config.js';
+import { resolveConfig, startWebServers } from '../runner-config.js';
 import { checkContextOptions, checkSettings } from '../runner-options.js';
 
 const exec = promisify(execFile);
@@ -604,4 +604,41 @@ test('reports a failed webServer and stops earlier servers', async t => {
   });
   await assert.rejects(run(dir), /webServer exited with 42/);
   await assert.rejects(fetch('http://127.0.0.1:' + port), /fetch failed/);
+});
+
+test('webServer tolerates kill EPERM only for an exiting Darwin process group', {
+  skip: process.platform === 'win32' && 'Requires POSIX process groups',
+  timeout: 10_000,
+}, async t => {
+  const { server, port } = await listen(t);
+  await new Promise(resolve => server.close(resolve));
+  const dir = await fixture(t, {
+    'server.cjs': `require('node:http').createServer((req, res) => res.end()).listen(${port}, '127.0.0.1');`,
+  });
+  const platform = Object.getOwnPropertyDescriptor(process, 'platform');
+  const kill = process.kill;
+  const denial = Object.assign(new Error('kill EPERM'), { code: 'EPERM' });
+  for (const [os, remains] of [['darwin', false], ['darwin', true], ['linux', false]]) {
+    const close = await startWebServers({ command: 'exec node server.cjs', port, timeout: 5000 }, dir,
+      { signal: new AbortController().signal, cleanups: [] });
+    const signals = [];
+    const mockKill = t.mock.method(process, 'kill', (pid, signal) => {
+      if (pid >= 0) return kill(pid, signal);
+      if (signal === 0 && !remains) return kill(pid, signal);
+      if (signal === 'SIGTERM') kill(pid, signal);
+      signals.push(signal);
+      if (signal === 'SIGTERM' && os !== 'darwin') return;
+      throw denial;
+    });
+    Object.defineProperty(process, 'platform', { ...platform, value: os });
+    try {
+      if (os === 'darwin' && !remains) await close();
+      else await assert.rejects(close(), error => error === denial);
+    } finally {
+      Object.defineProperty(process, 'platform', platform);
+      mockKill.mock.restore();
+    }
+    assert.deepEqual(signals.filter(signal => signal !== 0), ['SIGTERM', 'SIGKILL']);
+    await assert.rejects(fetch('http://127.0.0.1:' + port), /fetch failed/);
+  }
 });

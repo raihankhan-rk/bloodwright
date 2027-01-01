@@ -1,6 +1,6 @@
-import { STATUS_CODES } from 'node:http';
 import { operationTimeout } from './launcher.js';
 import { TimeoutError } from './runner-events.js';
+import { lazy } from './runner-lazy.js';
 import { globUrlMatcher } from './runner-route.js';
 
 const lifecycleNames = { load: 'load', domcontentloaded: 'DOMContentLoaded', networkidle: 'networkIdle' };
@@ -61,7 +61,7 @@ function documentResponse(page, sessions, { requestId, response: { url, status, 
   const bytes = responseBody(page, requestId, sessions);
   void bytes.catch(() => {});
   return {
-    url: () => url, status: () => status, statusText: () => statusText || STATUS_CODES[status] || '',
+    url: () => url, status: () => status, statusText: () => statusText || lazy.http.STATUS_CODES[status] || '',
     ok: () => status >= 200 && status < 300,
     headers: () => ({ ...names }), allHeaders: async () => ({ ...names }),
     headerValue: async name => names[name.toLowerCase()] ?? null,

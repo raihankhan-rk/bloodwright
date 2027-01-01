@@ -1,6 +1,4 @@
 import { readFile } from 'node:fs/promises';
-import { request as httpRequest } from 'node:http';
-import { request as httpsRequest } from 'node:https';
 import { arch, platform, release } from 'node:os';
 import { basename } from 'node:path';
 import { Readable } from 'node:stream';
@@ -8,10 +6,10 @@ import { buffer as readStream } from 'node:stream/consumers';
 import { setTimeout as delay } from 'node:timers/promises';
 import { inspect } from 'node:util';
 import { constants, createBrotliDecompress, createGunzip, createUnzip } from 'node:zlib';
-import { getDomain } from 'tldts';
 import { operationTimeout, timeoutSignal } from './launcher.js';
 import { cookieFilter, filterCookies, toProtocolCookie } from './runner-cookies.js';
 import { AbortError, TimeoutError } from './runner-events.js';
+import { lazy } from './runner-lazy.js';
 import { headerObject } from './runner-network.js';
 import { proxyAgent } from './runner-proxy.js';
 import { findCredentials } from './runner-route.js';
@@ -56,7 +54,7 @@ function parseCookie(line, url) {
       case 'domain': {
         const host = value.toLowerCase().replace(/^\./, '');
         if (!host || !domainMatches(url.hostname, '.' + host)) return;
-        if (getDomain(host, { allowPrivateDomains: true })) cookie.domain = '.' + host;
+        if (lazy.tldts.getDomain(host, { allowPrivateDomains: true })) cookie.domain = '.' + host;
         else if (host !== url.hostname) return;
         break;
       }
@@ -143,7 +141,7 @@ function securityDetails(socket, origin) {
 
 function send(url, { method, headers, body, signal, ignoreHTTPSErrors, proxy, clientCertificates }) {
   return new Promise((resolve, reject) => {
-    const transport = url.protocol === 'https:' ? httpsRequest : httpRequest;
+    const { request: transport } = url.protocol === 'https:' ? lazy.https : lazy.http;
     const startTime = Date.now(), start = performance.now();
     const at = {}, connection = {};
     const mark = name => () => { at[name] = performance.now() - start; };

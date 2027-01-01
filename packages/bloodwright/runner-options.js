@@ -17,12 +17,12 @@ const errors = {
   expect: { toMatchAriaSnapshot: undefined },
   webServer: { ignoreHTTPSErrors: false, wait: undefined },
 };
-const artifacts = { ignoreSnapshots: false, metadata: undefined, outputDir: undefined, snapshotDir: undefined, snapshotPathTemplate: undefined };
+const artifacts = { ignoreSnapshots: false };
 const warnings = {
   use: { screenshot: 'off', trace: 'off', video: 'off' },
   launch: { artifactsDir: undefined, downloadsPath: undefined, handleSIGHUP: undefined, handleSIGINT: undefined, handleSIGTERM: undefined,
     logger: undefined, tracesDir: undefined },
-  config: { ...artifacts, captureGitInfo: undefined, name: undefined, preserveOutput: undefined, quiet: false,
+  config: { ...artifacts, captureGitInfo: undefined, preserveOutput: undefined, quiet: false,
     reporter: undefined, reportSlowTests: null, updateSnapshots: undefined, updateSourceMethod: undefined },
   project: artifacts,
   expect: { toHaveScreenshot: undefined, toMatchSnapshot: undefined },

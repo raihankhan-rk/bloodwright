@@ -1,5 +1,6 @@
+/** Whether the selectors start from a frame or from the element of a handle, rather than from the page's document. */
 export function hasFrameSelector(selectors) {
-  return selectors.some(s => s.kind === 'frame' || (s.kind === 'or' && hasFrameSelector(s.query)));
+  return selectors.some(s => s.kind === 'frame' || s.kind === 'element' || (s.kind === 'or' && hasFrameSelector(s.query)));
 }
 
 export function isTransientFrameError(error) {
@@ -8,6 +9,13 @@ export function isTransientFrameError(error) {
 
 // Operations that answer with one item for each element.
 const listOperations = new Set(['texts', 'expect-all']);
+
+/** What a handle gives once a navigation has replaced the document of its element. */
+function staleElement(operation, { selectors, readKey }) {
+  if (operation === 'state' && selectors.length === 1) return { count: 1, visible: false };
+  if (readKey === 'box') return { count: 1, box: null };
+  throw new Error('Element is not attached to the DOM');
+}
 
 function emptyResult(operation, returnByValue) {
   if (!returnByValue) return { value: 0 };
@@ -29,18 +37,9 @@ const frameHostMetaFn = `function (parentFrame) {
     const rect = el.getBoundingClientRect();
     return style.visibility === 'visible' && rect.width > 0 && rect.height > 0 && !skipped(el);
   };
-  const isAriaHidden = el => {
-    const view = el.ownerDocument.defaultView;
-    if (el.closest('[aria-hidden="true"]') || view.getComputedStyle(el).visibility !== 'visible') return true;
-    for (let p = el; p; p = p.parentElement) {
-      if (view.getComputedStyle(p).display === 'none') return true;
-    }
-    return skipped(el);
-  };
   const baseX = parentFrame ? parentFrame.offsetX : 0;
   const baseY = parentFrame ? parentFrame.offsetY : 0;
   const baseVisible = parentFrame ? parentFrame.visible : true;
-  const baseAriaHidden = parentFrame ? parentFrame.ariaHidden : false;
   const baseInBox = parentFrame ? parentFrame.inBox : true;
   return this.map(el => {
     if (!el || (el.tagName !== 'IFRAME' && el.tagName !== 'FRAME')) return null;
@@ -50,7 +49,6 @@ const frameHostMetaFn = `function (parentFrame) {
       offsetX: baseX + rect.left + el.clientLeft + (parseFloat(style.paddingLeft) || 0),
       offsetY: baseY + rect.top + el.clientTop + (parseFloat(style.paddingTop) || 0),
       visible: baseVisible && visibleRect(el),
-      ariaHidden: baseAriaHidden || isAriaHidden(el),
       inBox: baseInBox && el.getClientRects().length > 0 && style.visibility === 'visible',
     };
   });
@@ -174,20 +172,23 @@ export async function inspectAcrossFrames(page, args, { returnByValue = true, us
       if (frameMeta) frameMeta = { ...frameMeta, offsetX, offsetY };
     }
     const payload = { ...frameArgs, engineCount: args.engineCount, ...(frameMeta && { frame: frameMeta }) };
-    const contextId = await resolveContextId(frameCtx, mainWorld || !byValue);
-    const params = {
-      expression: source.script + '(' + JSON.stringify(payload) + ')',
-      awaitPromise: true,
-      returnByValue: byValue,
-      userGesture: gesture,
+    const [root] = payload.selectors;
+    const element = root?.kind === 'element' ? root : undefined;
+    const contextId = element ? undefined : await resolveContextId(frameCtx, mainWorld || !byValue);
+    const call = prepare => {
+      const options = { awaitPromise: true, returnByValue: byValue, userGesture: gesture };
+      const body = '{ const inspect = ' + source.script + ';' + prepare + 'return inspect(' + JSON.stringify(payload) + ', this); }';
+      return element
+        ? page.sendTo(element.sessionId, 'Runtime.callFunctionOn', { ...options, objectId: element.objectId, functionDeclaration: 'function () ' + body })
+        : page.sendTo(frameCtx.sessionId, 'Runtime.evaluate', { ...options, expression: '(() => ' + body + ')()', ...(contextId !== undefined && { contextId }) });
     };
-    if (contextId !== undefined) params.contextId = contextId;
-    let response = await page.sendTo(frameCtx.sessionId, 'Runtime.evaluate', params);
-    if (response.result.value === needsEngines) {
-      params.expression = '(() => { const inspect = ' + source.script + '; (' + installEngines() + ').call(inspect);'
-        + 'return inspect(' + JSON.stringify(payload) + '); })()';
-      response = await page.sendTo(frameCtx.sessionId, 'Runtime.evaluate', params);
+    let response;
+    try { response = await call(''); }
+    catch (error) {
+      if (!element || !isTransientFrameError(error)) throw error;
+      return staleElement(frameArgs.operation, frameArgs);
     }
+    if (response.result.value === needsEngines) response = await call('(' + installEngines() + ').call(inspect);');
     if (response.exceptionDetails) throw thrown(response.exceptionDetails);
     if (!byValue) return { ...response.result, sessionId: frameCtx.sessionId, frameId: frameCtx.frameId };
     const value = decode(response.result);
@@ -307,6 +308,7 @@ export async function inspectAcrossFrames(page, args, { returnByValue = true, us
       }
       frames = next;
       if (!frames.length) {
+        if (segments.at(-1)[0]?.kind === 'element') return staleElement(operation, { ...extraArgs, selectors: segments.at(-1) });
         return !returnByValue && operation === 'elements'
           ? emptyElementsObject(page)
           : emptyResult(operation, returnByValue);

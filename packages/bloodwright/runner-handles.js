@@ -1,7 +1,11 @@
+import { readFile } from 'node:fs/promises';
 import { argumentSource, decodeResult, encodeArgument, functionSource, resultSource } from './runner-serialize.js';
 import { Locator, poll, within } from './runner-page.js';
 import { operationTimeout } from './launcher.js';
 import { TimeoutError } from './runner-events.js';
+import {
+  DocumentState, checkWaitUntil, documentContent, gotoFrame, insertScriptTag, insertStyleTag, urlMatcher, waitForFrameNavigation, waitForFrameState, writeDocument,
+} from './runner-navigation.js';
 
 const lostContext = /Cannot find context|Could not find object with given id|Execution context was destroyed|Inspected target navigated or closed|Promise was collected/;
 
@@ -155,7 +159,40 @@ export class JSHandle {
   toString() { return this.#preview; }
 }
 
-export class ElementHandle extends JSHandle {
+/** Selector queries from the root of a frame or a handle. */
+const queries = Base => class extends Base {
+  async waitForSelector(selector, { strict = this.page().options.strictSelectors, state = 'visible', timeout = this.page().options.timeout,
+    visibility, waitFor } = {}) {
+    if (visibility) throw new Error('options.visibility is not supported, did you mean options.state?');
+    if (waitFor && waitFor !== 'visible') throw new Error('options.waitFor is not supported, did you mean options.state?');
+    checkWaitUntil('state', state, ['attached', 'detached', 'visible', 'hidden']);
+    const all = this.root().locator(selector);
+    const locator = strict ? all : all.first();
+    await locator.waitFor({ state, timeout });
+    return state === 'attached' || state === 'visible' ? locator.elementHandle({ timeout }) : null;
+  }
+
+  async $(selector, { strict = this.page().options.strictSelectors } = {}) {
+    const all = this.root().locator(selector);
+    const handles = await (strict ? all : all.first()).elementHandles();
+    if (handles.length > 1) {
+      await Promise.all(handles.map(handle => handle.dispose()));
+      throw new Error('strict mode violation: ' + selector + ' resolved to ' + handles.length + ' elements');
+    }
+    return handles[0] ?? null;
+  }
+  $$(selector) { return this.root().locator(selector).elementHandles(); }
+
+  async $eval(selector, fn, arg) {
+    const handle = await this.$(selector);
+    if (!handle) throw new Error('Failed to find element matching selector "' + selector + '"');
+    try { return await handle.evaluate(fn, arg); }
+    finally { await handle.dispose(); }
+  }
+  $$eval(selector, fn, arg) { return this.root().locator(selector).evaluateAll(fn, arg); }
+};
+
+export class ElementHandle extends queries(JSHandle) {
   asElement() { return this; }
 
   /** The frame inside an iframe element, or null for another element. */
@@ -163,6 +200,30 @@ export class ElementHandle extends JSHandle {
     const { page, frame, sessionId, objectId } = this.remote();
     const { node } = await page.sendTo(sessionId, 'DOM.describeNode', { objectId });
     return node.frameId && /^I?FRAME$/i.test(node.nodeName) ? page.childFrame(node.frameId, frame) : null;
+  }
+
+  /** The frame whose document has the node, or null when no frame does. */
+  async ownerFrame() {
+    const { page, sessionId } = this.remote();
+    const root = await this.evaluateHandle(node => (node.nodeType === Node.DOCUMENT_NODE ? node : node.ownerDocument)?.documentElement);
+    try {
+      const { objectId } = root.remote();
+      if (!objectId) return null;
+      const { node } = await page.sendTo(sessionId, 'DOM.describeNode', { objectId });
+      return node.frameId ? page.frames().find(frame => frame.id === node.frameId) ?? null : null;
+    } finally { await root.dispose(); }
+  }
+
+  /** A locator for this element. It gives the handle the actions, reads and waits of `Locator`. */
+  root() {
+    const { page, frame, sessionId, objectId } = this.remote();
+    return new Locator(page, [...frame.path(), { kind: 'element', objectId, sessionId }]);
+  }
+  page() { return this.remote().page; }
+
+  async waitForElementState(state, options) {
+    checkWaitUntil('state', state, ['visible', 'hidden', 'stable', 'enabled', 'disabled', 'editable']);
+    await this.root().waitForState(state, options);
   }
 }
 
@@ -196,15 +257,18 @@ function waitForTruthy(predicate, interval, remaining) {
 }
 
 /** A frame of a page. It keeps its identity while it navigates. */
-export class Frame {
+export class Frame extends queries(Object) {
   #page;
   #id;
   #parent;
   #url = '';
   #name = '';
   #detached = false;
+  document = new DocumentState();
+  observers = new Set();
 
   constructor(page, id, parent = null) {
+    super();
     this.#page = page;
     this.#id = id;
     this.#parent = parent;
@@ -217,7 +281,9 @@ export class Frame {
   name() { return this.#name; }
   isDetached() { return this.#detached || this.#page.isClosed(); }
 
-  navigated({ url, urlFragment = '', name }) {
+  navigated({ url, urlFragment = '', name, loaderId, unreachableUrl }) {
+    if (loaderId) this.document.commit(loaderId);
+    for (const observe of this.observers) observe({ url, urlFragment, loaderId, unreachableUrl });
     this.#url = url + urlFragment;
     if (name !== undefined) this.#name = name;
   }
@@ -237,9 +303,16 @@ export class Frame {
     }, this.#page.options.timeout, 'Timed out waiting for the frame to load', this.#page.signal);
   }
 
+  /** The DevTools target of a frame that runs in a process of its own. */
+  async ownTargetId() {
+    if (!this.#parent) return this.#page.targetId;
+    if ((await this.#page.oopifSessions()).some(({ frameId }) => frameId === this.#id)) return this.#id;
+    throw new Error("browserContext.newCDPSession: This frame does not have a separate CDP session, it is a part of the parent frame's session");
+  }
+
   /** A locator for the whole document of the frame. */
-  root() { return new Locator(this.#page, this.#path()); }
-  #path() { return this.#parent ? [...this.#parent.#path(), { kind: 'frame', id: this.#id }] : []; }
+  root() { return new Locator(this.#page, this.path()); }
+  path() { return this.#parent ? [...this.#parent.path(), { kind: 'frame', id: this.#id }] : []; }
 
   async frameElement() {
     if (!this.#parent) throw new Error('Frame has been detached.');
@@ -251,6 +324,45 @@ export class Frame {
   }
 
   title() { return this.evaluate(() => document.title); }
+  content() { return this.evaluate(documentContent); }
+
+  goto(url, { timeout = this.#page.navigationTimeout, ...options } = {}) {
+    const { baseURL } = this.#page.options;
+    return gotoFrame(this, baseURL ? new URL(url, baseURL).href : url, { ...options, timeout });
+  }
+
+  async setContent(html, { timeout = this.#page.navigationTimeout, waitUntil = 'load' } = {}) {
+    checkWaitUntil('waitUntil', waitUntil);
+    this.document.reopen();
+    await this.evaluate(writeDocument, html);
+    await waitForFrameState(this, waitUntil, timeout);
+  }
+
+  async waitForLoadState(state = 'load', { timeout = this.#page.navigationTimeout } = {}) {
+    await waitForFrameState(this, state, timeout);
+  }
+
+  waitForNavigation({ timeout = this.#page.navigationTimeout, ...options } = {}) {
+    return waitForFrameNavigation(this, { ...options, timeout });
+  }
+
+  async waitForURL(url, { timeout = this.#page.navigationTimeout, waitUntil = 'load' } = {}) {
+    if (urlMatcher(url, this.#page.options.baseURL)(this.url())) await waitForFrameState(this, waitUntil, timeout);
+    else await waitForFrameNavigation(this, { url, waitUntil, timeout });
+  }
+
+  async addScriptTag({ url, path, content, type } = {}) {
+    if (path) content = await readFile(path, 'utf8') + '\n//# sourceURL=' + path.replace(/\n/g, '');
+    if (!url && !content) throw new Error('Provide an object with a `url`, `path` or `content` property');
+    return this.evaluateHandle(insertScriptTag, { url, content, type });
+  }
+
+  async addStyleTag({ url, path, content } = {}) {
+    if (path) content = await readFile(path, 'utf8') + '/*# sourceURL=' + path.replace(/\n/g, '') + '*/';
+    if (!url && !content) throw new Error('Provide an object with a `url`, `path` or `content` property');
+    return this.evaluateHandle(insertStyleTag, { url, content });
+  }
+
   waitForTimeout(timeout) { return this.#page.waitForTimeout(timeout); }
 
   get id() { return this.#id ?? this.#page.sessionInfo().frameId; }
@@ -291,6 +403,7 @@ for (const name of ['locator', 'frameLocator', 'getByRole', 'getByText', 'getByL
 // The position of the options, after the selector and the values.
 const selectorMethods = {
   click: 1, dblclick: 1, hover: 1, focus: 1, check: 1, uncheck: 1, textContent: 1, innerText: 1, innerHTML: 1, inputValue: 1, isVisible: 1,
+  isHidden: 1, isChecked: 1, isDisabled: 1, isEditable: 1, isEnabled: 1, tap: 1, setChecked: 2,
   fill: 2, type: 2, press: 2, selectOption: 2, setInputFiles: 2, getAttribute: 2, dispatchEvent: 3,
 };
 for (const [name, index] of Object.entries(selectorMethods)) {
@@ -299,4 +412,7 @@ for (const [name, index] of Object.entries(selectorMethods)) {
     const locator = this.locator(selector);
     return (strict ? locator : locator.first())[name](...args);
   };
+}
+for (const name of [...Object.keys(selectorMethods), 'boundingBox', 'scrollIntoViewIfNeeded', 'selectText', 'screenshot']) {
+  ElementHandle.prototype[name] = async function (...args) { return this.root()[name](...args); };
 }

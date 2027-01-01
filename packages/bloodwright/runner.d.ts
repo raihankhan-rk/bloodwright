@@ -1,3 +1,4 @@
+import type { EventEmitter } from 'node:events';
 import type { Readable } from 'node:stream';
 import type { LaunchOptions } from './direct.js';
 
@@ -7,12 +8,19 @@ interface NavigationOptions extends Timed { waitUntil?: WaitUntil }
 interface TextOptions { exact?: boolean }
 type Text = string | RegExp;
 type SelectOption = string | { value?: string; label?: string; index?: number };
+type SelectOptions = SelectOption | ElementHandle | readonly SelectOption[] | readonly ElementHandle[] | null;
 interface FilePayload { name: string; mimeType: string; buffer: Buffer }
 
+interface LocatorFilter { has?: Locator; hasNot?: Locator; hasText?: Text; hasNotText?: Text; visible?: boolean }
+interface RoleOptions extends TextOptions {
+  checked?: boolean; description?: Text; disabled?: boolean; expanded?: boolean; includeHidden?: boolean;
+  level?: number; name?: Text; pressed?: boolean; selected?: boolean;
+}
+
 interface Finders {
-  locator(selector: string, options?: { hasText?: Text }): Locator;
+  locator(selector: string | Locator, options?: LocatorFilter): Locator;
   frameLocator(selector: string): FrameLocator;
-  getByRole(role: string, options?: TextOptions & { name?: Text; includeHidden?: boolean; level?: number }): Locator;
+  getByRole(role: string, options?: RoleOptions): Locator;
   getByLabel(text: Text, options?: TextOptions): Locator;
   getByText(text: Text, options?: TextOptions): Locator;
   getByPlaceholder(text: Text, options?: TextOptions): Locator;
@@ -29,6 +37,18 @@ interface LocatorPointerOptions extends ActionOptions {
   /** Skips the checks that wait for the element to be ready. */
   force?: boolean;
   scroll?: 'auto' | 'none';
+}
+interface ElementScreenshotOptions extends ActionOptions {
+  type?: 'png' | 'jpeg' | 'webp';
+  path?: string;
+  quality?: number;
+  style?: string;
+  caret?: 'hide' | 'initial';
+  animations?: 'disabled' | 'allow';
+  mask?: readonly Locator[];
+  maskColor?: string;
+  omitBackground?: boolean;
+  scale?: 'css' | 'device';
 }
 interface Mouse {
   move(x: number, y: number, options?: { steps?: number }): Promise<void>;
@@ -74,6 +94,11 @@ interface Routing {
   route(url: RouteURL, handler: RouteHandler, options?: { times?: number }): Promise<void>;
   unroute(url: RouteURL, handler?: RouteHandler): Promise<void>;
   unrouteAll(): Promise<void>;
+  /** Answers requests from a HAR file, or records the file when `update` is set. */
+  routeFromHAR(har: string, options?: {
+    notFound?: 'abort' | 'fallback'; url?: string | RegExp;
+    update?: boolean; updateContent?: 'embed' | 'attach'; updateMode?: 'minimal' | 'full';
+  }): Promise<void>;
   routeWebSocket(url: RouteURL, handler: (webSocket: WebSocketRoute) => unknown): Promise<void>;
 }
 /** A WebSocket that a test answers, or its server side from `connectToServer()`. */
@@ -85,6 +110,12 @@ export interface WebSocketRoute extends AsyncDisposable {
   onClose(handler: (code: number | undefined, reason: string | undefined) => unknown): void;
   close(options?: { code?: number; reason?: string }): Promise<void>;
   connectToServer(): WebSocketRoute;
+}
+export interface Tracing {
+  startHar(path: string, options?: {
+    content?: 'omit' | 'embed' | 'attach'; mode?: 'full' | 'minimal'; urlFilter?: string | RegExp; resourcesDir?: string;
+  }): Promise<AsyncDisposable>;
+  stopHar(): Promise<void>;
 }
 
 type ClockTime = number | string | Date;
@@ -236,9 +267,12 @@ interface ContextEvents extends SharedEvents {
   pageclose: Page;
   pageload: Page;
   weberror: WebError;
+  serviceworker: Worker;
 }
 
 type EventPredicate<Event> = (value: Event) => boolean | Promise<boolean>;
+
+type URLMatch = string | RegExp | ((url: URL) => boolean) | { test(url: string): boolean };
 
 interface ResponseMetadata {
   url(): string;
@@ -303,6 +337,15 @@ export class Page implements Finders, AsyncDisposable, Bindings {
   clearPageErrors(): Promise<void>;
   readonly clock: Clock;
   readonly request: APIRequestContext;
+  readonly coverage: Coverage;
+  readonly localStorage: WebStorage;
+  readonly sessionStorage: WebStorage;
+  requestGC(): Promise<void>;
+  readonly webmcp: WebMCP;
+  pause(): Promise<void>;
+  pickLocator(): Promise<Locator>;
+  cancelPickLocator(): Promise<void>;
+  hideHighlight(): Promise<void>;
   keyboard: {
     down(key: string): Promise<void>;
     up(key: string): Promise<void>;
@@ -315,6 +358,7 @@ export class Page implements Finders, AsyncDisposable, Bindings {
   route: Routing['route'];
   unroute: Routing['unroute'];
   unrouteAll: Routing['unrouteAll'];
+  routeFromHAR: Routing['routeFromHAR'];
   emulateMedia(options?: {
     media?: 'screen' | 'print' | null; colorScheme?: ColorScheme; reducedMotion?: ReducedMotion;
     forcedColors?: 'active' | 'none' | null; contrast?: 'no-preference' | 'more' | null;
@@ -352,19 +396,32 @@ export class Page implements Finders, AsyncDisposable, Bindings {
   inputValue: SelectorAction<Locator['inputValue']>;
   getAttribute: SelectorAction<Locator['getAttribute']>;
   isVisible(selector: string, options?: Timed & { strict?: boolean }): Promise<boolean>;
-  setContent(html: string, options?: Timed): Promise<void>;
+  isHidden(selector: string, options?: Timed & { strict?: boolean }): Promise<boolean>;
+  isChecked: SelectorAction<Locator['isChecked']>;
+  isDisabled: SelectorAction<Locator['isDisabled']>;
+  isEditable: SelectorAction<Locator['isEditable']>;
+  isEnabled: SelectorAction<Locator['isEnabled']>;
+  innerHTML: SelectorAction<Locator['innerHTML']>;
+  setChecked: SelectorAction<Locator['setChecked']>;
+  tap: SelectorAction<Locator['tap']>;
+  setContent(html: string, options?: NavigationOptions): Promise<void>;
   goto(url: string, options?: NavigationOptions & { referer?: string }): Promise<Response | null>;
   reload(options?: NavigationOptions): Promise<Response | null>;
   goBack(options?: NavigationOptions): Promise<Response | null>;
   goForward(options?: NavigationOptions): Promise<Response | null>;
   waitForLoadState(state?: 'load' | 'domcontentloaded' | 'networkidle', options?: Timed): Promise<void>;
-  waitForURL(url: string | RegExp | ((url: URL) => boolean), options?: NavigationOptions): Promise<void>;
+  waitForURL(url: URLMatch, options?: NavigationOptions): Promise<void>;
+  $(selector: string, options?: { strict?: boolean }): Promise<ElementHandle | null>;
+  $$(selector: string): Promise<ElementHandle[]>;
+  $eval<Result, Arg = undefined, E = any>(selector: string, fn: string | ((element: E, arg: Unboxed<Arg>) => Result), arg?: Arg): Promise<Awaited<Result>>;
+  $$eval<Result, Arg = undefined, E = any>(selector: string, fn: string | ((elements: E[], arg: Unboxed<Arg>) => Result), arg?: Arg): Promise<Awaited<Result>>;
   send<Result = Record<string, unknown>>(method: string, params?: Record<string, unknown>): Promise<Result>;
   title(): Promise<string>;
   url(): string;
   content(): Promise<string>;
   mainFrame(): Frame;
   frames(): Frame[];
+  frame(selector: string | { name?: string; url?: URLMatch }): Frame | null;
   evaluateHandle: Frame['evaluateHandle'];
   addStyleTag(options: { url?: string; path?: string; content?: string }): Promise<ElementHandle<HTMLLinkElement | HTMLStyleElement>>;
   evaluate<Result = unknown>(expression: string): Promise<Result>;
@@ -391,6 +448,21 @@ export class Frame {
   frameElement(): Promise<ElementHandle>;
   title(): Promise<string>;
   waitForTimeout(timeout: number): Promise<void>;
+  content: Page['content'];
+  setContent: Page['setContent'];
+  goto(url: string, options?: Timed & { waitUntil?: WaitUntil; referer?: string }): Promise<Response | null>;
+  /** @deprecated Use `waitForURL()`. */
+  waitForNavigation(options?: Timed & { url?: URLMatch; waitUntil?: WaitUntil }): Promise<Response | null>;
+  waitForSelector(selector: string, options?: Timed & { strict?: boolean; state?: 'attached' | 'visible' }): Promise<ElementHandle>;
+  waitForSelector(selector: string, options: Timed & { strict?: boolean; state?: 'attached' | 'detached' | 'visible' | 'hidden' }): Promise<ElementHandle | null>;
+  addScriptTag(options: { url?: string; path?: string; content?: string; type?: string }): Promise<ElementHandle<HTMLScriptElement>>;
+  waitForLoadState: Page['waitForLoadState'];
+  waitForURL: Page['waitForURL'];
+  addStyleTag: Page['addStyleTag'];
+  $: Page['$'];
+  $$: Page['$$'];
+  $eval: Page['$eval'];
+  $$eval: Page['$$eval'];
   locator: Locator['locator'];
   frameLocator: Locator['frameLocator'];
   getByRole: Locator['getByRole'];
@@ -411,11 +483,18 @@ export class Frame {
   fill(selector: string, value: string, options?: Parameters<Locator['fill']>[1] & { strict?: boolean }): ReturnType<Locator['fill']>;
   type(selector: string, text: string, options?: Parameters<Locator['type']>[1] & { strict?: boolean }): ReturnType<Locator['type']>;
   press(selector: string, key: string, options?: Parameters<Locator['press']>[1] & { strict?: boolean }): ReturnType<Locator['press']>;
-  selectOption(selector: string, values: SelectOption | readonly SelectOption[], options?: Parameters<Locator['selectOption']>[1] & { strict?: boolean }): ReturnType<Locator['selectOption']>;
+  selectOption(selector: string, values: SelectOptions, options?: Parameters<Locator['selectOption']>[1] & { strict?: boolean }): ReturnType<Locator['selectOption']>;
   setInputFiles(selector: string, files: Parameters<Locator['setInputFiles']>[0], options?: Parameters<Locator['setInputFiles']>[1] & { strict?: boolean }): ReturnType<Locator['setInputFiles']>;
   getAttribute(selector: string, name: string, options?: Parameters<Locator['getAttribute']>[1] & { strict?: boolean }): ReturnType<Locator['getAttribute']>;
   dispatchEvent(selector: string, type: string, eventInit?: Record<string, unknown>, options?: Parameters<Locator['dispatchEvent']>[2] & { strict?: boolean }): ReturnType<Locator['dispatchEvent']>;
   isVisible(selector: string, options?: Timed & { strict?: boolean }): Promise<boolean>;
+  isHidden: Page['isHidden'];
+  isChecked: Page['isChecked'];
+  isDisabled: Page['isDisabled'];
+  isEditable: Page['isEditable'];
+  isEnabled: Page['isEnabled'];
+  setChecked: Page['setChecked'];
+  tap: Page['tap'];
 }
 
 /** The type that a page function gets for an argument, in which each handle becomes its object. */
@@ -443,6 +522,42 @@ export class ElementHandle<Element = any> extends JSHandle<Element> {
   asElement(): Element extends Node ? ElementHandle<Element> : ElementHandle | null;
   /** The frame inside an iframe element, or null for another element. */
   contentFrame(): Promise<Frame | null>;
+  ownerFrame(): Promise<Frame | null>;
+  $: Page['$'];
+  $$: Page['$$'];
+  $eval: Page['$eval'];
+  $$eval: Page['$$eval'];
+  waitForSelector: Frame['waitForSelector'];
+  waitForElementState(state: 'visible' | 'hidden' | 'stable' | 'enabled' | 'disabled' | 'editable', options?: ActionOptions): Promise<void>;
+  click: Locator['click'];
+  dblclick: Locator['dblclick'];
+  hover: Locator['hover'];
+  tap: Locator['tap'];
+  focus: Locator['focus'];
+  check: Locator['check'];
+  uncheck: Locator['uncheck'];
+  setChecked: Locator['setChecked'];
+  fill: Locator['fill'];
+  type: Locator['type'];
+  press: Locator['press'];
+  selectOption: Locator['selectOption'];
+  setInputFiles: Locator['setInputFiles'];
+  dispatchEvent: Locator['dispatchEvent'];
+  selectText: Locator['selectText'];
+  scrollIntoViewIfNeeded: Locator['scrollIntoViewIfNeeded'];
+  boundingBox: Locator['boundingBox'];
+  screenshot: Locator['screenshot'];
+  textContent: Locator['textContent'];
+  innerText: Locator['innerText'];
+  innerHTML: Locator['innerHTML'];
+  inputValue: Locator['inputValue'];
+  getAttribute: Locator['getAttribute'];
+  isVisible: Locator['isVisible'];
+  isHidden: Locator['isHidden'];
+  isChecked: Locator['isChecked'];
+  isDisabled: Locator['isDisabled'];
+  isEditable: Locator['isEditable'];
+  isEnabled: Locator['isEnabled'];
 }
 
 export class Locator implements Finders {
@@ -459,11 +574,14 @@ export class Locator implements Finders {
   last(): Locator;
   nth(index: number): Locator;
   or(other: Locator): Locator;
-  filter(options: { hasText: Text }): Locator;
+  filter(options?: LocatorFilter): Locator;
+  and(other: Locator): Locator;
   click(options?: LocatorPointerOptions & MouseOptions & { delay?: number }): Promise<void>;
   dblclick(options?: LocatorPointerOptions & { button?: MouseButton; delay?: number }): Promise<void>;
   dispatchEvent(type: string, eventInit?: Record<string, unknown>, options?: ActionOptions): Promise<void>;
   hover(options?: LocatorPointerOptions): Promise<void>;
+  highlight(options?: { style?: string | Record<string, string | number> }): Promise<AsyncDisposable & { dispose(): Promise<void> }>;
+  hideHighlight(): Promise<void>;
   focus(options?: ActionOptions): Promise<void>;
   boundingBox(options?: ActionOptions): Promise<{ x: number; y: number; width: number; height: number } | null>;
   scrollIntoViewIfNeeded(options?: ActionOptions): Promise<void>;
@@ -486,7 +604,7 @@ export class Locator implements Finders {
   setInputFiles(files: string | readonly string[] | FilePayload | readonly FilePayload[], options?: ActionOptions): Promise<void>;
   check(options?: LocatorPointerOptions): Promise<void>;
   uncheck(options?: LocatorPointerOptions): Promise<void>;
-  selectOption(values: SelectOption | readonly SelectOption[], options?: ActionOptions & { force?: boolean }): Promise<string[]>;
+  selectOption(values: SelectOptions, options?: ActionOptions & { force?: boolean }): Promise<string[]>;
   textContent(options?: ActionOptions): Promise<string | null>;
   innerText(options?: ActionOptions): Promise<string>;
   innerHTML(options?: ActionOptions): Promise<string>;
@@ -496,6 +614,15 @@ export class Locator implements Finders {
   all(): Promise<Locator[]>;
   allTextContents(): Promise<string[]>;
   isVisible(): Promise<boolean>;
+  isHidden(): Promise<boolean>;
+  isChecked(options?: ActionOptions): Promise<boolean>;
+  isDisabled(options?: ActionOptions): Promise<boolean>;
+  isEditable(options?: ActionOptions): Promise<boolean>;
+  isEnabled(options?: ActionOptions): Promise<boolean>;
+  setChecked(checked: boolean, options?: LocatorPointerOptions): Promise<void>;
+  tap(options?: LocatorPointerOptions): Promise<void>;
+  selectText(options?: ActionOptions & { force?: boolean }): Promise<void>;
+  screenshot(options?: ElementScreenshotOptions): Promise<Buffer>;
   waitFor(options?: ActionOptions & { state?: 'attached' | 'detached' | 'hidden' | 'visible' }): Promise<void>;
 }
 
@@ -785,15 +912,75 @@ export interface RunnerUseOptions {
   ignoreHTTPSErrors?: boolean;
   httpCredentials?: HTTPCredentials | HTTPCredentials[];
   navigationTimeout?: number;
+  /** Browser launch options; replaces the config's launchOptions for the file. Top-level in the file only. */
+  launchOptions?: Pick<LaunchOptions, 'args' | 'channel' | 'chromiumSandbox' | 'env' | 'executablePath'
+    | 'ignoreDefaultArgs' | 'timeout' | 'headless'> & {
+      artifactsDir?: string;
+      downloadsPath?: string;
+      proxy?: { server: string; bypass?: string; username?: string; password?: string };
+      slowMo?: number;
+    };
+  /** Installed browser to run; replaces the config's channel for the file. Top-level in the file only. */
+  channel?: LaunchOptions['channel'];
   /** Makes selector-based page methods throw when more than one element matches. */
   strictSelectors?: boolean;
   /** The attribute that `getByTestId` reads. Separate several names with commas. */
   testIdAttribute?: string;
 }
-export interface Browser {
+export interface Coverage {
+  startJSCoverage(options?: { resetOnNavigation?: boolean; reportAnonymousScripts?: boolean }): Promise<void>;
+  stopJSCoverage(): Promise<{
+    url: string; scriptId: string; source?: string;
+    functions: { functionName: string; isBlockCoverage: boolean; ranges: { count: number; startOffset: number; endOffset: number }[] }[];
+  }[]>;
+  startCSSCoverage(options?: { resetOnNavigation?: boolean }): Promise<void>;
+  stopCSSCoverage(): Promise<{ url: string; text?: string; ranges: { start: number; end: number }[] }[]>;
+}
+export interface Debugger {
+  pausedDetails(): { location: { file: string; line?: number; column?: number }; title: string } | null;
+  requestPause(): Promise<void>;
+  resume(): Promise<void>;
+  next(): Promise<void>;
+  runTo(location: { file: string; line?: number; column?: number }): Promise<void>;
+  on(event: 'pausedstatechanged', listener: () => void): this;
+  once(event: 'pausedstatechanged', listener: () => void): this;
+  off(event: 'pausedstatechanged', listener: () => void): this;
+}
+export interface WebMCPTool {
+  name: string;
+  description: string;
+  inputSchema?: object;
+  annotations?: { readOnly?: boolean; untrustedContent?: boolean; consequential?: boolean };
+}
+export interface WebMCP {
+  tools(options?: { timeout?: number }): Promise<WebMCPTool[]>;
+  callTool(name: string, input?: any, options?: { timeout?: number }): Promise<any>;
+}
+export interface WebStorage {
+  items(): Promise<{ name: string; value: string }[]>;
+  getItem(name: string): Promise<string | null>;
+  setItem(name: string, value: string): Promise<void>;
+  removeItem(name: string): Promise<void>;
+  clear(): Promise<void>;
+}
+export interface CDPSession extends EventEmitter {
+  send(method: string, params?: object, options?: { timeout?: number; signal?: AbortSignal }): Promise<any>;
+  detach(): Promise<void>;
+}
+export interface BrowserType {
+  name(): string;
+}
+export const errors: { TimeoutError: new (message?: string) => Error };
+
+export interface Browser extends AsyncDisposable, EventSource<{ context: BrowserContext; disconnected: Browser }>, ListenerRemoval {
+  browserType(): BrowserType;
+  contexts(): BrowserContext[];
+  isConnected(): boolean;
   version(): string;
-  newContext(options?: Omit<RunnerUseOptions, 'headless'>): Promise<BrowserContext>;
-  newPage(options?: Omit<RunnerUseOptions, 'headless'>): Promise<Page>;
+  newBrowserCDPSession(): Promise<CDPSession>;
+  close(options?: { reason?: string }): Promise<void>;
+  newContext(options?: Omit<RunnerUseOptions, 'headless' | 'launchOptions' | 'channel'>): Promise<BrowserContext>;
+  newPage(options?: Omit<RunnerUseOptions, 'headless' | 'launchOptions' | 'channel'>): Promise<Page>;
 }
 export interface AttachedBrowser extends Browser {
   /** Closes owned contexts and detaches from the external browser. */
@@ -806,7 +993,7 @@ export interface RunnerLaunchOptions extends Pick<LaunchOptions, 'headless' | 'e
   chromiumSandbox?: boolean;
   proxy?: { server: string; bypass?: string; username?: string; password?: string };
 }
-export const chromium: {
+export const chromium: BrowserType & {
   name(): 'chromium';
   launch(options?: RunnerLaunchOptions): Promise<AttachedBrowser>;
   /** Attaches to an explicit HTTP(S) discovery URL or browser-level WS(S) endpoint. */
@@ -823,8 +1010,14 @@ export interface PlaywrightLibrary {
   errors: { TimeoutError: new (message?: string) => Error };
 }
 export interface BrowserContext extends Bindings, Routing, AsyncDisposable, EventSource<ContextEvents>, ListenerRemoval {
+  readonly tracing: Tracing;
   readonly request: APIRequestContext;
   browser(): Browser;
+  newCDPSession(target: Page | Frame): Promise<CDPSession>;
+  /** @deprecated Chrome no longer has background pages, so this is always empty. */
+  backgroundPages(): Page[];
+  serviceWorkers(): Worker[];
+  readonly debugger: Debugger;
   newPage(): Promise<Page>;
   pages(): Page[];
   isClosed(): boolean;

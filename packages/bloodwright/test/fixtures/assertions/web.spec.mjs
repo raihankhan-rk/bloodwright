@@ -212,6 +212,9 @@ test('locator names', async ({ page }) => {
     page.getByTestId('it\'s'), page.locator('li').first(), page.locator('li').last(), page.locator('li').nth(1), page.locator('ul').locator('li').filter({ hasText: 'First' }),
     page.locator('li', { hasText: /Second/ }), page.locator('text=First'), page.locator('css=#heading'), page.locator('#none').or(page.locator('#heading')),
     page.frameLocator('#frame').getByText('x'), page.locator('#frame').contentFrame().locator('b'), page.locator('[data-state="Open"]'), page.locator("[data-state='Open']"),
+    page.getByRole('button', { description: 'Help', name: 'Go', exact: true, pressed: false, disabled: true, includeHidden: true }), page.getByRole('checkbox', { checked: true }),
+    page.locator('li').filter({ has: page.getByText('First'), hasNot: page.locator('b'), hasNotText: /x/ }), page.locator('li', { visible: true }), page.locator('li').filter({ visible: false }),
+    page.locator('li').and(page.getByText('First')), page.locator('ul').locator(page.locator('li').first()),
   ];
   for (const [index, locator] of locators.entries()) await outcome('locator ' + index, () => expect(locator).toHaveText('nothing'));
 });

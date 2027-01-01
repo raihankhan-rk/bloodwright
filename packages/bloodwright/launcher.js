@@ -279,6 +279,13 @@ export function operationTimeout(timeout = 30_000) {
   return timeout;
 }
 
+/** Like `AbortSignal.timeout`, which Node 22 can garbage collect inside `AbortSignal.any` so that it never fires. */
+export function timeoutSignal(milliseconds) {
+  const controller = new AbortController();
+  setTimeout(() => controller.abort(new DOMException('The operation was aborted due to timeout', 'TimeoutError')), milliseconds).unref();
+  return controller.signal;
+}
+
 function localEndpoint(port, path) {
   const number = Number(port);
   if (!Number.isInteger(number) || number < 1 || number > 65535 || !/^\/devtools\/browser\/[\w-]+$/.test(path)) return;

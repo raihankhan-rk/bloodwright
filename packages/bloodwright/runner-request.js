@@ -9,10 +9,11 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { inspect } from 'node:util';
 import { constants, createBrotliDecompress, createGunzip, createUnzip } from 'node:zlib';
 import { getDomain } from 'tldts';
-import { operationTimeout } from './launcher.js';
+import { operationTimeout, timeoutSignal } from './launcher.js';
 import { cookieFilter, filterCookies, toProtocolCookie } from './runner-cookies.js';
 import { AbortError, TimeoutError } from './runner-events.js';
 import { headerObject } from './runner-network.js';
+import { proxyAgent } from './runner-proxy.js';
 import { findCredentials } from './runner-route.js';
 import { writeStorageState } from './runner-storage.js';
 
@@ -139,13 +140,14 @@ function securityDetails(socket, origin) {
   return details;
 }
 
-function send(url, { method, headers, body, signal, ignoreHTTPSErrors }) {
+function send(url, { method, headers, body, signal, ignoreHTTPSErrors, proxy, clientCertificates }) {
   return new Promise((resolve, reject) => {
     const transport = url.protocol === 'https:' ? httpsRequest : httpRequest;
     const startTime = Date.now(), start = performance.now();
     const at = {}, connection = {};
     const mark = name => () => { at[name] = performance.now() - start; };
-    const req = transport(url, { method, headers: Object.fromEntries(headers), signal,
+    const req = transport(url, { method, headers: Object.fromEntries(headers), signal, agent: proxyAgent(proxy, url),
+      secureContext: clientCertificates?.get(url.origin),
       rejectUnauthorized: !ignoreHTTPSErrors }, res => {
       mark('response')();
       const encoding = res.headers['content-encoding']?.toLowerCase();
@@ -163,7 +165,7 @@ function send(url, { method, headers, body, signal, ignoreHTTPSErrors }) {
           domainLookupStart: at.lookup === undefined ? -1 : 0,
           domainLookupEnd: at.lookup ?? -1,
           connectStart: at.connect === undefined ? -1 : at.lookup ?? 0,
-          secureConnectionStart: at.secure === undefined ? -1 : at.connect,
+          secureConnectionStart: at.secure === undefined ? -1 : at.connect ?? -1,
           connectEnd: connectEnd ?? -1,
           requestStart: connectEnd ?? at.reused ?? -1,
           responseStart: at.response,
@@ -180,6 +182,8 @@ function send(url, { method, headers, body, signal, ignoreHTTPSErrors }) {
         mark('reused')();
         return identify();
       }
+      // A proxy agent hands over a socket that is already connected.
+      if (!socket.connecting) identify();
       const listeners = { lookup: mark('lookup'), connect: () => { mark('connect')(); identify(); }, secureConnect: () => { mark('secure')(); identify(); } };
       for (const [name, listener] of Object.entries(listeners)) socket.once(name, listener);
       req.once('close', () => { for (const [name, listener] of Object.entries(listeners)) socket.off(name, listener); });
@@ -260,7 +264,7 @@ export class APIRequestContext {
   /** `input` is a URL, or a request of a page to repeat. */
   async fetch(input, options = {}) {
     const timeout = operationTimeout(options.timeout ?? this.#options.timeout);
-    const deadline = timeout ? AbortSignal.timeout(timeout) : undefined;
+    const deadline = timeout ? timeoutSignal(timeout) : undefined;
     if (options.signal?.aborted) throw new AbortError('The operation was aborted', { cause: options.signal.reason });
     try { return await this.#fetch(input, options, deadline); }
     catch (error) {
@@ -315,6 +319,7 @@ export class APIRequestContext {
       }
       log.push(`→ ${method} ${url}`, ...[...outgoing].map(([name, value]) => `  ${name}: ${value}`));
       const answer = await send(url, { method, headers: outgoing, body, signal,
+        proxy: this.#options.proxy, clientCertificates: await this.#certificates(),
         ignoreHTTPSErrors: options.ignoreHTTPSErrors ?? this.#options.ignoreHTTPSErrors }).catch(async error => {
         if (signal.aborted || !maxRetries) throw error;
         if (retries >= maxRetries) throw new Error(`Failed after ${retries + 1} attempt(s): ${error}`, { cause: error });
@@ -361,6 +366,12 @@ export class APIRequestContext {
       this.#responses.add(response);
       return response;
     }
+  }
+
+  // Read on first use, because most suites have none.
+  #certificates() {
+    const { clientCertificates } = this.#options;
+    return this.#options.certificates ??= clientCertificates && import('./runner-certificates.js').then(({ loadCertificates }) => loadCertificates(clientCertificates));
   }
 
   async #allCookies() {

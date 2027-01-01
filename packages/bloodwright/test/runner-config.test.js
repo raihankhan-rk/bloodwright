@@ -109,18 +109,13 @@ test('config use sets custom fixture options, below later fixtures and test.use'
 test('use, context and launch options without an effect are rejected, or warn when they only change output', async t => {
   const warn = t.mock.method(console, 'warn', () => {});
   const load = use => projectOptions({ projects: [{ use }] }, process.cwd(), undefined, /\.spec\.js$/);
-  const proxy = { server: 'http://proxy.example' };
-  const context = { clientCertificates: [{ origin: 'https://a.example' }], proxy };
-  const rejected = { ...context, browserName: 'firefox', connectOptions: { wsEndpoint: 'ws://a.example' },
+  const rejected = { browserName: 'firefox', connectOptions: { wsEndpoint: 'ws://a.example' },
     defaultBrowserType: 'webkit' };
   for (const [key, value] of Object.entries(rejected)) {
     assert.throws(() => load({ [key]: value }), new RegExp('settings: use\\.' + key + '\\.'));
   }
-  assert.throws(() => load({ contextOptions: { recordHar: { path: 'a.har' } } }), /settings: use\.contextOptions\.recordHar\./);
-  assert.throws(() => load({ launchOptions: { slowMo: 1, proxy } }), /settings: use\.launchOptions\.proxy, use\.launchOptions\.slowMo\./);
-  for (const [key, value] of Object.entries({ ...context, recordVideo: { dir: 'a' } })) {
-    assert.throws(() => checkContextOptions({ [key]: value }), new RegExp('Unsupported browser context options: ' + key));
-  }
+  assert.throws(() => load({ contextOptions: { recordVideo: { dir: 'a' } } }), /settings: use\.contextOptions\.recordVideo\./);
+  assert.throws(() => checkContextOptions({ recordVideo: { dir: 'a' } }), /Unsupported browser context options: recordVideo/);
   load({ browserName: 'chromium', actionTimeout: 0, trace: 'off', acceptDownloads: true, contextOptions: { bypassCSP: false } });
   assert.equal(warn.mock.callCount(), 0);
   load({ trace: 'on', screenshot: 'on', launchOptions: { tracesDir: 'a' } });
@@ -134,12 +129,12 @@ test('use, context and launch options without an effect are rejected, or warn wh
       test.use({ trace: 'on', browserName: 'chromium' });
       test('runs', () => {});
     `,
-    'b.spec.mjs': `import { test } from '@playwright/test';\ntest.use({ proxy: { server: 'http://proxy.example' } });\ntest('never runs', () => {});`,
+    'b.spec.mjs': `import { test } from '@playwright/test';\ntest.use({ connectOptions: { wsEndpoint: 'ws://a.example' } });\ntest('never runs', () => {});`,
   });
   const { stdout, stderr } = await run(dir, 'a.spec.mjs');
   assert.match(stdout, /1 passed, 0 failed/);
   assert.match(stderr, /ignores this test\.use\(\) option: trace/);
-  await assert.rejects(run(dir, 'b.spec.mjs'), /Unsupported lightweight runner fixture option: proxy/);
+  await assert.rejects(run(dir, 'b.spec.mjs'), /Unsupported lightweight runner fixture option: connectOptions/);
 });
 
 test('use, context and launch options reach the browser', live, async t => {
@@ -179,7 +174,6 @@ test('use, context and launch options reach the browser', live, async t => {
         const context = await browser.newContext({ locale: 'es-ES', deviceScaleFactor: 3 });
         assert.deepEqual(await (await context.newPage()).evaluate(() => [navigator.language, devicePixelRatio]), ['es-ES', 3]);
         await context.close();
-        await assert.rejects(browser.newContext({ proxy: { server: 'http://proxy.example' } }), /Unsupported browser context options: proxy/);
         await assert.rejects(browser.newPage({ recordVideo: { dir: 'a' } }), /recordVideo/);
       });
     `,

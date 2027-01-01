@@ -309,7 +309,7 @@ test('runner infers baseURL from a single webServer port unless use overrides it
   ]);
 });
 
-test('page waitForURL matches current and future URLs, including relative hashes', live, async (t) => {
+test('page waitForURL matches current and future URLs, and resolves strings against baseURL only', live, async (t) => {
   const server = createServer((_req, res) => res.end('<a href="#anchor">anchor</a>'));
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   t.after(() => new Promise(resolve => server.close(resolve)));
@@ -321,18 +321,19 @@ test('page waitForURL matches current and future URLs, including relative hashes
     test('wait for matched URL', async ({ page }) => {
       await Promise.all([page.waitForURL('/section/page'), page.goto('/section/page')]);
       await page.waitForURL(new RegExp('/section/page$', 'g'));
-      const hash = page.waitForURL('#anchor');
+      const hash = page.waitForURL('/section/page#anchor');
       await page.locator('a').click();
       await hash;
       await page.waitForURL(url => url.hash === '#anchor', { waitUntil: 'commit' });
-      await assert.rejects(page.waitForURL('#missing', { timeout: 30 }), /Timeout 30ms exceeded/);
-      await assert.rejects(page.waitForURL(42), /Expected a URL string, RegExp or predicate/);
+      await assert.rejects(page.waitForURL('#anchor', { timeout: 30 }), /Timeout 30ms exceeded/);
+      await assert.rejects(page.waitForURL(42), /url parameter should be string, RegExp, URLPattern or function/);
     });
     test.describe('without baseURL', () => {
       test.use({ baseURL: undefined });
-      test('path relative to current URL', async ({ page }) => {
+      test('a string is a glob for the whole URL', async ({ page }) => {
         await page.goto(${JSON.stringify(baseURL + '/section/start')});
-        await Promise.all([page.waitForURL('next'), page.goto(${JSON.stringify(baseURL + '/section/next')})]);
+        await Promise.all([page.waitForURL('**/next'), page.goto(${JSON.stringify(baseURL + '/section/next')})]);
+        await assert.rejects(page.waitForURL('next', { timeout: 30 }), /Timeout 30ms exceeded/);
       });
     });
   `);
@@ -475,7 +476,7 @@ test('runner TodoMVC locator actions, accessible names and assertions', live, as
         + '<input id="first" aria-labelledby="ref" aria-label="ARIA" placeholder="Place" title="Title">'
         + '<label>Associated<input id="second" aria-label="ARIA" placeholder="Place"></label>'
         + '<label>Label<input id="third" placeholder="Place" title="Title"></label>'
-        + '<textarea id="fourth" placeholder="Place" title="  "></textarea>'
+        + '<textarea id="fourth" placeholder="Place"></textarea>'
         + '<input id="fifth" title="Title"><button>Click me</button>'
         + '<input id="sixth" placeholder="Input hint" title="Input title">'
         + '<textarea id="seventh" placeholder="Textarea hint" title="Textarea title"></textarea>'
@@ -664,7 +665,7 @@ test('runner click can scroll a target out from under a fixed header', live, asy
   assert.match(stdout, /1 passed, 0 failed, 0 skipped/);
 });
 
-test('runner type and press can focus a zero-size textarea but do not type into an unfocusable element', live, async (t) => {
+test('runner type and press can focus a zero-size textarea and, as in Playwright, keep the focus for an unfocusable element', live, async (t) => {
   const { path } = await spec(t, `
     import assert from 'node:assert/strict';
     import { test } from '@playwright/test';
@@ -676,8 +677,8 @@ test('runner type and press can focus a zero-size textarea but do not type into 
       await page.evaluate(() => document.querySelector('#reset').focus());
       await editor.type('bc', { timeout: 1000 });
       assert.equal(await editor.inputValue(), 'abc');
-      await assert.rejects(page.locator('#other').press('z', { timeout: 100 }), /element not focusable/);
-      assert.equal(await editor.inputValue(), 'abc');
+      await page.locator('#other').press('z', { timeout: 1000 });
+      assert.equal(await editor.inputValue(), 'abcz');
     });
   `);
   const { stdout } = await run(path, '--executable-path', executablePath);

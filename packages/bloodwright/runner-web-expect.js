@@ -2,6 +2,7 @@
 // (https://github.com/microsoft/playwright). Copyright (c) Microsoft Corporation. Licensed under the Apache License, Version 2.0.
 import { inspect as describe } from 'node:util';
 import { AriaTemplateError, readAriaTemplate } from './runner-aria.js';
+import { debuggable, subtitle } from './runner-debugger.js';
 import { closedMessage } from './runner-events.js';
 import { getUtils } from './runner-expect-library.js';
 import { isTransientFrameError } from './runner-frames.js';
@@ -123,7 +124,8 @@ async function retry(state, receiver, matcherName, { timeout = state.timeout, si
     return { matches: isNot, received: last?.received, timeout, log: compressLog(log),
       errorMessage: last?.missing ? 'Error: element(s) not found' : undefined, ...details };
   };
-  return page.trackStep('expect(' + (target ? 'locator' : 'page') + ').' + matcherName + '()', async () => {
+  const title = () => 'Expect "' + matcherName.replace(/[A-Z]/g, letter => '.' + letter.toLowerCase()) + '"' + (target ? subtitle(receiver) : '');
+  return debuggable(page, title, () => page.trackStep('expect(' + (target ? 'locator' : 'page') + ').' + matcherName + '()', async () => {
     for (let interval = 0;; interval = Math.min(100, Math.max(8, interval * 2))) {
       try {
         if (interval) await within(new Promise(() => {}), Math.min(interval, deadline - performance.now()), signal);
@@ -156,7 +158,7 @@ async function retry(state, receiver, matcherName, { timeout = state.timeout, si
         if (!replaced) return finish({ errorMessage: 'Error: ' + error.message.split('\n    at ')[0].replace(/^Error: /, '') });
       }
     }
-  });
+  }));
 }
 
 const root = [{ kind: 'css', query: ':root' }];

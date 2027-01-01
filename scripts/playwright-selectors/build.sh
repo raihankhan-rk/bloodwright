@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Rebuilds packages/bloodwright/playwright-selectors.js from Playwright's own selector parser and engines,
-# and packages/bloodwright/playwright-picker.js from its highlight, element picker and selector generator.
+# packages/bloodwright/playwright-picker.js from its highlight, element picker and selector generator, and
+# packages/bloodwright/playwright-webauthn.js from its virtual authenticator.
 # Usage: bash scripts/playwright-selectors/build.sh   (needs git, node, npx, python3, network)
 set -euo pipefail
 version=1.66.1
@@ -29,6 +30,7 @@ export const create = (testIdAttributeName: string, customEngines: { name: strin
   return { injected, createRecorder: () => new Recorder(injected, { hideToolbar: true }) };
 };
 TS
+echo "export { inject } from '@injected/webAuthn';" > "$work/webauthn.ts"
 bundle() {
   npx --yes esbuild@0.28.2 "$work/$1.ts" --bundle --minify --charset=ascii --legal-comments=none --log-level=warning \
     "--alias:@isomorphic=$packages/isomorphic" "--alias:@injected=$packages/injected/src" "${@:2}"
@@ -37,6 +39,7 @@ bundle parser --format=esm --platform=neutral > "$work/parser.js"
 bundle engines --format=iife --global-name=bundle > "$work/engines.js"
 bundle strings --format=esm --platform=neutral > "$work/strings.js"
 bundle picker --format=iife --global-name=bundle --loader:.css=text > "$work/picker.js"
+bundle webauthn --format=iife --global-name=bundle > "$work/webauthn.js"
 WORK=$work VERSION=$version TARGET=$target node <<'NODE'
 const { readFileSync, writeFileSync } = require('node:fs');
 const { WORK, VERSION, TARGET } = process.env;
@@ -71,4 +74,7 @@ ${readFileSync(WORK + '/parser.js', 'utf8')}`);
 writeFileSync(TARGET + '/playwright-picker.js', header('highlight, element picker and selector generator', 'bundles and minifies them') + `/** An expression for the page that creates the highlight and the element picker. */
 export const pickerSource = ${JSON.stringify('(() => {' + readFileSync(WORK + '/picker.js', 'utf8').trim() + 'return bundle.create})()')};
 ${readFileSync(WORK + '/strings.js', 'utf8')}`);
+writeFileSync(TARGET + '/playwright-webauthn.js', header('virtual WebAuthn authenticator', 'bundles and minifies its page side') + `/** A script that answers navigator.credentials in the page through the __pwWebAuthnBinding function. */
+export const webAuthnSource = ${JSON.stringify('(() => {' + readFileSync(WORK + '/webauthn.js', 'utf8').trim() + 'bundle.inject(globalThis)})()')};
+`);
 NODE

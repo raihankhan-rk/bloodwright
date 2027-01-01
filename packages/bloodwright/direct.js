@@ -41,12 +41,13 @@ async function discoveryPayload(body) {
   }
 }
 
-async function discoverWebSocket(input, timeout, signal) {
+async function discoverWebSocket(input, timeout, signal, headers) {
   const url = endpointUrl(input);
   if (url.protocol === 'ws:' || url.protocol === 'wss:') return url;
   url.pathname = url.pathname.replace(/\/$/, '') + '/json/version';
   const response = await fetch(url, {
     redirect: 'error',
+    headers,
     signal: timeout ? AbortSignal.any([timeoutSignal(timeout), ...(signal ? [signal] : [])]) : signal,
   }).catch(() => {
     signal?.throwIfAborted();
@@ -70,10 +71,10 @@ async function discoverWebSocket(input, timeout, signal) {
   return ws;
 }
 
-async function openWebSocket(url, timeout, signal) {
+async function openWebSocket(url, timeout, signal, headers) {
   signal?.throwIfAborted();
   return new Promise((resolve, reject) => {
-    const socket = new WebSocket(url);
+    const socket = headers ? new WebSocket(url, { headers }) : new WebSocket(url);
     const timer = timeout ? setTimeout(() => fail('CDP WebSocket connection timed out'), timeout) : undefined;
     function cleanup() {
       clearTimeout(timer);
@@ -127,6 +128,9 @@ export class CDPClient extends EventEmitter {
   get pid() {
     return this.#local?.pid;
   }
+
+  /** The browser's process, when this client launched it. */
+  get process() { return this.#local?.child; }
 
   #finish(reason) {
     if (this.#finished) return;
@@ -294,11 +298,11 @@ export class CDPClient extends EventEmitter {
   }
 }
 
-async function connect(endpoint, timeout, local, signal) {
-  const url = await discoverWebSocket(endpoint, timeout, signal);
+async function connect(endpoint, timeout, local, signal, headers) {
+  const url = await discoverWebSocket(endpoint, timeout, signal, headers);
   const transport = url.protocol === 'ws:'
-    ? await openRawWebSocketTransport(url, timeout, signal)
-    : await openWebSocket(url, timeout, signal);
+    ? await openRawWebSocketTransport(url, timeout, signal, headers)
+    : await openWebSocket(url, timeout, signal, headers);
   return new CDPClient(transport, timeout, local);
 }
 
@@ -343,7 +347,7 @@ export async function launchDirect(options = {}, signal) {
     if (typeof options.profile !== 'string' || !options.profile) throw new TypeError('Profile must be a non-empty directory path');
     if (options.cdpUrl !== undefined) throw new Error('Profile requires a locally launched browser; omit cdpUrl');
   }
-  if (options.cdpUrl !== undefined) return connect(options.cdpUrl, timeout, undefined, signal);
+  if (options.cdpUrl !== undefined) return connect(options.cdpUrl, timeout, undefined, signal, options.headers);
   if (options.transport === 'pipe' || (options.transport !== 'websocket' && process.platform !== 'win32')) {
     return launchPipe(options, timeout, signal, options.transport === undefined);
   }

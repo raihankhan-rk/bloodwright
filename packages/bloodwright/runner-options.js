@@ -18,7 +18,7 @@ const artifacts = { ignoreSnapshots: false };
 const warnings = {
   use: { screenshot: 'off', trace: 'off', video: 'off' },
   launch: { tracesDir: undefined },
-  config: { ...artifacts, quiet: false, reporter: undefined, reportSlowTests: null, updateSnapshots: undefined, updateSourceMethod: undefined },
+  config: { ...artifacts, reporter: undefined, reportSlowTests: null, updateSnapshots: undefined, updateSourceMethod: undefined },
   project: artifacts,
   expect: { toHaveScreenshot: undefined, toMatchSnapshot: undefined },
   webServer: { gracefulShutdown: undefined, name: undefined, stderr: 'pipe', stdout: 'ignore' },

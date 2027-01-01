@@ -174,9 +174,32 @@ export class TestInfo {
     if (Array.isArray(error?.errors)) for (const child of error.errors) this.record(child);
   }
 
+  /** What failed so far, for the step that it ended. */
+  get failure() { return this.errors.length ? Object.assign(new Error(this.errors[0].message ?? this.errors[0].value), this.errors[0]) : undefined; }
+
   isFailure() { return this.status !== 'skipped' && this.status !== this.expectedStatus; }
 
-  attach(name, options) { return attach(this, name, options); }
+  attach = withLocation(async (location, name, options) => {
+    const attachment = await attach(this, name, options);
+    if (!this.steps) return this.addAttachment(attachment);
+    const step = this.steps.begin({ title: 'Attach "' + name + '"', category: 'test.attach', location });
+    this.addAttachment(attachment, step);
+    step.end();
+  });
+  addAttachment(attachment, step) {
+    Array.prototype.push.call(this.attachments, attachment);
+    this.steps?.attach(attachment, step);
+  }
+
+  /** Sends the steps and attachments of this test to reporters as they happen. */
+  reportSteps(steps) {
+    this.steps = steps;
+    Object.defineProperty(this, 'steps', { enumerable: false });
+    Object.defineProperty(this.attachments, 'push', { enumerable: false, value: (...attachments) => {
+      for (const attachment of attachments) this.addAttachment(attachment);
+      return this.attachments.length;
+    } });
+  }
 
   outputPath(...segments) {
     const path = join(...segments);

@@ -34,21 +34,77 @@ export async function attach(info, name, { path, body, contentType } = {}) {
     await copyFile(path, copy);
     attachment = { name, contentType: contentType ?? contentTypes[extension.slice(1).toLowerCase()] ?? 'application/octet-stream', path: copy };
   }
-  info.attachments.push(attachment);
+  return attachment;
 }
 
 const currentStep = new AsyncLocalStorage();
+const isPhase = ({ category }) => category === 'hook' || category === 'fixture';
+
+/** Sends the steps of one test run to the reporters. Attached files belong to the step that is open then. */
+export class StepLog {
+  #send;
+  #serialize;
+  #count = 0;
+  #phases = [];
+
+  /** `send` has the functions `stepBegin`, `stepEnd` and `attach`. */
+  constructor(send, serialize) {
+    this.#send = send;
+    this.#serialize = serialize;
+  }
+
+  begin({ title, category, location, params }) {
+    const step = { id: 'step@' + ++this.#count, category, annotations: [] };
+    const parent = isPhase(step) ? this.#phases.at(-1) : this.#current();
+    this.#send.stepBegin({ stepId: step.id, parentStepId: parent?.id, title, category, location, params, wallTime: Date.now() });
+    if (isPhase(step)) this.#phases.push(step);
+    step.end = error => {
+      if (step.isOver) return;
+      step.isOver = true;
+      this.#phases = this.#phases.filter(phase => phase !== step);
+      this.#send.stepEnd({ stepId: step.id, wallTime: Date.now(), error: error && this.#serialize(error), annotations: step.annotations });
+    };
+    return step;
+  }
+
+  #current() {
+    const step = currentStep.getStore();
+    return step && !step.isOver ? step : this.#phases.at(-1);
+  }
+
+  attach(attachment, step) { this.#send.attach({ stepId: step?.id ?? this.#current()?.id, attachment }); }
+
+  /** Runs `body` as a step. */
+  async run(details, body) {
+    const step = this.begin(details);
+    try {
+      const result = await (isPhase(step) ? body() : currentStep.run(step, body));
+      step.end();
+      return result;
+    } catch (error) {
+      step.end(error);
+      throw error;
+    }
+  }
+}
+
+/** Runs `body` as a step when reporters receive the steps of `info`. */
+export const asStep = (info, details, body) => info?.steps ? info.steps.run(details, body) : body();
+
+const currentTitles = new AsyncLocalStorage();
 
 class TestStepInfo {
-  annotations = [];
   #info;
+  #step;
   #titlePath;
-  constructor(info, title) {
+  constructor(info, title, step) {
     this.#info = info;
-    this.#titlePath = [...(currentStep.getStore() ?? info).titlePath, title];
+    this.#step = step;
+    this.annotations = step?.annotations ?? [];
+    this.#titlePath = [...currentTitles.getStore() ?? info.titlePath, title];
   }
   get titlePath() { return [...this.#titlePath]; }
-  attach(name, options) { return attach(this.#info, name, options); }
+  async attach(name, options) { this.#info.addAttachment(await attach(this.#info, name, options), this.#step); }
   skip = withLocation((location, ...args) => {
     if (args.length && !args[0]) return;
     this.annotations.push({ type: 'skip', description: args[1], location });
@@ -58,16 +114,17 @@ class TestStepInfo {
 
 /** Runs `body` as a step of the test that `info` describes. */
 export async function runStep(info, { location, title, body, timeout, box }) {
-  const step = new TestStepInfo(info, title);
-  let timer, timedOut = false;
-  const running = currentStep.run(step, async () => {
+  const reported = info.steps?.begin({ title, category: 'test.step', location });
+  const step = new TestStepInfo(info, title, reported);
+  let timer, timedOut = false, failure;
+  const running = currentStep.run(reported, () => currentTitles.run(step.titlePath, async () => {
     try { return await body(step); }
     catch (error) {
       if (error instanceof StepSkip) return undefined;
       if (timedOut) info.record(error);
       throw error;
     }
-  });
+  }));
   try {
     if (!timeout) return await running;
     return await Promise.race([running, new Promise((_, reject) => {
@@ -77,10 +134,14 @@ export async function runStep(info, { location, title, body, timeout, box }) {
       }, timeout);
     })]);
   } catch (error) {
+    failure = error ?? new Error(String(error));
     if (box && error instanceof Error) {
       const { file, line, column } = location;
       error.stack = error.name + ': ' + error.message + '\n    at ' + file + ':' + line + ':' + column;
     }
     throw error;
-  } finally { clearTimeout(timer); }
+  } finally {
+    clearTimeout(timer);
+    reported?.end(failure);
+  }
 }

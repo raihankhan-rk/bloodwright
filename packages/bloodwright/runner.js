@@ -29,14 +29,14 @@ import { APIRequestContext, createRequestContext, request } from './runner-reque
 import { applyStorageState, saveStorageState } from './runner-storage.js';
 import { withLocation } from './runner-location.js';
 import { addGitInfo } from './runner-git-info.js';
-import { runStep } from './runner-steps.js';
+import { asStep, runStep, StepLog } from './runner-steps.js';
 import { currentTestInfo, Interruption, modifierAnnotation, recorded, serializeError, setCurrentTestInfo, SkipTest, TestInfo, TestTimeout } from './runner-test-info.js';
 import { canIgnoreUse, checkChoices, checkContextOptions, checkFileLaunchOptions, checkSettings, contextTimeouts, defined, launchContext, launchSettings, mergeUse } from './runner-options.js';
 import { watchTargets } from './runner-targets.js';
 import { assertions, decodeConfig, encodeConfig, loadConfig, resolveConfig, startWebServers } from './runner-config.js';
 import { Dispatcher } from './runner-dispatcher.js';
 import { createFileFinder, filterProjects, loadTestList, locationFilters, projectClosure, projectPhases, setupsOf } from './runner-projects.js';
-import { createReporter, readLastFailed, writeLastRun } from './runner-reporter.js';
+import { createReporters, isReporting, readLastFailed, writeLastRun } from './runner-reporter.js';
 import { createJobs, projectSuite, shardJobs, shuffleJobs, Suite, TestPlan } from './runner-suite.js';
 
 export { ElementHandle, Frame, JSHandle } from './runner-handles.js';
@@ -292,13 +292,13 @@ function createTest(fixtures = new Map()) {
     for (const [optionKey, override] of overrides) group.fixtureOptions.set(optionKey, override);
   };
   for (const hook of hookNames) {
-    test[hook] = (title, body) => {
+    test[hook] = withLocation((location, title, body) => {
       const callback = typeof title === 'function' ? title : body;
       if (typeof callback !== 'function') throw new TypeError('Expected a callback for ' + hook);
-      activeSuite().hooks[hook].push({ callback, fixtures });
-    };
+      activeSuite().hooks[hook].push({ callback, fixtures, location, title: typeof title === 'string' ? title : hook + ' hook' });
+    });
   }
-  test.extend = definitions => {
+  test.extend = withLocation((location, definitions) => {
     const extended = new Map(fixtures);
     for (const [name, value] of Object.entries(definitions)) {
       if (['launchOptions', 'channel'].includes(name)) throw new Error('bloodwright test cannot override ' + name + ' in test.extend(). Set it in test.use() or the config.');
@@ -310,17 +310,18 @@ function createTest(fixtures = new Map()) {
           || ['option', 'scope', 'auto', 'box', 'timeout', 'title'].some(key => Object.hasOwn(options, key)));
       const [valueOrSetup, { scope = inherited?.scope ?? (workerBuiltIns.has(name) ? 'worker' : 'test'),
         auto = inherited?.auto ?? false, option = Boolean(inherited?.optionKey), timeout = inherited?.timeout,
-        title = inherited?.title ?? name } = {}] = isTuple ? value : [value];
+        title = inherited?.title ?? name, box = inherited?.box } = {}] = isTuple ? value : [value];
       const setup = typeof valueOrSetup === 'function' ? valueOrSetup : async ({}, use) => use(valueOrSetup);
       if (!['test', 'worker'].includes(scope)) {
         throw new TypeError('Invalid lightweight runner fixture: ' + name);
       }
       const optionKey = option === true ? inherited?.optionKey ?? {} : undefined;
       if (timeout !== undefined) operationTimeout(timeout);
-      extended.set(name, { setup, scope, auto, inherited, optionKey, timeout, title, configurable: isTuple && options.option === true });
+      extended.set(name, { setup, scope, auto, inherited, optionKey, timeout, title, box, configurable: isTuple && options.option === true,
+        step: box || option ? undefined : { title: 'Fixture "' + title + '"', category: 'fixture', location } });
     }
     return createTest(extended);
-  };
+  });
   return test;
 }
 export const test = createTest();
@@ -1191,6 +1192,7 @@ async function executeWorker(jobs, options, slot, shutdown, report, shared) {
   const workerCache = new Map();
   const configuredFixtures = new Map();
   const workerInstances = [];
+  const startedBrowsers = new Set();
   const { config } = options.config;
   const workerInfo = { config, project: options.config.projects[options.projectIndex].project, workerIndex, parallelIndex };
   const started = new Map();
@@ -1200,7 +1202,8 @@ async function executeWorker(jobs, options, slot, shutdown, report, shared) {
   async function tearDown(instances, errors, slot, message, info) {
     for (const instance of instances.reverse()) {
       const own = instance.slot;
-      try { await withTimeout(() => instance.close(), own ?? slot, own ? fixtureTimeout(instance.title, 'teardown') : message, info); }
+      const close = () => instance.step ? asStep(info ?? activeTest, instance.step, () => instance.close()) : instance.close();
+      try { await withTimeout(close, own ?? slot, own ? fixtureTimeout(instance.title, 'teardown') : message, info); }
       catch (error) { errors.push(error); }
     }
   }
@@ -1210,6 +1213,13 @@ async function executeWorker(jobs, options, slot, shutdown, report, shared) {
     const instances = [];
     let context, opening, page;
     let managedContext = null;
+    /** Built-in fixtures that this scope set up, for the steps of a report. */
+    const builtIns = new Set();
+    const setUpBuiltIn = (name, body) => {
+      if (!info.steps || builtIns.has(name)) return body();
+      builtIns.add(name);
+      return asStep(info, builtInStep(name), body);
+    };
 
     const pageOptions = { timeout: info.timeout, ...mergeUse(options.use, entry.groups.map(group => group.options)) };
     const baseOptions = { ...optionDefaults, ...pageOptions };
@@ -1256,7 +1266,9 @@ async function executeWorker(jobs, options, slot, shutdown, report, shared) {
           return { instance: value, value };
         }
         if (name === 'browser') {
-          await runtime.getStore().withoutDeadline(() => runtime.exit(() => browserFor(target).opened()));
+          const open = () => runtime.getStore().withoutDeadline(() => runtime.exit(() => browserFor(target).opened()));
+          await (startedBrowsers.has(target) ? open() : setUpBuiltIn('browser', open));
+          startedBrowsers.add(target);
           const browserValue = browserFor(target);
           return { instance: browserValue, value: browserValue };
         }
@@ -1276,20 +1288,20 @@ async function executeWorker(jobs, options, slot, shutdown, report, shared) {
           if (!instance) {
             const { baseURL, extraHTTPHeaders, storageState, userAgent, ignoreHTTPSErrors, httpCredentials, proxy, clientCertificates } = pageOptions;
             const value = createRequestContext({ baseURL, extraHTTPHeaders, storageState, userAgent, ignoreHTTPSErrors, httpCredentials, proxy, clientCertificates }, () => runtime.getStore()?.signal);
-            instance = { value, close: async () => (await value.catch(() => {}))?.dispose() };
+            instance = { value, step: builtInStep('request'), close: async () => (await value.catch(() => {}))?.dispose() };
             cache.set('request', instance);
             instances.push(instance);
           }
-          return { instance, value: await instance.value };
+          return { instance, value: await setUpBuiltIn('request', () => instance.value) };
         }
         if (name === 'context' || name === 'page') {
           if (name === 'context') {
             const { value } = await resolveFixture('browser', fixtures, chain);
-            const base = await getContext(value);
+            const base = await setUpBuiltIn('context', () => getContext(value));
             return { instance: base, value: base };
           }
           const { value } = await resolveFixture('context', fixtures, chain);
-          page ??= await runtime.getStore().withoutDeadline(() => runtime.exit(() => value.newPage()));
+          page ??= await setUpBuiltIn('page', () => runtime.getStore().withoutDeadline(() => runtime.exit(() => value.newPage())));
           return { instance: page, value: page };
         }
         if (previous?.name === name) {
@@ -1327,7 +1339,8 @@ async function executeWorker(jobs, options, slot, shutdown, report, shared) {
           instance = startFixture(name, definition.setup, Object.fromEntries(args), isWorker ? { ...workerInfo } : info);
           entries.push({ dependencies, instance });
           (isWorker ? workerInstances : instances).push(instance);
-          return instance.value;
+          instance.step = definition.step;
+          return definition.step ? asStep(info, definition.step, () => instance.value) : instance.value;
         };
         if (definition.timeout === undefined && !isWorker) await start();
         else {
@@ -1352,17 +1365,22 @@ async function executeWorker(jobs, options, slot, shutdown, report, shared) {
           if (definition.scope === scope && definition.auto) await resolveFixture(name, fixtures);
         }
       },
-      async invoke(callback, fixtures = entry.fixtures) {
+      async invoke(callback, fixtures = entry.fixtures, onReady) {
         runtime.getStore().pageOptions = pageOptions;
         const args = [];
         const names = fixtureNames(callback) ?? [...new Set(['page', 'isMobile', 'browserName', 'javaScriptEnabled',
           'baseURL', 'request', ...fixtures.keys()])];
         for (const name of names) args.push([name, (await resolveFixture(name, fixtures)).value]);
         runtime.getStore().signal.throwIfAborted();
+        onReady?.();
         return callback(Object.fromEntries(args), info);
       },
       async close(errors, slot) {
-        await tearDown(instances, errors, slot, testTimeout(' while tearing down fixtures'), info);
+        const late = testTimeout(' while tearing down fixtures');
+        const requests = cache.get('request');
+        await tearDown(instances.filter(instance => instance !== requests), errors, slot, late, info);
+        for (const name of ['page', 'context']) if (builtIns.has(name)) info.steps?.begin(builtInStep(name)).end();
+        if (requests) await tearDown([requests], errors, slot, late, info);
         await opening?.catch(() => {});
         if (errors.length === 0 && info.status === 'passed' && !shutdown.signal.aborted && managedContext?.canRecycle() && !recycled) {
           const primary = managedContext.getPrimary();
@@ -1409,7 +1427,8 @@ async function executeWorker(jobs, options, slot, shutdown, report, shared) {
       const info = activeTestInfo();
       const condition = await invokeHook(scope, entry, modifier);
       info.modify(modifier.type, modifier.location, [Boolean(condition), modifier.description]);
-    }), ...group.hooks[kind].map(hook => scope => invokeHook(scope, entry, hook))];
+    }), ...group.hooks[kind].map(hook => scope => asStep(activeTestInfo(), { title: hook.title, category: 'hook', location: hook.location },
+      () => invokeHook(scope, entry, hook)))];
   }
 
   async function allHooks(entry, info, group, kind) {
@@ -1467,6 +1486,7 @@ async function executeWorker(jobs, options, slot, shutdown, report, shared) {
   async function run(entry, info) {
     const { groups, body } = entry;
     const scope = testScope(entry, info);
+    const before = info.steps?.begin({ title: 'Before Hooks', category: 'hook' });
     const isSetUp = await setUpSuites(entry, info, scope);
     if (isSetUp) {
       let phase = '';
@@ -1486,10 +1506,12 @@ async function executeWorker(jobs, options, slot, shutdown, report, shared) {
         }
         phase = '';
         if (failed) throw recorded;
-        await scope.invoke(body);
+        await scope.invoke(body, undefined, before?.end);
       }, info.slot, timeout => testTimeout(phase)(timeout));
     }
+    before?.end(info.failure);
     info.duration = Math.trunc(info.slot.elapsed);
+    const after = info.steps?.begin({ title: 'After Hooks', category: 'hook' });
     const slot = { timeout: timeout && info.timeout && Math.max(timeout, info.timeout), elapsed: 0 };
     if (isSetUp) {
       for (const hook of groups.toReversed().flatMap(group => hooksOf(entry, group, 'afterEach'))) {
@@ -1501,6 +1523,7 @@ async function executeWorker(jobs, options, slot, shutdown, report, shared) {
     await scope.close(errors, slot);
     for (const error of errors) info.record(error);
     info.duration += Math.trunc(slot.elapsed);
+    return after;
   }
   /** Ends the suites of `groups` that `isOver` selects, inner ones first. */
   async function endSuites(entry, info, isOver) {
@@ -1518,16 +1541,21 @@ async function executeWorker(jobs, options, slot, shutdown, report, shared) {
       timeout: configuration.timeout ?? timeout }, details);
     for (const group of entry.groups) for (const annotation of started.get(group) ?? []) info.annotate(annotation);
     report.testBegin({ testId: info.testId, startTime: Date.now() });
+    if (options.reportsSteps) {
+      const send = Object.fromEntries(['stepBegin', 'stepEnd', 'attach'].map(type => [type, message => report[type]({ testId: info.testId, ...message })]));
+      info.reportSteps(new StepLog(send, serializeError));
+    }
     const isNext = group => next?.entry.groups.includes(group) ?? false;
     const isSkipped = info.expectedStatus === 'skipped';
     if (isSkipped) info.status = 'skipped';
     if (!isSkipped || !next || entry.groups.some(group => started.has(group) && !isNext(group) && group.hooks.afterAll.length)) {
       activeTest = info;
       setCurrentTestInfo(info);
+      let after;
       try {
         if (!isSkipped) {
           if (existsSync(info.outputDir)) await rm(info.outputDir, { recursive: true, force: true });
-          await run(entry, info);
+          after = await run(entry, info);
           // A rejection that nothing handles surfaces only after pending promises settle.
           await settled();
         }
@@ -1535,17 +1563,22 @@ async function executeWorker(jobs, options, slot, shutdown, report, shared) {
         isStopped ||= info.isFailure() || info.hasStrayError;
         if (isStopped) {
           await endSuites(entry, info, () => true);
+          after?.end();
           const errors = [];
+          const cleanup = info.steps?.begin({ title: 'Worker Cleanup', category: 'hook' });
           await tearDown(workerInstances.splice(0), errors, { timeout, elapsed: 0 }, workerTimeout);
+          if (startedBrowsers.size) info.steps?.begin(builtInStep('browser')).end();
+          cleanup?.end(errors[0]);
           for (const error of errors) info.record(error);
         }
+        after?.end();
       } finally {
         setCurrentTestInfo(undefined);
         activeTest = undefined;
       }
     }
     report.testEnd({ testId: info.testId, duration: info.duration, status: info.status, expectedStatus: info.expectedStatus,
-      errors: info.errors, annotations: info.annotations, attachments: info.attachments, timeout: info.timeout, canRetry: info.canRetry });
+      errors: info.errors, annotations: info.annotations, attachments: info.steps ? [] : info.attachments, timeout: info.timeout, canRetry: info.canRetry });
     const { preserveOutput } = config;
     if (preserveOutput === 'never' || preserveOutput === 'failures-only' && !info.isFailure()) {
       await rm(info.outputDir, { recursive: true, force: true });
@@ -1581,6 +1614,8 @@ async function executeWorker(jobs, options, slot, shutdown, report, shared) {
   }
   return [...(fatalError ? [fatalError] : []), ...errors.map(serializeError)];
 }
+
+const builtInStep = name => ({ title: 'Fixture "' + name + '"', category: 'fixture' });
 
 const workerFlag = '--bloodwright-test-worker';
 
@@ -1653,6 +1688,27 @@ function workerOptions({ cliHeadless, ...options }, config, projectIndex) {
     expect: { timeout: expect.timeout === undefined ? undefined : operationTimeout(expect.timeout), toPass: expect.toPass } };
 }
 
+const eventTypes = ['stepBegin', 'stepEnd', 'attach', 'stdOut', 'stdErr'];
+const packAttachment = ({ body, ...attachment }) => ({ ...attachment, body: body && Buffer.from(body).toString('base64') });
+const packChunk = chunk => typeof chunk === 'string' ? { text: chunk } : { buffer: Buffer.from(chunk).toString('base64') };
+
+/** Sends what tests print to `report`, except what reporters print. Returns a function that stops it. */
+function captureOutput(report) {
+  const restore = [['stdout', 'stdOut'], ['stderr', 'stdErr']].map(([name, type]) => {
+    const stream = process[name];
+    const { write } = stream;
+    stream.write = (chunk, encoding, callback) => {
+      if (isReporting()) return write.call(stream, chunk, encoding, callback);
+      const isText = typeof chunk === 'string' && !['hex', 'base64', 'base64url', 'latin1', 'binary', 'ucs2', 'utf16le'].includes(encoding);
+      report[type]({ chunk: isText || typeof chunk !== 'string' ? chunk : Buffer.from(chunk, encoding) });
+      (typeof encoding === 'function' ? encoding : callback)?.();
+      return true;
+    };
+    return () => { stream.write = write; };
+  });
+  return () => { for (const undo of restore) undo(); };
+}
+
 /** Runs the first jobs of a single-worker run in this process, which already loaded the test files. */
 class LocalWorker {
   #jobs = new JobQueue();
@@ -1661,6 +1717,7 @@ class LocalWorker {
   #finished;
   #env = { ...process.env };
   #stopping;
+  #release;
 
   constructor({ project, parallelIndex, workerIndex, options, env, shutdown }) {
     Object.assign(this, { project, workerIndex, parallelIndex });
@@ -1669,9 +1726,11 @@ class LocalWorker {
     const report = {
       testBegin: message => this.#listener.testBegin(message),
       testEnd: message => this.#listener.testEnd(message),
+      ...Object.fromEntries(eventTypes.map(type => [type, message => this.#listener[type](message)])),
       done: message => this.#done.resolve(message),
     };
     const { config, ...rest } = options;
+    if (rest.capturesOutput) this.#release = captureOutput(report);
     const own = workerOptions(rest, config, project.index);
     this.#finished = assertions.run(own.expect, () => execute(this.#jobs, own, this, shutdown, report));
     this.#finished.catch(error => this.#done?.reject(error));
@@ -1686,7 +1745,7 @@ class LocalWorker {
     return this.#stopping ??= (async () => {
       this.interrupt();
       this.#jobs.close();
-      const errors = await this.#finished;
+      const errors = await this.#finished.finally(() => this.#release?.());
       const env = changedEnv(this.startEnv);
       applyEnv(changedEnvBack(this.#env));
       return { errors, env };
@@ -1716,7 +1775,12 @@ class ForkedWorker {
     });
     child.on('message', message => {
       switch (message.type) {
-        case 'testBegin': return this.#listener.testBegin(message);
+        case 'testBegin': case 'stepBegin': case 'stepEnd': return this.#listener[message.type](message);
+        case 'stdOut': case 'stdErr':
+          return this.#listener?.[message.type]({ chunk: message.text ?? Buffer.from(message.buffer, 'base64') });
+        case 'attach':
+          if (message.attachment.body !== undefined) message.attachment.body = Buffer.from(message.attachment.body, 'base64');
+          return this.#listener.attach(message);
         case 'testEnd':
           for (const attachment of message.attachments) if (attachment.body !== undefined) attachment.body = Buffer.from(attachment.body, 'base64');
           return this.#listener.testEnd(message);
@@ -1789,10 +1853,15 @@ async function workerMain() {
     const own = workerOptions(options, config, projectIndex);
     const report = {
       testBegin: message => send({ type: 'testBegin', ...message }),
-      testEnd: message => send({ type: 'testEnd', ...message,
-        attachments: message.attachments.map(({ body, ...attachment }) => ({ ...attachment, body: body && Buffer.from(body).toString('base64') })) }),
+      testEnd: message => send({ type: 'testEnd', ...message, attachments: message.attachments.map(packAttachment) }),
+      stepBegin: message => send({ type: 'stepBegin', ...message }),
+      stepEnd: message => send({ type: 'stepEnd', ...message }),
+      attach: message => send({ type: 'attach', ...message, attachment: packAttachment(message.attachment) }),
+      stdOut: ({ chunk }) => send({ type: 'stdOut', ...packChunk(chunk) }),
+      stdErr: ({ chunk }) => send({ type: 'stdErr', ...packChunk(chunk) }),
       done: message => send({ type: 'done', ...message }),
     };
+    if (options.capturesOutput) captureOutput(report);
     const errors = await assertions.run(own.expect, () => execute(loadedJobs(), own, slot, shutdown, report, shared))
       .catch(error => [serializeError(error)]);
     if (shutdown.signal.aborted || !process.connected) return;
@@ -1903,11 +1972,15 @@ async function planTests({ resolved, projects, files, filters, options, reporter
 
 /** Calls the function that a global setup or teardown file exports. */
 async function callScript(path, config) {
+  return (await importDefault(path, 'function'))(config);
+}
+
+async function importDefault(path, kind) {
   await setLoaderActive(true);
-  let script = await import(pathToFileURL(path).href);
-  for (let depth = 0; depth < 2 && script && typeof script === 'object' && 'default' in script; depth++) script = script.default;
-  if (typeof script !== 'function') throw new Error(relative(process.cwd(), path) + ': file must export a single function.');
-  return script(config);
+  let value = await import(pathToFileURL(path).href);
+  for (let depth = 0; depth < 2 && value && typeof value === 'object' && 'default' in value; depth++) value = value.default;
+  if (typeof value !== 'function') throw new Error(relative(process.cwd(), path) + ': file must export a single ' + kind + '.');
+  return value;
 }
 
 async function removeOutput(projects, configDir) {
@@ -1993,19 +2066,20 @@ async function run(paths, { config: configPath, list = false, lastFailed, lastFa
   const { config } = resolved;
   const projects = filterProjects(resolved.projects, selected === undefined ? undefined : [selected].flat());
   config.filteredProjects = projects.map(({ project }) => project);
+  const { reporter, isCustom } = await createReporters(resolved, { durations, load: path => importDefault(path, 'class') });
   const ignored = checkSettings(loaded.config, [...projectClosure(projects).keys()]
     .map(({ index, project: { use } }) => ({ ...loaded.config.projects?.[index], use })));
   if (ignored.length) console.warn('bloodwright test ignores these config settings: ' + ignored.join(', '));
 
-  const reporter = createReporter({ durations });
   const state = { reporter, maxFailures: config.maxFailures, failedCount: 0, retryStrategy: resolved.retryStrategy,
     hasMaxFailures: () => config.maxFailures > 0 && state.failedCount >= config.maxFailures,
+    fullConfig: config,
     addError({ message, stack, value }, worker) {
       state.error ??= Object.assign(new Error(message ?? value), stack && { stack });
       reporter.onError({ message, stack, value }, worker);
     } };
   const lastRunFile = resolve(lastFailedFile ?? process.env.PLAYWRIGHT_LAST_RUN_OUTPUT_FILE ?? join(projects[0].project.outputDir, '.last-run.json'));
-  const options = { ...launch, cliHeadless };
+  const options = { ...launch, cliHeadless, reportsSteps: isCustom, capturesOutput: isCustom || config.quiet };
   const stopped = Promise.withResolvers();
   stopped.promise.catch(() => {});
   const stop = (reason, error) => {
@@ -2074,10 +2148,12 @@ async function run(paths, { config: configPath, list = false, lastFailed, lastFa
   }
   const tests = plan?.root.allTests() ?? [];
   const isFlaky = config.failOnFlakyTests && tests.some(test => test.outcome() === 'flaky');
-  const status = state.stopReason ?? (state.error || state.hasMaxFailures() || isFlaky || tests.some(test => !test.ok())
+  const status = state.stopReason ?? (state.error || reporter.hasErrors() || state.hasMaxFailures() || isFlaky || tests.some(test => !test.ok())
     ? 'failed' : 'passed');
   if (!list && plan) await writeLastRun(lastRunFile, status, tests);
-  return { ...reporter.onEnd({ status }), ...(state.error && { error: state.error }) };
+  const result = await reporter.onEnd({ status });
+  await reporter.onExit();
+  return { ...result, ...(state.error && { error: state.error }) };
 }
 
 if (process.send && process.argv[2] === workerFlag && process.argv[1] === fileURLToPath(import.meta.url)) void workerMain();

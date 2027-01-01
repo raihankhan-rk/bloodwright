@@ -45,7 +45,9 @@ class TargetWatcher {
     const context = this.#contexts.get(browserContextId);
     if (!context) {
       const release = () => this.client.send('Target.detachFromTarget', { sessionId }).catch(() => {});
-      void this.client.send('Runtime.runIfWaitingForDebugger', {}, sessionId).then(release, release);
+      // On a Playwright server this can be another client's popup, which must not run before its context's scripts are in.
+      if (this.client.server) void release();
+      else void this.client.send('Runtime.runIfWaitingForDebugger', {}, sessionId).then(release, release);
     } else if (type === 'service_worker') context.serviceWorker({ sessionId, url });
     else if (openerId) {
       const created = page => {

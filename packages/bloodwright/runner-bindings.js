@@ -7,16 +7,20 @@ function exposeInPage(name, channel, encode) {
   const key = Symbol.for('bloodwright.bindings');
   if (!globalThis[key]) {
     const calls = new Map();
+    const unsent = [];
     let last = 0;
     Object.defineProperty(globalThis, key, { value: {
       call(name, args) {
         const { promise, resolve, reject } = Promise.withResolvers();
         calls.set(++last, { resolve, reject });
-        const message = JSON.stringify({ name, id: last, args: encode(args) });
-        // A Playwright server can start a popup before the channel is there.
-        const send = () => { if (globalThis[channel]) globalThis[channel](message); else setTimeout(send); };
-        send();
+        unsent.push(JSON.stringify({ name, id: last, args: encode(args) }));
+        this.send();
         return promise;
+      },
+      // A Playwright server can start a popup before the channel is there.
+      send() {
+        if (globalThis[channel]) for (const message of unsent.splice(0)) globalThis[channel](message);
+        else if (unsent.length) setTimeout(() => this.send());
       },
       settle(id, passed, value) {
         const call = calls.get(id);
@@ -27,6 +31,7 @@ function exposeInPage(name, channel, encode) {
     } });
   }
   globalThis[name] = (...args) => globalThis[key].call(name, args);
+  globalThis[key].send();
 }
 
 /** A value with the `dispose()` method that Playwright returns from calls that can be undone. */

@@ -17,7 +17,7 @@ const bodies = {
   '/sw.js': `self.answer = 42; onactivate = event => event.waitUntil(clients.claim());
     onfetch = event => { if (event.request.url.endsWith('/from-worker')) event.respondWith(new Response(${JSON.stringify(popup)}, { headers: { 'content-type': 'text/html' } })); };`,
 };
-let browser, directory, origin, port, server, site;
+let browser, directory, endpoint, origin, port, server, site;
 const seen = [];
 test.beforeAll(async () => {
   directory = mkdtempSync(join(tmpdir(), 'playwright-server-'));
@@ -34,7 +34,8 @@ test.beforeAll(async () => {
   port = site.address().port;
   origin = 'http://localhost:' + port;
   server = spawn(process.execPath, ['-e', script, process.env.PARITY_PLAYWRIGHT, process.env.PARITY_BROWSER]);
-  browser = await chromium.connect(String((await once(server.stdout, 'data'))[0]).trim());
+  endpoint = String((await once(server.stdout, 'data'))[0]).trim();
+  browser = await chromium.connect(endpoint);
 });
 test.afterAll(async () => {
   await browser.close();
@@ -91,6 +92,36 @@ for (const [name, fn] of Object.entries(kinds)) {
     await context.close();
   });
 }
+
+test('another client of the server does not let popups run early', async () => {
+  const other = await chromium.connect(endpoint);
+  const others = await other.newContext();
+  await others.route('**/*', route => route.continue());
+  await others.newPage();
+  const { context, page } = await start({}, context => context.addInitScript(() => { window.early = 'early'; }));
+  await register(page);
+  for (const fn of Object.values(kinds)) {
+    for (let i = 0; i < 3; i++) {
+      const [opened] = await Promise.all([context.waitForEvent('page'), page.evaluate(fn, popup)]);
+      expect(await (await opened.waitForFunction(() => window.seen)).jsonValue()).toBe('early');
+      await opened.close();
+    }
+  }
+  expect(others.pages()).toHaveLength(1);
+  await context.close();
+  await other.close();
+});
+
+test('a call from a popup that closes at once still arrives', async () => {
+  let calls = 0;
+  const { context, page } = await start({}, context => context.exposeFunction('count', () => { calls++; }));
+  for (let i = 0; i < 40; i++) {
+    const opened = await open(page, () => { window.open('about:blank').count(); });
+    await opened.close();
+  }
+  expect(calls).toBe(40);
+  await context.close();
+});
 
 test('a removed init script does not run', async () => {
   let script;

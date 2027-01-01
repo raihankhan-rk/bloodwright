@@ -2244,7 +2244,6 @@ export class Page extends DirectPage {
     return identifier;
   }
 
-  addScriptTag(options) { return this.trackStep('page.addScriptTag()', () => this.mainFrame().addScriptTag(options)); }
   addStyleTag(options) { return this.trackStep('page.addStyleTag()', () => this.mainFrame().addStyleTag(options)); }
 
   waitForFunction(fn, arg, options) {
@@ -2294,10 +2293,6 @@ export class Page extends DirectPage {
   }
 
   waitForURL(url, options) { return this.trackStep('page.waitForURL()', () => this.mainFrame().waitForURL(url, options)); }
-  waitForNavigation(options) { return this.trackStep('page.waitForNavigation()', () => this.mainFrame().waitForNavigation(options)); }
-  waitForSelector(selector, options) {
-    return this.trackStep('page.waitForSelector()', () => this.mainFrame().waitForSelector(selector, options));
-  }
   $(selector, options) { return this.mainFrame().$(selector, options); }
   $$(selector) { return this.mainFrame().$$(selector); }
   $eval(selector, fn, arg) { return this.mainFrame().$eval(selector, fn, arg); }
@@ -2321,10 +2316,9 @@ export class Page extends DirectPage {
     }
   }
 
-  goto(url, { timeout = this.navigationTimeout, waitUntil = 'load', referer } = {}) {
+  goto(url, { timeout = this.navigationTimeout } = {}) {
     return this.trackStep('page.goto()', async () => {
       await this.#ensureMotionTracker().catch(() => {});
-      if (waitUntil !== 'load' || referer !== undefined) return this.mainFrame().goto(url, { timeout, waitUntil, referer });
       return this.#navigationResponse(() => super.goto(this.options.baseURL ? new URL(url, this.options.baseURL).href : url, { timeout }));
     });
   }

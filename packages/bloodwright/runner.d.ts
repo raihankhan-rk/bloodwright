@@ -307,14 +307,10 @@ export class Page implements Finders, AsyncDisposable {
   getAttribute: SelectorAction<Locator['getAttribute']>;
   isVisible(selector: string, options?: Timed & { strict?: boolean }): Promise<boolean>;
   setContent(html: string, options?: Timed & { waitUntil?: WaitUntil }): Promise<void>;
-  goto(url: string, options?: Timed & { waitUntil?: WaitUntil; referer?: string }): Promise<Response | null>;
+  goto(url: string, options?: Timed): Promise<Response | null>;
   reload(options?: Timed): Promise<Response | null>;
   waitForLoadState(state?: 'load' | 'domcontentloaded' | 'networkidle', options?: Timed): Promise<void>;
   waitForURL(url: URLMatch, options?: Timed & { waitUntil?: WaitUntil }): Promise<void>;
-  /** @deprecated Use `waitForURL()`. */
-  waitForNavigation(options?: Timed & { url?: URLMatch; waitUntil?: WaitUntil }): Promise<Response | null>;
-  waitForSelector(selector: string, options?: Timed & { strict?: boolean; state?: 'attached' | 'visible' }): Promise<ElementHandle>;
-  waitForSelector(selector: string, options: Timed & { strict?: boolean; state?: 'attached' | 'detached' | 'visible' | 'hidden' }): Promise<ElementHandle | null>;
   $(selector: string, options?: { strict?: boolean }): Promise<ElementHandle | null>;
   $$(selector: string): Promise<ElementHandle[]>;
   $eval<Result, Arg = undefined, E = any>(selector: string, fn: string | ((element: E, arg: Unboxed<Arg>) => Result), arg?: Arg): Promise<Awaited<Result>>;
@@ -326,7 +322,6 @@ export class Page implements Finders, AsyncDisposable {
   mainFrame(): Frame;
   frames(): Frame[];
   evaluateHandle: Frame['evaluateHandle'];
-  addScriptTag(options: { url?: string; path?: string; content?: string; type?: string }): Promise<ElementHandle<HTMLScriptElement>>;
   addStyleTag(options: { url?: string; path?: string; content?: string }): Promise<ElementHandle<HTMLLinkElement | HTMLStyleElement>>;
   evaluate<Result = unknown>(expression: string): Promise<Result>;
   evaluate<Result>(fn: () => Result): Promise<Awaited<Result>>;
@@ -354,12 +349,14 @@ export class Frame {
   waitForTimeout(timeout: number): Promise<void>;
   content: Page['content'];
   setContent: Page['setContent'];
-  goto: Page['goto'];
+  goto(url: string, options?: Timed & { waitUntil?: WaitUntil; referer?: string }): Promise<Response | null>;
+  /** @deprecated Use `waitForURL()`. */
+  waitForNavigation(options?: Timed & { url?: URLMatch; waitUntil?: WaitUntil }): Promise<Response | null>;
+  waitForSelector(selector: string, options?: Timed & { strict?: boolean; state?: 'attached' | 'visible' }): Promise<ElementHandle>;
+  waitForSelector(selector: string, options: Timed & { strict?: boolean; state?: 'attached' | 'detached' | 'visible' | 'hidden' }): Promise<ElementHandle | null>;
+  addScriptTag(options: { url?: string; path?: string; content?: string; type?: string }): Promise<ElementHandle<HTMLScriptElement>>;
   waitForLoadState: Page['waitForLoadState'];
   waitForURL: Page['waitForURL'];
-  waitForNavigation: Page['waitForNavigation'];
-  waitForSelector: Page['waitForSelector'];
-  addScriptTag: Page['addScriptTag'];
   addStyleTag: Page['addStyleTag'];
   $: Page['$'];
   $$: Page['$$'];

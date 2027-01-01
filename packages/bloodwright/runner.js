@@ -2,7 +2,7 @@ import { AsyncLocalStorage, createHook } from 'node:async_hooks';
 import { fork } from 'node:child_process';
 import { EventEmitter, once } from 'node:events';
 import { existsSync, statSync } from 'node:fs';
-import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import nodeModule, { register } from 'node:module';
 import { join, relative, resolve } from 'node:path';
 import { setImmediate as settled } from 'node:timers/promises';
@@ -42,7 +42,7 @@ import { watchTargets } from './runner-targets.js';
 import { assertions, decodeConfig, encodeConfig, loadConfig, resolveConfig, startWebServers, workerConfig } from './runner-config.js';
 import { Dispatcher } from './runner-dispatcher.js';
 import { createFileFinder, filterProjects, loadTestList, locationFilters, projectClosure, projectPhases, setupsOf } from './runner-projects.js';
-import { createReporters, isReporting, readLastFailed, writeLastRun } from './runner-reporter.js';
+import { createMergeReporters, createReporters, isReporting, readLastFailed, writeLastRun } from './runner-reporter.js';
 import { createJobs, projectSuite, shardJobs, shuffleJobs, Suite, TestPlan } from './runner-suite.js';
 
 export { ElementHandle, Frame, JSHandle } from './runner-handles.js';
@@ -2152,6 +2152,19 @@ export function runSuite(paths = [], options = {}) {
   return withSignalCleanup(shutdown => run(paths, options, shutdown));
 }
 
+/** Merges the blob reports in `dir` into the reports of `reporter`, as `playwright merge-reports` does. */
+export async function mergeReports(dir = '.', { config: configPath, reporter } = {}) {
+  const folder = resolve(dir);
+  const stats = await stat(folder).catch(() => undefined);
+  if (!stats) throw new Error('Directory does not exist: ' + folder);
+  if (!stats.isDirectory()) throw new Error('"' + folder + '" is not a directory');
+  const loaded = configPath ? await loadConfig(configPath, setLoaderActive) : { config: {}, root: process.cwd() };
+  const resolved = resolveConfig(loaded);
+  const reporters = await createMergeReporters(resolved.configDir, reporter ?? resolved.config.reporter, path => importDefault(path, 'class'));
+  const { createMergedReport } = await import('./reporters/merge.js');
+  return createMergedReport(reporters, folder, resolved.config, configPath && resolved.config.rootDir);
+}
+
 export async function runTests(paths, options) {
   const { error, ...result } = await runSuite(paths, options);
   if (error) throw error;
@@ -2358,7 +2371,8 @@ async function run(paths, { config: configPath, list = false, lastFailed, lastFa
   const { config } = resolved;
   const projects = filterProjects(resolved.projects, selected === undefined ? undefined : [selected].flat());
   config.filteredProjects = projects.map(({ project }) => project);
-  const { reporter, isReported } = await createReporters(resolved, { durations, list, load: path => importDefault(path, 'class') });
+  const { reporter, isReported } = await createReporters(resolved, { durations, list, load: path => importDefault(path, 'class'),
+    selection: { project: selected, paths, grep, grepInvert, onlyChanged, testList, testListInvert } });
   const ignored = checkSettings(loaded.config, [...projectClosure(projects).keys()]
     .map(({ index, project: { use } }) => ({ ...loaded.config.projects?.[index], use })), resolved.hasReporter);
   if (ignored.length) console.warn('bloodwright test ignores these config settings: ' + ignored.join(', '));

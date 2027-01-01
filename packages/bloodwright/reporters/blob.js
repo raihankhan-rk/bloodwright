@@ -9,7 +9,7 @@ import { TeleReporterEmitter } from './tele-emitter.js';
 import { sanitizeForFilePath } from './utils.js';
 
 const calculateSha1 = data => createHash('sha1').update(data).digest('hex');
-const currentBlobReportVersion = 2;
+export const currentBlobReportVersion = 2;
 export class BlobReporter extends TeleReporterEmitter {
   constructor(options) {
     super((message) => this._messages.push(message));

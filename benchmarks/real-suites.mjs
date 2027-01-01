@@ -90,6 +90,7 @@ async function main() {
       flags: ['--durations', '--executable-path', browser, ...(flag ? [flag] : [])],
     }))),
   ];
+  /** @type {NodeJS.ProcessEnv} */
   const env = { ...process.env, CHROME_PATH: browser, NODE_NO_WARNINGS: '1', FORCE_COLOR: '0',
     PATH: [resolve(process.execPath, '..'), join(root, 'pnpm/node_modules/.bin'), process.env.PATH].join(':') };
   delete env.CI;
@@ -98,6 +99,7 @@ async function main() {
   try {
     for (const suite of selected) {
       const cwd = join(root, suite.cwd);
+      /** @type {{ round: number, arm: string, wallMs: number }[]} */
       const trials = [];
       /** @type {string[] | undefined} */
       let expected;

@@ -129,6 +129,12 @@ async function retry(state, receiver, matcherName, { timeout = state.timeout, si
         if (interval) await within(new Promise(() => {}), Math.min(interval, deadline - performance.now()), signal);
         if (page.isClosed()) throw new Error('Page is closed');
         if (interval && performance.now() >= deadline) return finish({ timedOut: true });
+        if (page.hasLocatorHandlers) {
+          const remaining = deadline - performance.now();
+          const handlers = page.runLocatorHandlers(remaining);
+          await (remaining === Infinity && !signal ? handlers : within(handlers, Math.min(remaining, 2 ** 31 - 1), signal));
+          if (performance.now() >= deadline) return finish({ timedOut: true });
+        }
         // As in Playwright, the first look gets an answer even with a tiny timeout. A page that hangs still ends the wait.
         const limit = interval ? deadline - performance.now() : Math.max(1_000, deadline - performance.now());
         const result = await (limit === Infinity && !signal ? read() : within(read(), Math.min(limit, 2 ** 31 - 1), signal));

@@ -1,6 +1,6 @@
-// Role, accessible name and element state rules from Playwright 1.66.1 (https://github.com/microsoft/playwright).
+// Role, accessible name, element state and ARIA snapshot rules from Playwright 1.66.1 (https://github.com/microsoft/playwright).
 // Copyright (c) Microsoft Corporation. Licensed under the Apache License, Version 2.0.
-// Bundled from packages/injected/src/roleUtils.ts. The function runs in the page, so it refers to nothing outside itself.
+// Bundled from packages/injected/src/roleUtils.ts and ariaSnapshot.ts. The function runs in the page, so it refers to nothing outside itself.
 export function roleUtils() {
   var between = function(num, first, last) {
     return num >= first && num <= last;
@@ -546,9 +546,8 @@ export function roleUtils() {
     return tokens;
   }
   var CSSParserToken = class {
-    constructor() {
-      this.tokenType = "";
-    }
+    tokenType = "";
+    value;
     toJSON() {
       return { token: this.tokenType };
     }
@@ -560,22 +559,13 @@ export function roleUtils() {
     }
   };
   var BadStringToken = class extends CSSParserToken {
-    constructor() {
-      super(...arguments);
-      this.tokenType = "BADSTRING";
-    }
+    tokenType = "BADSTRING";
   };
   var BadURLToken = class extends CSSParserToken {
-    constructor() {
-      super(...arguments);
-      this.tokenType = "BADURL";
-    }
+    tokenType = "BADURL";
   };
   var WhitespaceToken = class extends CSSParserToken {
-    constructor() {
-      super(...arguments);
-      this.tokenType = "WHITESPACE";
-    }
+    tokenType = "WHITESPACE";
     toString() {
       return "WS";
     }
@@ -584,146 +574,107 @@ export function roleUtils() {
     }
   };
   var CDOToken = class extends CSSParserToken {
-    constructor() {
-      super(...arguments);
-      this.tokenType = "CDO";
-    }
+    tokenType = "CDO";
     toSource() {
       return "<!--";
     }
   };
   var CDCToken = class extends CSSParserToken {
-    constructor() {
-      super(...arguments);
-      this.tokenType = "CDC";
-    }
+    tokenType = "CDC";
     toSource() {
       return "-->";
     }
   };
   var ColonToken = class extends CSSParserToken {
-    constructor() {
-      super(...arguments);
-      this.tokenType = ":";
-    }
+    tokenType = ":";
   };
   var SemicolonToken = class extends CSSParserToken {
-    constructor() {
-      super(...arguments);
-      this.tokenType = ";";
-    }
+    tokenType = ";";
   };
   var CommaToken = class extends CSSParserToken {
-    constructor() {
-      super(...arguments);
-      this.tokenType = ",";
-    }
+    tokenType = ",";
   };
   var GroupingToken = class extends CSSParserToken {
-    constructor() {
-      super(...arguments);
-      this.value = "";
-      this.mirror = "";
-    }
+    value = "";
+    mirror = "";
   };
   var OpenCurlyToken = class extends GroupingToken {
+    tokenType = "{";
     constructor() {
       super();
-      this.tokenType = "{";
       this.value = "{";
       this.mirror = "}";
     }
   };
   var CloseCurlyToken = class extends GroupingToken {
+    tokenType = "}";
     constructor() {
       super();
-      this.tokenType = "}";
       this.value = "}";
       this.mirror = "{";
     }
   };
   var OpenSquareToken = class extends GroupingToken {
+    tokenType = "[";
     constructor() {
       super();
-      this.tokenType = "[";
       this.value = "[";
       this.mirror = "]";
     }
   };
   var CloseSquareToken = class extends GroupingToken {
+    tokenType = "]";
     constructor() {
       super();
-      this.tokenType = "]";
       this.value = "]";
       this.mirror = "[";
     }
   };
   var OpenParenToken = class extends GroupingToken {
+    tokenType = "(";
     constructor() {
       super();
-      this.tokenType = "(";
       this.value = "(";
       this.mirror = ")";
     }
   };
   var CloseParenToken = class extends GroupingToken {
+    tokenType = ")";
     constructor() {
       super();
-      this.tokenType = ")";
       this.value = ")";
       this.mirror = "(";
     }
   };
   var IncludeMatchToken = class extends CSSParserToken {
-    constructor() {
-      super(...arguments);
-      this.tokenType = "~=";
-    }
+    tokenType = "~=";
   };
   var DashMatchToken = class extends CSSParserToken {
-    constructor() {
-      super(...arguments);
-      this.tokenType = "|=";
-    }
+    tokenType = "|=";
   };
   var PrefixMatchToken = class extends CSSParserToken {
-    constructor() {
-      super(...arguments);
-      this.tokenType = "^=";
-    }
+    tokenType = "^=";
   };
   var SuffixMatchToken = class extends CSSParserToken {
-    constructor() {
-      super(...arguments);
-      this.tokenType = "$=";
-    }
+    tokenType = "$=";
   };
   var SubstringMatchToken = class extends CSSParserToken {
-    constructor() {
-      super(...arguments);
-      this.tokenType = "*=";
-    }
+    tokenType = "*=";
   };
   var ColumnToken = class extends CSSParserToken {
-    constructor() {
-      super(...arguments);
-      this.tokenType = "||";
-    }
+    tokenType = "||";
   };
   var EOFToken = class extends CSSParserToken {
-    constructor() {
-      super(...arguments);
-      this.tokenType = "EOF";
-    }
+    tokenType = "EOF";
     toSource() {
       return "";
     }
   };
   var DelimToken = class extends CSSParserToken {
+    tokenType = "DELIM";
+    value = "";
     constructor(code) {
       super();
-      this.tokenType = "DELIM";
-      this.value = "";
       this.value = stringFromCode(code);
     }
     toString() {
@@ -742,10 +693,7 @@ export function roleUtils() {
     }
   };
   var StringValuedToken = class extends CSSParserToken {
-    constructor() {
-      super(...arguments);
-      this.value = "";
-    }
+    value = "";
     ASCIIMatch(str) {
       return this.value.toLowerCase() === str.toLowerCase();
     }
@@ -758,9 +706,9 @@ export function roleUtils() {
   var IdentToken = class extends StringValuedToken {
     constructor(val) {
       super();
-      this.tokenType = "IDENT";
       this.value = val;
     }
+    tokenType = "IDENT";
     toString() {
       return "IDENT(" + this.value + ")";
     }
@@ -769,9 +717,10 @@ export function roleUtils() {
     }
   };
   var FunctionToken = class extends StringValuedToken {
+    tokenType = "FUNCTION";
+    mirror;
     constructor(val) {
       super();
-      this.tokenType = "FUNCTION";
       this.value = val;
       this.mirror = ")";
     }
@@ -783,9 +732,9 @@ export function roleUtils() {
     }
   };
   var AtKeywordToken = class extends StringValuedToken {
+    tokenType = "AT-KEYWORD";
     constructor(val) {
       super();
-      this.tokenType = "AT-KEYWORD";
       this.value = val;
     }
     toString() {
@@ -796,9 +745,10 @@ export function roleUtils() {
     }
   };
   var HashToken = class extends StringValuedToken {
+    tokenType = "HASH";
+    type;
     constructor(val) {
       super();
-      this.tokenType = "HASH";
       this.value = val;
       this.type = "unrestricted";
     }
@@ -819,9 +769,9 @@ export function roleUtils() {
     }
   };
   var StringToken = class extends StringValuedToken {
+    tokenType = "STRING";
     constructor(val) {
       super();
-      this.tokenType = "STRING";
       this.value = val;
     }
     toString() {
@@ -829,9 +779,9 @@ export function roleUtils() {
     }
   };
   var URLToken = class extends StringValuedToken {
+    tokenType = "URL";
     constructor(val) {
       super();
-      this.tokenType = "URL";
       this.value = val;
     }
     toString() {
@@ -842,9 +792,11 @@ export function roleUtils() {
     }
   };
   var NumberToken = class extends CSSParserToken {
+    tokenType = "NUMBER";
+    type;
+    repr;
     constructor() {
       super();
-      this.tokenType = "NUMBER";
       this.type = "integer";
       this.repr = "";
     }
@@ -865,9 +817,10 @@ export function roleUtils() {
     }
   };
   var PercentageToken = class extends CSSParserToken {
+    tokenType = "PERCENTAGE";
+    repr;
     constructor() {
       super();
-      this.tokenType = "PERCENTAGE";
       this.repr = "";
     }
     toString() {
@@ -884,9 +837,12 @@ export function roleUtils() {
     }
   };
   var DimensionToken = class extends CSSParserToken {
+    tokenType = "DIMENSION";
+    type;
+    repr;
+    unit;
     constructor() {
       super();
-      this.tokenType = "DIMENSION";
       this.type = "integer";
       this.repr = "";
       this.unit = "";
@@ -1059,6 +1015,28 @@ export function roleUtils() {
     }
     return isElementStyleVisibilityVisible(select);
   }
+  function computeBox(element) {
+    const style = getElementComputedStyle(element);
+    if (!style)
+      return { visible: true, inline: false };
+    const cursor = style.cursor;
+    if (style.display === "contents") {
+      for (let child = element.firstChild; child; child = child.nextSibling) {
+        if (child.nodeType === 1 && isElementVisible(child))
+          return { visible: true, inline: false, cursor };
+        if (child.nodeType === 3 && isVisibleTextNode(child))
+          return { visible: true, inline: true, cursor };
+      }
+      return { visible: false, inline: false, cursor };
+    }
+    if (!isElementStyleVisibilityVisible(element, style))
+      return { cursor, visible: false, inline: false };
+    const rect = element.getBoundingClientRect();
+    return { cursor, visible: rect.width > 0 && rect.height > 0, inline: style.display === "inline" };
+  }
+  function isElementVisible(element) {
+    return computeBox(element).visible;
+  }
   var kTextNodeRange = Symbol("playwrightTextNodeRange");
   function isVisibleTextNode(node) {
     const document = node.ownerDocument;
@@ -1087,6 +1065,24 @@ export function roleUtils() {
   var cacheStyleAfter;
   var cacheStyleVisibility;
   var cacheLabelsByControl;
+  var cachesCounter = 0;
+  function beginDOMCaches() {
+    ++cachesCounter;
+    cacheStyle ??= /* @__PURE__ */ new Map();
+    cacheStyleBefore ??= /* @__PURE__ */ new Map();
+    cacheStyleAfter ??= /* @__PURE__ */ new Map();
+    cacheStyleVisibility ??= /* @__PURE__ */ new Map();
+    cacheLabelsByControl ??= /* @__PURE__ */ new Map();
+  }
+  function endDOMCaches() {
+    if (!--cachesCounter) {
+      cacheStyle = void 0;
+      cacheStyleBefore = void 0;
+      cacheStyleAfter = void 0;
+      cacheStyleVisibility = void 0;
+      cacheLabelsByControl = void 0;
+    }
+  }
 
   function hasExplicitAccessibleName(e) {
     return e.hasAttribute("aria-label") || e.hasAttribute("aria-labelledby");
@@ -1571,6 +1567,20 @@ export function roleUtils() {
     });
     return { text: asFlatString(result.text), elements: result.elements, derivedFromContent: outDerivedFromContent.value };
   }
+  function getElementAccessibleName(element, includeHidden) {
+    const cache = includeHidden ? cacheAccessibleNameHidden : cacheAccessibleName;
+    let accessibleName = cache?.get(element);
+    if (accessibleName === void 0) {
+      accessibleName = computeAccessibleNameComposite(
+        element,
+        includeHidden,
+        true
+        /* collectElements */
+      );
+      cache?.set(element, accessibleName);
+    }
+    return accessibleName;
+  }
   function getElementAccessibleNameText(element, includeHidden) {
     const composite = (includeHidden ? cacheAccessibleNameHidden : cacheAccessibleName)?.get(element);
     if (composite !== void 0)
@@ -1610,6 +1620,22 @@ export function roleUtils() {
     }
     return accessibleDescription;
   }
+  var kAriaInvalidRoles = [
+    "application",
+    "checkbox",
+    "columnheader",
+    "combobox",
+    "gridcell",
+    "listbox",
+    "radiogroup",
+    "rowheader",
+    "searchbox",
+    "slider",
+    "spinbutton",
+    "switch",
+    "textbox",
+    "tree"
+  ];
   function getAriaInvalid(element) {
     const ariaInvalid = element.getAttribute("aria-invalid")?.toLowerCase();
     if (!ariaInvalid || ariaInvalid.trim() === "" || ariaInvalid === "false")
@@ -1943,7 +1969,19 @@ export function roleUtils() {
     tokens.push(getCSSContent(element, "::after") || "");
     return { text: tokens.join(""), elements };
   }
+  var kAriaSelectedRoles = ["gridcell", "option", "row", "tab", "rowheader", "columnheader", "treeitem"];
+  function getAriaSelected(element) {
+    if (elementSafeTagName(element) === "OPTION")
+      return element.selected;
+    if (kAriaSelectedRoles.includes(getAriaRole(element) || ""))
+      return getAriaBoolean(element.getAttribute("aria-selected")) === true;
+    return false;
+  }
   var kAriaCheckedRoles = ["checkbox", "menuitemcheckbox", "option", "radio", "switch", "menuitemradio", "treeitem"];
+  function getAriaChecked(element) {
+    const result = getChecked(element, true);
+    return result === "error" ? false : result;
+  }
   function getCheckedAllowMixed(element) {
     return getChecked(element, true);
   }
@@ -1977,6 +2015,46 @@ export function roleUtils() {
     if (element.isContentEditable)
       return false;
     return "error";
+  }
+  var kAriaRequiredRoles = ["checkbox", "combobox", "gridcell", "listbox", "radiogroup", "spinbutton", "textbox", "tree", "columnheader", "rowheader", "searchbox", "switch", "treegrid"];
+  function getAriaRequired(element) {
+    if (["INPUT", "TEXTAREA", "SELECT"].includes(elementSafeTagName(element)) && element.hasAttribute("required"))
+      return true;
+    if (kAriaRequiredRoles.includes(getAriaRole(element) || ""))
+      return getAriaBoolean(element.getAttribute("aria-required")) === true;
+    return false;
+  }
+  var kAriaPressedRoles = ["button"];
+  function getAriaPressed(element) {
+    if (kAriaPressedRoles.includes(getAriaRole(element) || "")) {
+      const pressed = element.getAttribute("aria-pressed")?.toLowerCase();
+      if (pressed === "true")
+        return true;
+      if (pressed === "mixed")
+        return "mixed";
+    }
+    return false;
+  }
+  var kAriaExpandedRoles = ["application", "button", "checkbox", "combobox", "gridcell", "link", "listbox", "menuitem", "row", "rowheader", "tab", "treeitem", "columnheader", "menuitemcheckbox", "menuitemradio", "rowheader", "switch"];
+  function getAriaExpanded(element) {
+    if (elementSafeTagName(element) === "DETAILS")
+      return element.open;
+    if (kAriaExpandedRoles.includes(getAriaRole(element) || ""))
+      return getAriaBoolean(element.getAttribute("aria-expanded"));
+    return void 0;
+  }
+  var kAriaLevelRoles = ["heading", "listitem", "row", "treeitem"];
+  function getAriaLevel(element) {
+    const native = { "H1": 1, "H2": 2, "H3": 3, "H4": 4, "H5": 5, "H6": 6 }[elementSafeTagName(element)];
+    if (native)
+      return native;
+    if (kAriaLevelRoles.includes(getAriaRole(element) || "")) {
+      const attr = element.getAttribute("aria-level");
+      const value = attr === null ? Number.NaN : Number(attr);
+      if (Number.isInteger(value) && value >= 1)
+        return value;
+    }
+    return 0;
   }
   var kAriaDisabledRoles = ["application", "button", "composite", "gridcell", "group", "input", "link", "menuitem", "scrollbar", "separator", "tab", "checkbox", "columnheader", "combobox", "grid", "listbox", "menu", "menubar", "menuitemcheckbox", "menuitemradio", "option", "radio", "radiogroup", "row", "rowheader", "searchbox", "select", "slider", "spinbutton", "switch", "tablist", "textbox", "toolbar", "tree", "treegrid", "treeitem"];
   function getAriaDisabled(element) {
@@ -2027,6 +2105,35 @@ export function roleUtils() {
       embeddedInTargetElement: void 0
     })).filter((accessibleName) => !!accessibleName.text), " ", options.collectElements);
   }
+  function receivesPointerEvents(element) {
+    const cache = cachePointerEvents;
+    let e = element;
+    let result;
+    const parents = [];
+    for (; e; e = parentElementOrShadowHost(e)) {
+      const cached = cache.get(e);
+      if (cached !== void 0) {
+        result = cached;
+        break;
+      }
+      parents.push(e);
+      const style = getElementComputedStyle(e);
+      if (!style) {
+        result = true;
+        break;
+      }
+      const value = style.pointerEvents;
+      if (value) {
+        result = value !== "none";
+        break;
+      }
+    }
+    if (result === void 0)
+      result = true;
+    for (const parent of parents)
+      cache.set(parent, result);
+    return result;
+  }
   var cacheAccessibleName;
   var cacheAccessibleNameHidden;
   var cacheAccessibleNameText;
@@ -2038,8 +2145,47 @@ export function roleUtils() {
   var cachePseudoContent;
   var cachePseudoContentBefore;
   var cachePseudoContentAfter;
+  var cachePointerEvents;
   var cacheAriaRole;
   var cacheAriaDisabled;
+  var cachesCounter2 = 0;
+  function beginAriaCaches() {
+    beginDOMCaches();
+    ++cachesCounter2;
+    cacheAriaRole ??= /* @__PURE__ */ new Map();
+    cacheAriaDisabled ??= /* @__PURE__ */ new Map();
+    cacheAccessibleName ??= /* @__PURE__ */ new Map();
+    cacheAccessibleNameHidden ??= /* @__PURE__ */ new Map();
+    cacheAccessibleNameText ??= /* @__PURE__ */ new Map();
+    cacheAccessibleNameTextHidden ??= /* @__PURE__ */ new Map();
+    cacheAccessibleDescription ??= /* @__PURE__ */ new Map();
+    cacheAccessibleDescriptionHidden ??= /* @__PURE__ */ new Map();
+    cacheAccessibleErrorMessage ??= /* @__PURE__ */ new Map();
+    cacheIsHidden ??= /* @__PURE__ */ new Map();
+    cachePseudoContent ??= /* @__PURE__ */ new Map();
+    cachePseudoContentBefore ??= /* @__PURE__ */ new Map();
+    cachePseudoContentAfter ??= /* @__PURE__ */ new Map();
+    cachePointerEvents ??= /* @__PURE__ */ new Map();
+  }
+  function endAriaCaches() {
+    if (!--cachesCounter2) {
+      cacheAccessibleName = void 0;
+      cacheAccessibleNameHidden = void 0;
+      cacheAccessibleNameText = void 0;
+      cacheAccessibleNameTextHidden = void 0;
+      cacheAccessibleDescription = void 0;
+      cacheAccessibleDescriptionHidden = void 0;
+      cacheAccessibleErrorMessage = void 0;
+      cacheIsHidden = void 0;
+      cachePseudoContent = void 0;
+      cachePseudoContentBefore = void 0;
+      cachePseudoContentAfter = void 0;
+      cachePointerEvents = void 0;
+      cacheAriaRole = void 0;
+      cacheAriaDisabled = void 0;
+    }
+    endDOMCaches();
+  }
   var inputTypeToRole = {
     "button": "button",
     "checkbox": "checkbox",
@@ -2068,6 +2214,880 @@ export function roleUtils() {
     }
     return { text: parts.map((part) => part.text).join(separator), elements };
   }
+
+  function hasPointerCursor(ariaNode) {
+    return ariaNode.box.cursor === "pointer";
+  }
+
+  var normalizedWhitespaceCache;
+  function normalizeWhiteSpace(text) {
+    let result = normalizedWhitespaceCache?.get(text);
+    if (result === void 0) {
+      result = text.replace(/[\u200b\u00ad]/g, "").trim().replace(/\s+/g, " ");
+      normalizedWhitespaceCache?.set(text, result);
+    }
+    return result;
+  }
+  function truncateDataUrl(url) {
+    if (!url.startsWith("data:"))
+      return url;
+    const comma = url.indexOf(",");
+    if (comma === -1)
+      return url;
+    return url.slice(0, comma + 1) + "\u2026";
+  }
+  function escapeRegExp(s) {
+    return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  }
+  function longestCommonSubstring(s1, s2) {
+    const n = s1.length;
+    const m = s2.length;
+    let maxLen = 0;
+    let endingIndex = 0;
+    const dp = Array(n + 1).fill(null).map(() => Array(m + 1).fill(0));
+    for (let i = 1; i <= n; i++) {
+      for (let j = 1; j <= m; j++) {
+        if (s1[i - 1] === s2[j - 1]) {
+          dp[i][j] = dp[i - 1][j - 1] + 1;
+          if (dp[i][j] > maxLen) {
+            maxLen = dp[i][j];
+            endingIndex = i;
+          }
+        }
+      }
+    }
+    return s1.slice(endingIndex - maxLen, endingIndex);
+  }
+  var ansiRegex = new RegExp("([\\u001B\\u009B][[\\]()#?]*(?:(?:(?:[a-zA-Z\\d]*(?:;[-a-zA-Z\\d\\/#&.:=?%@~_]*)*)?\\u0007)|(?:(?:\\d{0,4}(?:;\\d{0,4})*)?[\\dA-PR-TZcf-ntqry=><~])))", "g");
+
+  function yamlEscapeKeyIfNeeded(str) {
+    if (!yamlStringNeedsQuotes(str))
+      return str;
+    return `'` + str.replace(/'/g, `''`) + `'`;
+  }
+  function yamlEscapeValueIfNeeded(str) {
+    if (!yamlStringNeedsQuotes(str))
+      return str;
+    return '"' + str.replace(/[\\"\x00-\x1f\x7f-\x9f]/g, (c) => {
+      switch (c) {
+        case "\\":
+          return "\\\\";
+        case '"':
+          return '\\"';
+        case "\b":
+          return "\\b";
+        case "\f":
+          return "\\f";
+        case "\n":
+          return "\\n";
+        case "\r":
+          return "\\r";
+        case "	":
+          return "\\t";
+        default:
+          const code = c.charCodeAt(0);
+          return "\\x" + code.toString(16).padStart(2, "0");
+      }
+    }) + '"';
+  }
+  function yamlStringNeedsQuotes(str) {
+    if (str.length === 0)
+      return true;
+    if (/^\s|\s$/.test(str))
+      return true;
+    if (/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]/.test(str))
+      return true;
+    if (/^-/.test(str))
+      return true;
+    if (/[\n:](\s|$)/.test(str))
+      return true;
+    if (/\s#/.test(str))
+      return true;
+    if (/[\n\r]/.test(str))
+      return true;
+    if (/^[&*\],?!>|@"'#%]/.test(str))
+      return true;
+    if (/[{}`]/.test(str))
+      return true;
+    if (/^\[/.test(str))
+      return true;
+    if (!isNaN(Number(str)) || ["y", "n", "yes", "no", "true", "false", "on", "off", "null", "~"].includes(str.toLowerCase()))
+      return true;
+    if (/^[-+]?\.(inf|nan)$/i.test(str))
+      return true;
+    return false;
+  }
+
+  function renderAriaSnapshotAsYaml(snapshot, options = {}) {
+    const lines = [];
+    const includeText = options.convertStringsToRegex ? textContributesInfo : () => true;
+    const renderString = options.convertStringsToRegex ? convertToBestGuessRegex : (str) => str;
+    const visitText = (text, depth) => {
+      const escaped = yamlEscapeValueIfNeeded(renderString(text));
+      if (escaped)
+        lines.push(indent(depth) + "- text: " + escaped);
+    };
+    const createKey = (node) => {
+      let key = node.role;
+      if (node.name && node.name.length <= 900) {
+        const name = renderString(node.name);
+        if (name) {
+          const isRegex = options.convertStringsToRegex && name !== node.name;
+          key += " " + (isRegex ? name : JSON.stringify(name));
+        }
+      }
+      if (node.checked === "mixed")
+        key += ` [checked=mixed]`;
+      if (node.checked === true)
+        key += ` [checked]`;
+      if (node.disabled)
+        key += ` [disabled]`;
+      if (node.expanded)
+        key += ` [expanded]`;
+      if (node.active)
+        key += ` [active]`;
+      if (node.invalid === "grammar" || node.invalid === "spelling")
+        key += ` [invalid=${node.invalid}]`;
+      if (node.invalid === true)
+        key += ` [invalid]`;
+      if (node.level)
+        key += ` [level=${node.level}]`;
+      if (node.pressed === "mixed")
+        key += ` [pressed=mixed]`;
+      if (node.pressed === true)
+        key += ` [pressed]`;
+      if (node.required)
+        key += ` [required]`;
+      if (node.selected === true)
+        key += ` [selected]`;
+      if (node.ariaHidden)
+        key += ` [aria-hidden]`;
+      if (node.ref) {
+        key += ` [ref=${node.ref}]`;
+        if (node.cursor === "pointer")
+          key += " [cursor=pointer]";
+      }
+      if (node.box)
+        key += ` [box=${node.box.x},${node.box.y},${node.box.width},${node.box.height}]`;
+      return key;
+    };
+    const visit = (node, depth) => {
+      if (node.role === "text") {
+        visitText(node.text || "", depth);
+        return;
+      }
+      options.lineToNode?.set(lines.length, node);
+      const escapedKey = indent(depth) + "- " + yamlEscapeKeyIfNeeded(createKey(node));
+      const props = [];
+      if (node.url !== void 0)
+        props.push(["url", node.url]);
+      if (node.baseURI !== void 0)
+        props.push(["baseURI", node.baseURI]);
+      if (node.placeholder !== void 0)
+        props.push(["placeholder", node.placeholder]);
+      if (node.text === void 0 && !props.length && !node.children?.length) {
+        lines.push(escapedKey);
+      } else if (node.text !== void 0 && !props.length) {
+        if (includeText(node, node.text))
+          lines.push(escapedKey + ": " + yamlEscapeValueIfNeeded(renderString(node.text)));
+        else
+          lines.push(escapedKey);
+      } else {
+        lines.push(escapedKey + ":");
+        for (const [name, value] of props)
+          lines.push(indent(depth + 1) + "- /" + name + ": " + yamlEscapeValueIfNeeded(value));
+        if (node.text !== void 0) {
+          visitText(includeText(node, node.text) ? node.text : "", depth + 1);
+        } else {
+          for (const child of node.children || []) {
+            if (typeof child === "string")
+              visitText(includeText(node, child) ? child : "", depth + 1);
+            else
+              visit(child, depth + 1);
+          }
+        }
+      }
+    };
+    for (const node of snapshot)
+      visit(node, 0);
+    return lines.join("\n");
+  }
+  function indent(depth) {
+    return "  ".repeat(depth);
+  }
+  function convertToBestGuessRegex(text) {
+    const dynamicContent = [
+      // 550e8400-e29b-41d4-a716-446655440000
+      { regex: /\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b/, replacement: "[0-9a-fA-F-]+" },
+      // 2mb
+      { regex: /\b[\d,.]+[bkmBKM]+\b/, replacement: "[\\d,.]+[bkmBKM]+" },
+      // 2ms, 20s
+      { regex: /\b\d+[hmsp]+\b/, replacement: "\\d+[hmsp]+" },
+      { regex: /\b[\d,.]+[hmsp]+\b/, replacement: "[\\d,.]+[hmsp]+" },
+      // Do not replace single digits with regex by default.
+      // 2+ digits: [Issue 22, 22.3, 2.33, 2,333]
+      { regex: /\b\d+,\d+\b/, replacement: "\\d+,\\d+" },
+      { regex: /\b\d+\.\d{2,}\b/, replacement: "\\d+\\.\\d+" },
+      { regex: /\b\d{2,}\.\d+\b/, replacement: "\\d+\\.\\d+" },
+      { regex: /\b\d{2,}\b/, replacement: "\\d+" }
+    ];
+    let pattern = "";
+    let lastIndex = 0;
+    const combinedRegex = new RegExp(dynamicContent.map((r) => "(" + r.regex.source + ")").join("|"), "g");
+    text.replace(combinedRegex, (match, ...args) => {
+      const offset = args[args.length - 2];
+      const groups = args.slice(0, -2);
+      pattern += escapeRegExp(text.slice(lastIndex, offset));
+      for (let i = 0; i < groups.length; i++) {
+        if (groups[i]) {
+          const { replacement } = dynamicContent[i];
+          pattern += replacement;
+          break;
+        }
+      }
+      lastIndex = offset + match.length;
+      return match;
+    });
+    if (!pattern)
+      return text;
+    pattern += escapeRegExp(text.slice(lastIndex));
+    return String(new RegExp(pattern));
+  }
+  function textContributesInfo(node, text) {
+    if (!text.length)
+      return false;
+    if (!node.name)
+      return true;
+    const substr = text.length <= 200 && node.name.length <= 200 ? longestCommonSubstring(text, node.name) : "";
+    let filtered = text;
+    while (substr && filtered.includes(substr))
+      filtered = filtered.replace(substr, "");
+    return filtered.trim().length / text.length > 0.1;
+  }
+
+  function distillAriaSnapshot(snapshot, options) {
+    runPlugins(snapshot, options.mode === "ai" ? aiPlugins : normalizePlugins, options);
+  }
+  function runPlugins(snapshot, plugins, options) {
+    const ctx = { snapshot, depth: -1, maxDepth: options.depth, ancestors: [], pendingContentRefs: /* @__PURE__ */ new Set() };
+    const traverse = (node, depth) => {
+      const children = [];
+      const visitChild = (child) => {
+        if (typeof child === "string") {
+          children.push(child);
+          return;
+        }
+        ctx.depth = depth + 1;
+        for (const plugin of plugins) {
+          const result = plugin.enter?.(child, ctx);
+          if (result === "remove")
+            return;
+          if (result === "unwrap") {
+            child.children.forEach(visitChild);
+            return;
+          }
+        }
+        traverse(child, depth + 1);
+        ctx.depth = depth + 1;
+        for (const plugin of plugins) {
+          const result = plugin.exit?.(child, ctx);
+          if (result === "remove")
+            return;
+          if (result === "unwrap") {
+            children.push(...child.children);
+            return;
+          }
+        }
+        children.push(child);
+      };
+      ctx.ancestors.push(node);
+      node.children.forEach(visitChild);
+      ctx.ancestors.pop();
+      node.children = children;
+    };
+    for (const plugin of plugins)
+      plugin.enter?.(snapshot.root, ctx);
+    traverse(snapshot.root, -1);
+    ctx.depth = -1;
+    for (const plugin of plugins)
+      plugin.exit?.(snapshot.root, ctx);
+  }
+  function isLeafGeneric(node) {
+    return node.role === "generic" && node.children.every((child) => typeof child === "string");
+  }
+  function isClickTargetRoot(node, ctx) {
+    return !!node.ref && hasPointerCursor(node) && !ctx.ancestors.some((ancestor) => !!ancestor.ref && hasPointerCursor(ancestor));
+  }
+  var mergeStringChildren = {
+    name: "mergeStringChildren",
+    exit(node) {
+      const children = [];
+      const buffer = [];
+      const flush = () => {
+        if (!buffer.length)
+          return;
+        const text = normalizeWhiteSpace(buffer.join(""));
+        if (text)
+          children.push(text);
+        buffer.length = 0;
+      };
+      for (const child of node.children) {
+        if (typeof child === "string") {
+          buffer.push(child);
+        } else {
+          flush();
+          children.push(child);
+        }
+      }
+      flush();
+      node.children = children;
+      if (node.children.length === 1 && node.children[0] === node.name)
+        node.children = [];
+    }
+  };
+  var unwrapSingleChildGenerics = {
+    name: "unwrapSingleChildGenerics",
+    exit(node, ctx) {
+      if (node.role !== "generic" || node.name || node.children.length > 1 || !node.children.every((child) => typeof child !== "string" && !!child.ref))
+        return;
+      if (!node.children.length && isClickTargetRoot(node, ctx))
+        return;
+      return "unwrap";
+    }
+  };
+  var removeNamelessImages = {
+    name: "removeNamelessImages",
+    exit(node, ctx) {
+      if (node.role === "img" && !node.name && !node.children.length && !isClickTargetRoot(node, ctx))
+        return "remove";
+    }
+  };
+  var rolesWithIdentifyingNames = /* @__PURE__ */ new Set([
+    "alertdialog",
+    "dialog",
+    "banner",
+    "complementary",
+    "contentinfo",
+    "form",
+    "main",
+    "navigation",
+    "region",
+    "search",
+    "application",
+    "document",
+    "figure",
+    "group",
+    "grid",
+    "listbox",
+    "menu",
+    "menubar",
+    "radiogroup",
+    "tablist",
+    "tabpanel",
+    "toolbar",
+    "tree",
+    "treegrid",
+    "table",
+    "columnheader",
+    "rowheader"
+  ]);
+  var removeRedundantNames = {
+    name: "removeRedundantNames",
+    enter(node, ctx) {
+      if (!node.ref)
+        return;
+      for (const ref of ctx.snapshot.info.get(node.ref)?.nameFromContentRefs || [])
+        ctx.pendingContentRefs.add(ref);
+      const beyondDepth = !!ctx.maxDepth && ctx.depth > ctx.maxDepth;
+      if (!beyondDepth && !isLeafGeneric(node))
+        ctx.pendingContentRefs.delete(node.ref);
+    },
+    exit(node, ctx) {
+      if (!node.ref)
+        return;
+      const nameFromContentRefs = ctx.snapshot.info.get(node.ref)?.nameFromContentRefs;
+      if (!nameFromContentRefs?.length)
+        return;
+      if (!rolesWithIdentifyingNames.has(node.role) && nameFromContentRefs.every((ref) => !ctx.pendingContentRefs.has(ref))) {
+        node.name = "";
+      } else {
+        for (const ref of nameFromContentRefs)
+          ctx.pendingContentRefs.delete(ref);
+      }
+    }
+  };
+  var removeNameRepeatingChild = {
+    name: "removeNameRepeatingChild",
+    exit(node, ctx) {
+      const parent = ctx.ancestors[ctx.ancestors.length - 1];
+      if (!parent?.name || node.role !== "generic" || node.active || Object.keys(node.props).length)
+        return;
+      const singleTextChild = node.children.length === 1 && typeof node.children[0] === "string" ? node.children[0] : void 0;
+      const text = node.name ? node.children.length ? void 0 : node.name : singleTextChild;
+      if (text && text === parent.name) {
+        if (node.ref)
+          ctx.pendingContentRefs.add(node.ref);
+        return "remove";
+      }
+    }
+  };
+  var inlineTextIntoGeneric = {
+    name: "inlineTextIntoGeneric",
+    exit(node) {
+      if (node.role !== "generic" || Object.keys(node.props).length || node.children.length !== 1)
+        return;
+      const child = node.children[0];
+      if (typeof child === "string")
+        return;
+      if (child.role !== "generic" || child.name || child.active || Object.keys(child.props).length)
+        return;
+      if (child.children.length === 1 && typeof child.children[0] === "string")
+        node.children = [child.children[0]];
+    }
+  };
+  var normalizePlugins = [
+    mergeStringChildren,
+    unwrapSingleChildGenerics
+  ];
+  var aiPlugins = [
+    mergeStringChildren,
+    removeNamelessImages,
+    removeRedundantNames,
+    inlineTextIntoGeneric,
+    removeNameRepeatingChild,
+    unwrapSingleChildGenerics
+  ];
+
+  var lastRef = 0;
+  function toInternalOptions(options) {
+    const renderBoxes = options.boxes;
+    if (options.mode === "ai") {
+      return {
+        visibility: "ariaOrVisible",
+        refs: "interactable",
+        refPrefix: options.refPrefix,
+        includeGenericRole: true,
+        renderActive: !options.doNotRenderActive,
+        renderCursorPointer: true,
+        renderBoxes
+      };
+    }
+    if (options.mode === "autoexpect") {
+      return { visibility: "ariaAndVisible", refs: "none", renderBoxes };
+    }
+    return { visibility: "aria", refs: "none", renderBoxes };
+  }
+  function generateAriaTree(rootElement, publicOptions) {
+    const options = toInternalOptions(publicOptions);
+    const visited = /* @__PURE__ */ new Set();
+    const nameSourceElements = /* @__PURE__ */ new Map();
+    const snapshot = {
+      root: { role: "fragment", name: "", children: [], props: {}, box: computeBox(rootElement), receivesPointerEvents: true },
+      info: /* @__PURE__ */ new Map(),
+      refs: /* @__PURE__ */ new Map(),
+      iframeRefs: []
+    };
+    setAriaNodeElement(snapshot.root, rootElement);
+    const visit = (ariaNode, node, parentElementVisible) => {
+      if (visited.has(node))
+        return;
+      visited.add(node);
+      if (node.nodeType === Node.TEXT_NODE && node.nodeValue) {
+        if (!parentElementVisible)
+          return;
+        if (isTextNodeNotRendered(node))
+          return;
+        const text = node.nodeValue;
+        if (ariaNode.role !== "textbox" && text)
+          ariaNode.children.push(node.nodeValue || "");
+        return;
+      }
+      if (node.nodeType !== Node.ELEMENT_NODE)
+        return;
+      const element = node;
+      const isElementVisibleForAria = !isElementHiddenForAria(element);
+      let visible = isElementVisibleForAria;
+      if (options.visibility === "ariaOrVisible")
+        visible = isElementVisibleForAria || isElementVisible(element);
+      if (options.visibility === "ariaAndVisible")
+        visible = isElementVisibleForAria && isElementVisible(element);
+      if (options.visibility === "aria" && !visible)
+        return;
+      const ariaChildren = [];
+      if (element.hasAttribute("aria-owns")) {
+        const ids = element.getAttribute("aria-owns").split(/\s+/);
+        for (const id of ids) {
+          const ownedElement = rootElement.ownerDocument.getElementById(id);
+          if (ownedElement)
+            ariaChildren.push(ownedElement);
+        }
+      }
+      const childAriaNode = visible ? toAriaNode(element, options, nameSourceElements) : null;
+      if (childAriaNode && element.getAttribute("aria-hidden")?.toLowerCase() === "true")
+        childAriaNode.props["aria-hidden"] = "true";
+      let elementInfo;
+      if (childAriaNode) {
+        if (childAriaNode.ref) {
+          elementInfo = { element, nameFromContentRefs: [] };
+          snapshot.info.set(childAriaNode.ref, elementInfo);
+          snapshot.refs.set(element, childAriaNode.ref);
+          if (childAriaNode.role === "iframe")
+            snapshot.iframeRefs.push(childAriaNode.ref);
+        }
+        ariaNode.children.push(childAriaNode);
+      }
+      processElement(childAriaNode || ariaNode, element, ariaChildren, visible);
+      if (elementInfo) {
+        for (const contributor of nameSourceElements.get(childAriaNode) || []) {
+          const ref = snapshot.refs.get(contributor);
+          if (ref && ref !== childAriaNode.ref)
+            elementInfo.nameFromContentRefs.push(ref);
+        }
+      }
+    };
+    function processElement(ariaNode, element, ariaChildren, parentElementVisible) {
+      const display = getElementComputedStyle(element)?.display || "inline";
+      const treatAsBlock = display !== "inline" || element.nodeName === "BR" ? " " : "";
+      if (treatAsBlock)
+        ariaNode.children.push(treatAsBlock);
+      ariaNode.children.push(getCSSContent(element, "::before") || "");
+      const assignedNodes = element.nodeName === "SLOT" ? element.assignedNodes() : [];
+      if (assignedNodes.length) {
+        for (const child of assignedNodes)
+          visit(ariaNode, child, parentElementVisible);
+      } else {
+        for (let child = element.firstChild; child; child = child.nextSibling) {
+          if (!child.assignedSlot)
+            visit(ariaNode, child, parentElementVisible);
+        }
+        if (element.shadowRoot) {
+          for (let child = element.shadowRoot.firstChild; child; child = child.nextSibling)
+            visit(ariaNode, child, parentElementVisible);
+        }
+      }
+      for (const child of ariaChildren)
+        visit(ariaNode, child, parentElementVisible);
+      ariaNode.children.push(getCSSContent(element, "::after") || "");
+      if (treatAsBlock)
+        ariaNode.children.push(treatAsBlock);
+      if (ariaNode.children.length === 1 && ariaNode.name === ariaNode.children[0])
+        ariaNode.children = [];
+      if (ariaNode.role === "link" && element.hasAttribute("href")) {
+        const href = element.getAttribute("href");
+        ariaNode.props["url"] = truncateDataUrl(publicOptions.mode === "ai" ? relativeLink(href, element.ownerDocument.baseURI) : href);
+      }
+      if (ariaNode.role === "textbox" && element.hasAttribute("placeholder") && element.getAttribute("placeholder") !== ariaNode.name) {
+        const placeholder = element.getAttribute("placeholder");
+        ariaNode.props["placeholder"] = placeholder;
+      }
+    }
+    beginAriaCaches();
+    try {
+      visit(snapshot.root, rootElement, true);
+    } finally {
+      endAriaCaches();
+    }
+    distillAriaSnapshot(snapshot, publicOptions);
+    return snapshot;
+  }
+  function relativeLink(href, baseURI) {
+    if (!URL.canParse(href, baseURI))
+      return href;
+    const url = new URL(href, baseURI);
+    const resolvesToTarget = (relative) => URL.canParse(relative, baseURI) && new URL(relative, baseURI).href === url.href;
+    if (url.href.startsWith(baseURI)) {
+      const relative = url.href.slice(baseURI.length);
+      if (resolvesToTarget(relative))
+        return relative;
+    }
+    if (url.origin === new URL(baseURI).origin) {
+      const relative = url.pathname + url.search + url.hash;
+      if (resolvesToTarget(relative))
+        return relative;
+    }
+    return url.href;
+  }
+  function computeAriaRef(ariaNode, options) {
+    if (options.refs === "none")
+      return;
+    if (options.refs === "interactable" && (!ariaNode.box.visible || !ariaNode.receivesPointerEvents))
+      return;
+    const element = ariaNodeElement(ariaNode);
+    let ariaRef = element._ariaRef;
+    if (!ariaRef || ariaRef.role !== ariaNode.role || ariaRef.name !== ariaNode.name) {
+      ariaRef = { role: ariaNode.role, name: ariaNode.name, ref: (options.refPrefix ?? "") + "e" + ++lastRef };
+      element._ariaRef = ariaRef;
+    }
+    ariaNode.ref = ariaRef.ref;
+  }
+  function toAriaNode(element, options, nameSourceElements) {
+    const active = element.ownerDocument.activeElement === element && element.ownerDocument.hasFocus();
+    if (element.nodeName === "IFRAME" || element.nodeName === "FRAME") {
+      const ariaNode = {
+        role: "iframe",
+        name: "",
+        children: [],
+        props: {},
+        box: computeBox(element),
+        receivesPointerEvents: true,
+        active
+      };
+      setAriaNodeElement(ariaNode, element);
+      computeAriaRef(ariaNode, options);
+      return ariaNode;
+    }
+    const defaultRole = options.includeGenericRole ? "generic" : null;
+    const role = getAriaRole(element) ?? defaultRole;
+    if (!role || role === "presentation" || role === "none")
+      return null;
+    const name = getElementAccessibleName(element, false);
+    const receivesPointerEvents2 = receivesPointerEvents(element);
+    const box = computeBox(element);
+    if (role === "generic" && box.inline && element.childNodes.length === 1 && element.childNodes[0].nodeType === Node.TEXT_NODE)
+      return null;
+    const result = {
+      role,
+      name: normalizeWhiteSpace(name.text),
+      children: [],
+      props: {},
+      box,
+      receivesPointerEvents: receivesPointerEvents2,
+      active
+    };
+    setAriaNodeElement(result, element);
+    nameSourceElements.set(result, name.elements);
+    computeAriaRef(result, options);
+    if (kAriaCheckedRoles.includes(role))
+      result.checked = getAriaChecked(element);
+    if (kAriaDisabledRoles.includes(role))
+      result.disabled = getAriaDisabled(element);
+    if (kAriaExpandedRoles.includes(role))
+      result.expanded = getAriaExpanded(element);
+    if (kAriaInvalidRoles.includes(role)) {
+      const invalid = getAriaInvalid(element);
+      result.invalid = invalid === "false" ? false : invalid === "true" ? true : invalid;
+    }
+    if (kAriaLevelRoles.includes(role))
+      result.level = getAriaLevel(element);
+    if (kAriaPressedRoles.includes(role))
+      result.pressed = getAriaPressed(element);
+    if (kAriaRequiredRoles.includes(role))
+      result.required = getAriaRequired(element);
+    if (kAriaSelectedRoles.includes(role))
+      result.selected = getAriaSelected(element);
+    if (element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement) {
+      if (element.type !== "checkbox" && element.type !== "radio" && element.type !== "file")
+        result.children = [element.value];
+    }
+    return result;
+  }
+  function matchesStringOrRegex(text, template) {
+    if (!template)
+      return true;
+    if (!text)
+      return false;
+    if (typeof template === "string")
+      return text === template;
+    return !!text.match(new RegExp(template.pattern));
+  }
+  function matchesTextValue(text, template) {
+    if (!template?.normalized)
+      return true;
+    if (!text)
+      return false;
+    if (text === template.normalized)
+      return true;
+    if (text === template.raw)
+      return true;
+    const regex = cachedRegex(template);
+    if (regex)
+      return !!text.match(regex);
+    return false;
+  }
+  var cachedRegexSymbol = Symbol("cachedRegex");
+  function cachedRegex(template) {
+    if (template[cachedRegexSymbol] !== void 0)
+      return template[cachedRegexSymbol];
+    const { raw } = template;
+    const canBeRegex = raw.startsWith("/") && raw.endsWith("/") && raw.length > 1;
+    let regex;
+    try {
+      regex = canBeRegex ? new RegExp(raw.slice(1, -1)) : null;
+    } catch (e) {
+      regex = null;
+    }
+    template[cachedRegexSymbol] = regex;
+    return regex;
+  }
+  function matchesExpectAriaTemplate(rootElement, template) {
+    const snapshot = generateAriaTree(rootElement, { mode: "default" });
+    const matches = matchesNodeDeep(snapshot.root, template, false, false);
+    const { json } = renderAriaTreeAsJSON(snapshot, { mode: "default" });
+    return {
+      matches,
+      received: {
+        raw: renderAriaSnapshotAsYaml(json),
+        regex: renderAriaSnapshotAsYaml(json, { convertStringsToRegex: true })
+      }
+    };
+  }
+  function matchesNode(node, template, isDeepEqual) {
+    if (typeof node === "string" && template.kind === "text")
+      return matchesTextValue(node, template.text);
+    if (node === null || typeof node !== "object" || template.kind !== "role")
+      return false;
+    if (template.role !== "fragment" && template.role !== node.role)
+      return false;
+    if (template.checked !== void 0 && template.checked !== node.checked)
+      return false;
+    if (template.disabled !== void 0 && template.disabled !== node.disabled)
+      return false;
+    if (template.expanded !== void 0 && template.expanded !== node.expanded)
+      return false;
+    if (template.invalid !== void 0 && template.invalid !== node.invalid)
+      return false;
+    if (template.level !== void 0 && template.level !== node.level)
+      return false;
+    if (template.pressed !== void 0 && template.pressed !== node.pressed)
+      return false;
+    if (template.required !== void 0 && template.required !== node.required)
+      return false;
+    if (template.selected !== void 0 && template.selected !== node.selected)
+      return false;
+    if (!matchesStringOrRegex(node.name, template.name))
+      return false;
+    if (!matchesTextValue(node.props.url, template.props?.url))
+      return false;
+    if (template.containerMode === "contain")
+      return containsList(node.children || [], template.children || []);
+    if (template.containerMode === "equal")
+      return listEqual(node.children || [], template.children || [], false);
+    if (template.containerMode === "deep-equal" || isDeepEqual)
+      return listEqual(node.children || [], template.children || [], true);
+    return containsList(node.children || [], template.children || []);
+  }
+  function listEqual(children, template, isDeepEqual) {
+    if (template.length !== children.length)
+      return false;
+    for (let i = 0; i < template.length; ++i) {
+      if (!matchesNode(children[i], template[i], isDeepEqual))
+        return false;
+    }
+    return true;
+  }
+  function containsList(children, template) {
+    if (template.length > children.length)
+      return false;
+    const cc = children.slice();
+    const tt = template.slice();
+    for (const t of tt) {
+      let c = cc.shift();
+      while (c) {
+        if (matchesNode(c, t, false))
+          break;
+        c = cc.shift();
+      }
+      if (!c)
+        return false;
+    }
+    return true;
+  }
+  function matchesNodeDeep(root, template, collectAll, isDeepEqual) {
+    const results = [];
+    const visit = (node, parent) => {
+      if (matchesNode(node, template, isDeepEqual)) {
+        const result = typeof node === "string" ? parent : node;
+        if (result)
+          results.push(result);
+        return !collectAll;
+      }
+      if (typeof node === "string")
+        return false;
+      for (const child of node.children || []) {
+        if (visit(child, node))
+          return true;
+      }
+      return false;
+    };
+    visit(root, null);
+    return results;
+  }
+  function renderAriaTreeAsJSON(ariaSnapshot, publicOptions) {
+    const options = toInternalOptions(publicOptions);
+    const iframeDepths = {};
+    const visit = (ariaNode, depth, renderCursorPointer) => {
+      if (ariaNode.role === "iframe" && ariaNode.ref)
+        iframeDepths[ariaNode.ref] = depth;
+      const node = { role: ariaNode.role };
+      if (ariaNode.name)
+        node.name = ariaNode.name;
+      if (ariaNode.checked === "mixed" || ariaNode.checked === true)
+        node.checked = ariaNode.checked;
+      if (ariaNode.disabled)
+        node.disabled = true;
+      if (ariaNode.expanded)
+        node.expanded = true;
+      if (ariaNode.active && options.renderActive)
+        node.active = true;
+      if (ariaNode.invalid)
+        node.invalid = ariaNode.invalid;
+      if (ariaNode.level)
+        node.level = ariaNode.level;
+      if (ariaNode.pressed === "mixed" || ariaNode.pressed === true)
+        node.pressed = ariaNode.pressed;
+      if (ariaNode.required)
+        node.required = true;
+      if (ariaNode.selected === true)
+        node.selected = true;
+      if (ariaNode.ref) {
+        node.ref = ariaNode.ref;
+        if (renderCursorPointer && hasPointerCursor(ariaNode))
+          node.cursor = "pointer";
+      }
+      if (options.renderBoxes) {
+        const element = ariaNodeElement(ariaNode);
+        if (element) {
+          const r = element.getBoundingClientRect();
+          node.box = { x: Math.round(r.x), y: Math.round(r.y), width: Math.round(r.width), height: Math.round(r.height) };
+        }
+      }
+      if (ariaNode.props.url !== void 0)
+        node.url = ariaNode.props.url;
+      if (ariaNode.props.placeholder !== void 0)
+        node.placeholder = ariaNode.props.placeholder;
+      if (ariaNode.props["aria-hidden"] !== void 0)
+        node.ariaHidden = true;
+      const singleTextChild = ariaNode.children.length === 1 && typeof ariaNode.children[0] === "string" ? ariaNode.children[0] : void 0;
+      const isAtDepthLimit = !!publicOptions.depth && depth === publicOptions.depth;
+      if (singleTextChild !== void 0) {
+        node.text = singleTextChild;
+      } else if (!isAtDepthLimit && ariaNode.children.length) {
+        const inCursorPointer = !!ariaNode.ref && renderCursorPointer && hasPointerCursor(ariaNode);
+        node.children = ariaNode.children.map((child) => {
+          if (typeof child === "string")
+            return child;
+          return visit(child, depth + 1, renderCursorPointer && !inCursorPointer);
+        });
+      }
+      return node;
+    };
+    const json = [];
+    const nodesToRender = ariaSnapshot.root.role === "fragment" ? ariaSnapshot.root.children : [ariaSnapshot.root];
+    for (const nodeToRender of nodesToRender) {
+      if (typeof nodeToRender === "string")
+        json.push({ role: "text", text: nodeToRender });
+      else
+        json.push(visit(nodeToRender, 0, !!options.renderCursorPointer));
+    }
+    return { json, iframeDepths };
+  }
+  var elementSymbol = Symbol("element");
+  function ariaNodeElement(ariaNode) {
+    return ariaNode[elementSymbol];
+  }
+  function setAriaNodeElement(ariaNode, element) {
+    ariaNode[elementSymbol] = element;
+  }
   return {
     getAriaDisabled,
     getAriaRole,
@@ -2077,5 +3097,6 @@ export function roleUtils() {
     getElementAccessibleErrorMessage,
     getElementAccessibleNameText,
     getReadonly,
+    matchesExpectAriaTemplate,
   };
 }

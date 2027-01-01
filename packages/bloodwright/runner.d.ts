@@ -588,14 +588,52 @@ export const expect: Expect;
 type MergedMatchers<List> = List extends [Expect<infer Custom>, ...infer Rest] ? Custom & MergedMatchers<Rest> : {};
 export function mergeExpects<List extends any[]>(...expects: List): Expect<MergedMatchers<List>>;
 
+export type TestStatus = 'passed' | 'failed' | 'timedOut' | 'skipped' | 'interrupted';
+export interface TestAnnotation {
+  type: string;
+  description?: string;
+  location?: { file: string; line: number; column: number };
+}
+export interface TestError { message?: string; stack?: string; value?: string; cause?: TestError }
+interface Modifier {
+  (): void;
+  (condition: unknown, description?: string): void;
+}
 export interface TestInfo {
   workerIndex: number;
   parallelIndex: number;
+  repeatEachIndex: number;
+  testId: string;
   title: string;
   titlePath: string[];
   file: string;
+  line: number;
+  column: number;
+  fn: Function;
+  tags: string[];
+  locks: string[];
   retry: number;
   timeout: number;
+  duration: number;
+  status?: TestStatus;
+  expectedStatus: TestStatus;
+  annotations: TestAnnotation[];
+  attachments: { name: string; contentType: string; path?: string; body?: Buffer }[];
+  error?: TestError;
+  errors: TestError[];
+  config: Record<string, any>;
+  project: Record<string, any> & { name: string; use: RunnerUseOptions & Record<string, any> };
+  outputDir: string;
+  snapshotDir: string;
+  snapshotSuffix: string;
+  outputPath(...segments: string[]): string;
+  snapshotPath(...name: string[]): string;
+  snapshotPath(name: string, options: { kind?: 'snapshot' | 'screenshot' | 'aria' }): string;
+  setTimeout(timeout: number): void;
+  skip: Modifier;
+  fixme: Modifier;
+  fail: Modifier;
+  slow: Modifier;
 }
 
 type Body<Fixtures> = (fixtures: Fixtures, testInfo: TestInfo) => unknown;
@@ -726,8 +764,24 @@ export interface BrowserContext extends Routing, AsyncDisposable, EventSource<Co
   clearCookies(options?: { name?: Text; domain?: Text; path?: Text }): Promise<void>;
   close(options?: { reason?: string }): Promise<void>;
 }
-type TestDefinition<Fixtures> = (title: string, body: Body<Fixtures>) => void;
-type Describe = (title: string, body: () => void) => void;
+export interface TestDetails {
+  tag?: string | string[];
+  annotation?: TestAnnotation | TestAnnotation[];
+  lock?: string | string[];
+}
+interface TestDefinition<Fixtures> {
+  (title: string, body: Body<Fixtures>): void;
+  (title: string, details: TestDetails, body: Body<Fixtures>): void;
+}
+interface Describe {
+  (body: () => void): void;
+  (title: string, body: () => void): void;
+  (title: string, details: TestDetails, body: () => void): void;
+}
+interface ScopedModifier<Fixtures> {
+  (condition?: unknown, description?: string): void;
+  (condition: Body<Fixtures>, description?: string): void;
+}
 interface Hook<Fixtures> {
   (body: Body<Fixtures>): void;
   (title: string, body: Body<Fixtures>): void;
@@ -748,13 +802,20 @@ type TestType<Test, Worker> = TestDefinition<Test & Worker> & {
   describe: Describe & {
     skip: Describe;
     only: Describe;
-    serial: Describe;
-    configure(options: { mode?: 'default' | 'parallel' | 'serial'; retries?: number; timeout?: number }): void;
+    fixme: Describe;
+    serial: Describe & { only: Describe };
+    parallel: Describe & { only: Describe };
+    configure(options: {
+      mode?: 'default' | 'parallel' | 'serial'; retries?: number; timeout?: number; lock?: string | string[];
+    }): void;
   };
-  skip: TestDefinition<Test & Worker> & {
-    (condition?: boolean, description?: string): void;
-    (condition: Body<Test & Worker>, description?: string): void;
-  };
+  skip: TestDefinition<Test & Worker> & ScopedModifier<Test & Worker>;
+  fixme: TestDefinition<Test & Worker> & ScopedModifier<Test & Worker>;
+  fail: TestDefinition<Test & Worker> & ScopedModifier<Test & Worker> & { only: TestDefinition<Test & Worker> };
+  slow: ScopedModifier<Test & Worker>;
+  abort(message?: string): never;
+  info(): TestInfo;
+  expect: typeof expect;
   only: TestDefinition<Test & Worker>;
   step<Result>(title: string, body: () => Result): Promise<Awaited<Result>>;
   setTimeout(timeout: number): void;

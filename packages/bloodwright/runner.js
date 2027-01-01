@@ -1,7 +1,8 @@
 import { AsyncLocalStorage, createHook } from 'node:async_hooks';
 import { fork } from 'node:child_process';
 import { EventEmitter, on, once } from 'node:events';
-import { readdir, realpath, stat } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
+import { readdir, realpath, rm, stat } from 'node:fs/promises';
 import nodeModule, { register } from 'node:module';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { setImmediate as settled } from 'node:timers/promises';
@@ -13,14 +14,16 @@ import { shareBrowser, sharedBrowserClient } from './shared-browser.js';
 import { operationTimeout } from './launcher.js';
 import { cookieFilter, filterCookies, fromProtocolCookie, toProtocolCookie } from './runner-cookies.js';
 import { closedMessage, manageListeners, waitForEvent } from './runner-events.js';
-import { setExpectScope } from './runner-expect.js';
+import { expect, setExpectScope } from './runner-expect.js';
 import { checkHeaders, DownloadStore, initScriptSource, Page, selectors } from './runner-page.js';
 import { Routes } from './runner-route.js';
 import { APIRequestContext, createRequestContext, request } from './runner-request.js';
 import { applyStorageState, saveStorageState } from './runner-storage.js';
+import { withLocation } from './runner-location.js';
+import { currentTestInfo, modifierAnnotation, recorded, serializeError, setCurrentTestInfo, SkipTest, TestInfo, TestTimeout } from './runner-test-info.js';
 import { canIgnoreUse, checkChoices, checkContextOptions, contextTimeouts, launchSettings, mergeUse } from './runner-options.js';
 import { watchTargets } from './runner-targets.js';
-import { assertions, loadConfig, projectOptions, startWebServers, workerCount } from './runner-config.js';
+import { assertions, decodeConfig, encodeConfig, fullConfig, loadConfig, projectOptions, startWebServers, workerCount } from './runner-config.js';
 
 export { ElementHandle, Frame, JSHandle } from './runner-handles.js';
 export { FrameLocator, Locator, Page, selectors } from './runner-page.js';
@@ -49,7 +52,6 @@ const timerHook = createHook({
     else scope.timers?.add(timer);
   },
 });
-class Skip extends Error {}
 const exitProcess = process.exit.bind(process);
 let activeTest; // The test an error outside any awaited promise belongs to when its own test is unknown.
 let failPhase; // Fails the running test body, hook, or fixture. Set only while one runs.
@@ -76,21 +78,52 @@ function activeSuite() {
   return current.isRoot ? callingSpec() ?? current : current;
 }
 
-function suite(title, mode) {
-  return { title, mode, skipped: mode === 'skip', configuration: {}, options: {}, fixtureOptions: new Map(), skips: [],
+function suite(title, location) {
+  return { title, location, annotations: [], tags: [], locks: [], configuration: {}, options: {}, fixtureOptions: new Map(), modifiers: [],
     hooks: Object.fromEntries(hookNames.map(name => [name, []])), entries: [] };
 }
 
-function define(title, body, mode, fixtures) {
-  if (typeof title !== 'string' || typeof body !== 'function') throw new TypeError('Expected a test title and callback');
-  activeSuite().entries.push({ title, body, mode, fixtures });
+const isDetails = value => value !== null && typeof value === 'object';
+
+function parseDetails(details = {}, location) {
+  const list = key => details[key] === undefined ? [] : [details[key]].flat();
+  for (const tag of list('tag')) {
+    if (typeof tag !== 'string' || !tag.startsWith('@')) throw new Error("Tag must start with '@'");
+  }
+  for (const annotation of list('annotation')) {
+    if (typeof annotation?.type !== 'string') throw new TypeError('details.annotation.type must be a string');
+  }
+  for (const lock of list('lock')) if (typeof lock !== 'string') throw new TypeError('details.lock must be a string');
+  return {
+    tags: list('tag'), locks: list('lock'), annotations: list('annotation').map(annotation => ({ ...annotation, location })),
+  };
 }
 
-function describe(title, body, mode) {
+function define(fixtures, { type, only = false }, location, title, details, body) {
+  if (typeof details === 'function') [details, body] = [{}, details];
+  if (typeof title !== 'string' || typeof body !== 'function') throw new TypeError('Expected a test title and callback');
+  const declared = parseDetails(details, location);
+  if (type) declared.annotations.push({ type, location });
+  activeSuite().entries.push({ title, body, fixtures, location, only, ...declared });
+}
+
+function checkMode(group, parents) {
+  const { mode } = group.configuration;
+  if (mode !== 'parallel') return;
+  const outer = parents.map(parent => parent.configuration.mode).findLast(parent => parent === 'serial' || parent === 'default');
+  if (outer) throw new Error('describe with parallel mode cannot be nested inside describe with ' + outer + ' mode');
+}
+
+function describe({ type, only = false, mode }, location, title, details, body) {
+  if (typeof title === 'function') [title, details, body] = ['', {}, title];
+  else if (typeof details === 'function') [details, body] = [{}, details];
   if (typeof title !== 'string' || typeof body !== 'function') throw new TypeError('Expected a suite title and callback');
   const parent = activeSuite();
   const previous = current;
-  const child = suite(title, mode);
+  const child = { ...suite(title, location), ...parseDetails(details, location), only, parent };
+  if (type) child.annotations.push({ type, location });
+  if (mode) child.configuration.mode = mode;
+  checkMode(child, parentsOf(child));
   parent.entries.push(child);
   current = child;
   try {
@@ -98,13 +131,63 @@ function describe(title, body, mode) {
   } finally { current = previous; }
 }
 
+function parentsOf(group) {
+  const parents = [];
+  for (let { parent } = group; parent; { parent } = parent) parents.unshift(parent);
+  return parents;
+}
+
+const activeTestInfo = () => runtime.getStore()?.info ?? currentTestInfo();
+
 function createTest(fixtures = new Map()) {
-  function test(title, body) { define(title, body, undefined, fixtures); }
-  test.only = (title, body) => define(title, body, 'only', fixtures);
+  const definer = options => withLocation((location, ...args) => define(fixtures, options, location, ...args));
+  const describer = options => withLocation((location, ...args) => describe(options, location, ...args));
+  const modifier = type => withLocation((location, ...args) => {
+    if (current) {
+      const [condition, details, body] = args;
+      if (type !== 'slow' && typeof condition === 'string'
+        && (typeof details === 'function' || isDetails(details) && typeof body === 'function')) {
+        return define(fixtures, { type }, location, ...args);
+      }
+      const group = activeSuite();
+      if (typeof condition === 'function') group.modifiers.push({ type, callback: condition, fixtures, description: details, location });
+      else {
+        const annotation = modifierAnnotation(type, location, args);
+        if (annotation) group.annotations.push(annotation);
+      }
+      return;
+    }
+    const info = activeTestInfo();
+    if (!info) throw new Error('test.' + type + '() can only be called inside test, describe block or fixture');
+    if (typeof args[0] === 'function') throw new TypeError('Function-valued test.' + type + ' must be registered at file or describe scope');
+    info.modify(type, location, args);
+  });
+  const test = definer({});
+  test.only = definer({ only: true });
+  test.skip = modifier('skip');
+  test.fixme = modifier('fixme');
+  test.fail = modifier('fail');
+  test.fail.only = definer({ type: 'fail', only: true });
+  test.slow = modifier('slow');
+  test.expect = expect;
+  test.info = () => {
+    const info = activeTestInfo();
+    if (!info) throw new Error('test.info() can only be called while test is running');
+    return info;
+  };
+  test.abort = withLocation((location, message) => {
+    const info = activeTestInfo();
+    if (!info) throw new Error('test.abort() can only be called inside a test or fixture');
+    info.abort(location, message);
+  });
   test.setTimeout = timeout => {
-    const scope = runtime.getStore();
-    if (!scope?.setTimeout) throw new Error('test.setTimeout() must be called inside a test or per-test hook');
-    scope.setTimeout(operationTimeout(timeout));
+    if (current) {
+      activeSuite().configuration.timeout = operationTimeout(timeout);
+      return;
+    }
+    const info = activeTestInfo();
+    if (!info) throw new Error('test.setTimeout() can only be called from a test');
+    info.setTimeout(operationTimeout(timeout));
   };
   test.step = async (title, body) => {
     const pending = runtime.getStore()?.pendingSteps;
@@ -113,37 +196,30 @@ function createTest(fixtures = new Map()) {
     try { return await body(); }
     finally { pending?.delete(step); }
   };
-  test.skip = (title, body) => {
-    if (typeof title === 'string' && typeof body === 'function') return define(title, body, 'skip', fixtures);
-    if (typeof title === 'function') {
-      if (runtime.getStore()) throw new TypeError('Function-valued test.skip must be registered at file or describe scope');
-      activeSuite().skips.push({ callback: title, fixtures, description: body });
-      return;
-    }
-    if (title !== undefined && typeof title !== 'boolean') throw new TypeError('Expected a boolean skip condition');
-    if (runtime.getStore()) {
-      if (title !== false) throw new Skip(typeof body === 'string' ? body : '');
-      return;
-    }
+  test.describe = describer({});
+  test.describe.skip = describer({ type: 'skip' });
+  test.describe.fixme = describer({ type: 'fixme' });
+  test.describe.only = describer({ only: true });
+  test.describe.serial = describer({ mode: 'serial' });
+  test.describe.serial.only = describer({ mode: 'serial', only: true });
+  test.describe.parallel = describer({ mode: 'parallel' });
+  test.describe.parallel.only = describer({ mode: 'parallel', only: true });
+  test.describe.configure = withLocation((location, { mode, retries, timeout, lock }) => {
     const group = activeSuite();
-    if (title !== false) group.skipped = true;
-  };
-  test.describe = (title, body) => describe(title, body);
-  test.describe.skip = (title, body) => describe(title, body, 'skip');
-  test.describe.only = (title, body) => describe(title, body, 'only');
-  test.describe.serial = (title, body) => describe(title, body, 'serial');
-  test.describe.configure = ({ mode, retries, timeout }) => {
-    const { configuration } = activeSuite();
+    const { configuration } = group;
     if (mode !== undefined) {
       if (!['default', 'parallel', 'serial'].includes(mode)) throw new TypeError('Invalid describe mode: ' + mode);
+      if (configuration.mode) throw new Error('"' + configuration.mode + '" mode is already assigned for the enclosing scope.');
       configuration.mode = mode;
+      checkMode(group, parentsOf(group));
     }
     if (retries !== undefined) {
       if (!Number.isSafeInteger(retries) || retries < 0) throw new TypeError('Retries must be a non-negative integer');
       configuration.retries = retries;
     }
     if (timeout !== undefined) configuration.timeout = operationTimeout(timeout);
-  };
+    if (lock !== undefined) group.locks.push(...parseDetails({ lock }, location).locks);
+  });
   test.use = options => {
     const { viewport, baseURL, timezoneId } = options;
     const builtIn = [];
@@ -246,15 +322,17 @@ async function setLoaderActive(active) {
   } finally { loaderPort.unref(); }
 }
 
-async function collect(files) {
+async function collect(files, rootDir) {
   if (collected) throw new Error('The lightweight runner supports one run per process; start a new process to run again');
   collected = true;
-  return collectSpecs(files, createSpecRoots(files));
+  return collectSpecs(files, createSpecRoots(files, rootDir));
 }
 
 async function collectSpecs(files, roots) {
   try {
     specRoots = roots;
+    // Transformed TypeScript moves lines, so locations need its source map.
+    nodeModule.setSourceMapsSupport?.(true, { nodeModules: false, generatedCode: false });
     await setLoaderActive(true);
     return await importSpecs(files);
   } finally {
@@ -263,10 +341,10 @@ async function collectSpecs(files, roots) {
   }
 }
 
-function createSpecRoots(knownFiles) {
+function createSpecRoots(knownFiles, rootDir) {
   const roots = new Map();
   for (const file of knownFiles) {
-    const root = { ...suite(relative(process.cwd(), file)), isRoot: true };
+    const root = { ...suite(relative(rootDir, file), { file, line: 0, column: 0 }), isRoot: true };
     roots.set(pathToFileURL(file).href, root);
     roots.set(file, root);
   }
@@ -286,41 +364,66 @@ async function importSpecs(files) {
   }
   for (const file of files) {
     const root = specRoots.get(file);
-    function walk(group, parents, skipped, focused) {
-      root.serial ||= group.mode === 'serial' || group.configuration.mode === 'serial';
+    const focused = focusedTests(root);
+    function walk(group, parents) {
+      const { mode } = group.configuration;
+      root.serial ||= mode === 'serial';
       root.wholeFile ||= root.serial || group.hooks.beforeAll.length > 0 || group.hooks.afterAll.length > 0;
       const groups = [...parents, group];
-      skipped ||= group.skipped;
-      focused ||= group.mode === 'only';
       for (const entry of group.entries) {
-        if (entry.entries) walk(entry, groups, skipped, focused);
+        if (entry.entries) walk(entry, groups);
         else {
-          const titles = [...groups.slice(1).map(group => group.title), entry.title];
+          const titles = [...groups.slice(1).map(group => group.title).filter(Boolean), entry.title];
           const id = JSON.stringify([file, ...titles]);
           const titlePath = [root.title, ...titles];
-          const name = titlePath.join(' › ');
+          const name = [relative(process.cwd(), file), ...titles].join(' › ');
           if (ids.has(id)) throw new Error('Duplicate test title: ' + name);
           ids.add(id);
+          const annotations = [...groups.flatMap(({ annotations, configuration, location }) =>
+            [...(configuration.mode === 'serial' ? [{ type: 'serial', location }] : []), ...annotations]), ...entry.annotations];
+          const inherited = groups.flatMap(({ tags }) => tags);
           cases.push({
-            ...entry, groups, id, file, titlePath, skipped: skipped || entry.mode === 'skip',
-            focused: focused || entry.mode === 'only', name,
+            ...entry, groups, id, file, titlePath, name, annotations,
+            skipped: annotations.some(({ type }) => type === 'skip' || type === 'fixme'),
+            focused: focused?.has(entry) ?? false,
+            grepTitle: [root.title, ...groups.slice(1).flatMap(({ title, tags }) => [...(title ? [title] : []), ...tags]),
+              entry.title, ...entry.tags].join(' '),
+            tags: [...titles.join(' ').match(/@\S+/g) ?? [], ...inherited, ...entry.tags],
+            locks: [...entry.locks, ...groups.toReversed().flatMap(({ locks }) => locks)],
           });
         }
       }
     }
-    walk(root, [], false, false);
+    walk(root, []);
   }
   return cases;
 }
 
-async function withTimeout(fn, timeout, title, info) {
+/** The tests that `only` selects in a suite, or undefined without one. An inner `only` outranks an outer one. */
+function focusedTests(group) {
+  let tests;
+  for (const entry of group.entries) {
+    const inner = entry.entries ? focusedTests(entry) ?? (entry.only ? new Set(testsIn(entry)) : undefined)
+      : entry.only ? new Set([entry]) : undefined;
+    if (inner) tests = new Set([...tests ?? [], ...inner]);
+  }
+  return tests;
+}
+
+const testsIn = group => group.entries.flatMap(entry => entry.entries ? testsIn(entry) : [entry]);
+
+/** Runs `fn` within what remains of the time budget `slot`. `message` describes the timeout. */
+async function withTimeout(fn, slot, message, info) {
   const controller = new AbortController();
-  const scope = {
-    signal: controller.signal, timers: timeout || info ? new Set() : undefined, timedOut: false, test: activeTest,
-    pendingSteps: timeout || info ? new Set() : undefined, softErrors: [],
-  };
-  let elapsed = 0, paused = 0;
+  const scope = { signal: controller.signal, timers: new Set(), timedOut: false, pendingSteps: new Set(), info, test: activeTest,
+    softErrors: info ? { push: error => info.record(error) } : [] };
+  let paused = 0;
   let timer, startedAt = performance.now();
+  const spend = () => {
+    const now = performance.now();
+    slot.elapsed += now - startedAt;
+    startedAt = now;
+  };
   function fail(error) {
     scope.timedOut = true;
     controller.abort(error);
@@ -328,17 +431,17 @@ async function withTimeout(fn, timeout, title, info) {
   }
   function expire() {
     const pending = [...scope.pendingSteps].map(step => step.label + (step.reason ? ': ' + step.reason : ''));
-    const detail = pending.length ? ' while waiting for ' + pending.join('; ') : '';
-    fail(new Error('Timed out after ' + timeout + ' ms: ' + title + detail));
+    fail(new TestTimeout(message(slot.timeout) + (pending.length ? ' Waiting for ' + pending.join('; ') : '')));
   }
-  scope.deadline = () => timeout && !paused ? { timeout, deadline: startedAt + timeout - elapsed } : undefined;
+  scope.deadline = () => slot.timeout && !paused ? { timeout: slot.timeout, deadline: startedAt + slot.timeout - slot.elapsed } : undefined;
   function arm() {
-    if (timeout && !paused) timer = setTimeout(expire, Math.max(0, timeout - elapsed - (performance.now() - startedAt)));
+    clearTimeout(timer);
+    if (slot.timeout && !paused) timer = setTimeout(expire, Math.max(0, slot.timeout - slot.elapsed - (performance.now() - startedAt)));
   }
   scope.withoutDeadline = async operation => {
     if (++paused === 1) {
       clearTimeout(timer);
-      elapsed += performance.now() - startedAt;
+      spend();
     }
     try { return await operation(); }
     finally {
@@ -348,12 +451,7 @@ async function withTimeout(fn, timeout, title, info) {
       }
     }
   };
-  if (info) scope.setTimeout = value => {
-    scope.signal.throwIfAborted();
-    clearTimeout(timer);
-    info.timeout = timeout = value;
-    arm();
-  };
+  const leave = info?.enter({ slot, update: () => { if (!controller.signal.aborted) arm(); } });
   arm();
   let abort;
   const canceled = new Promise((_, reject) => {
@@ -365,24 +463,29 @@ async function withTimeout(fn, timeout, title, info) {
   const errors = [];
   let result;
   try { result = await Promise.race([canceled, runtime.run(scope, fn, controller.signal)]); }
-  catch (error) { errors.push(error); }
-  finally {
+  catch (error) {
+    if (info) throw error;
+    errors.push(error);
+  } finally {
     failPhase = outerPhase;
     clearTimeout(timer);
+    if (!paused) spend();
+    leave?.();
     scope.timers = undefined;
     controller.signal.removeEventListener('abort', abort);
     scope.finished = !controller.signal.aborted;
     controller.abort();
   }
-  checkErrors([...scope.softErrors, ...errors]);
+  if (!info) checkErrors([...scope.softErrors, ...errors]);
   return result;
 }
 
 const errorText = error => error?.stack ?? String(error);
-function failure(name, error) {
-  return error instanceof Skip ? { name, status: 'skipped' }
-    : { name, status: 'failed', error: errorText(error) };
-}
+
+const testTimeout = (during = '') => timeout => 'Test timeout of ' + timeout + 'ms exceeded' + during + '.';
+const hookTimeout = type => timeout => '"' + type + '" hook timeout of ' + timeout + 'ms exceeded.';
+const workerTimeout = timeout => 'Worker teardown timeout of ' + timeout + 'ms exceeded.';
+const exhausted = ({ timeout, elapsed }) => timeout > 0 && elapsed >= timeout - 1;
 
 function collectResults() {
   const results = [];
@@ -456,6 +559,7 @@ function startFixture(name, setup, deps, info) {
     get timers() { return phase.timers; },
     get timedOut() { return phase.timedOut; },
     get pendingSteps() { return phase.pendingSteps; },
+    get info() { return phase.info; },
     get softErrors() { return phase.softErrors; },
     get finished() { return phase.finished; },
     get deadline() { return phase.deadline; },
@@ -482,9 +586,7 @@ function startFixture(name, setup, deps, info) {
 }
 
 function checkErrors(errors) {
-  const failed = errors.filter(error => !(error instanceof Skip));
-  if (failed.length > 1) throw new Error(failed.map(errorText).join('\n'));
-  if (failed.length) throw failed[0];
+  if (errors.length > 1) throw new Error(errors.map(errorText).join('\n'));
   if (errors.length) throw errors[0];
 }
 
@@ -525,7 +627,8 @@ async function withSignalCleanup(run, worker = false) {
 
 const closeErrorText = error => error?.message ?? String(error);
 
-function browserOptions({ timeout, shareBrowser: _, expect: _expect, retries: _retries, use, cliHeadless: _headless, ...options }) {
+function browserOptions({ timeout, shareBrowser: _, expect: _expect, retries: _retries, use, cliHeadless: _headless,
+  config: _config, projectIndex: _project, ...options }) {
   const given = Object.fromEntries(Object.entries(options).filter(([, value]) => value !== undefined));
   return { timeout: timeout && Math.max(timeout, 30_000), ...launchSettings(use), ...given };
 }
@@ -955,9 +1058,9 @@ async function executeWorker(units, options, workerIndex, shutdown, report, shar
   const remaining = new Map();
   const started = new Map();
 
-  async function tearDown(instances, errors, title) {
+  async function tearDown(instances, errors, slot, message, info) {
     for (const instance of instances.reverse()) {
-      try { await withTimeout(() => instance.close(), timeout, title + ' fixture teardown'); }
+      try { await withTimeout(() => instance.close(), slot, message, info); }
       catch (error) { errors.push(error); }
     }
   }
@@ -1092,10 +1195,10 @@ async function executeWorker(units, options, workerIndex, shutdown, report, shar
         runtime.getStore().signal.throwIfAborted();
         return callback(Object.fromEntries(args), info);
       },
-      async close(errors) {
-        await tearDown(instances, errors, entry.name);
+      async close(errors, slot) {
+        await tearDown(instances, errors, slot, testTimeout(' while tearing down fixtures'), info);
         await opening?.catch(() => {});
-        if (errors.length === 0 && !shutdown.signal.aborted && managedContext?.canRecycle() && !recycled) {
+        if (errors.length === 0 && info.status === 'passed' && !shutdown.signal.aborted && managedContext?.canRecycle() && !recycled) {
           const primary = managedContext.getPrimary();
           const desc = primary.recycleDescriptor();
           primary.dispose();
@@ -1127,25 +1230,51 @@ async function executeWorker(units, options, workerIndex, shutdown, report, shar
     return scope.invoke(callback, callbackFixtures(entry, fixtures));
   }
 
-  async function allHooks(entry, info, group, kind) {
-    if (!group.hooks[kind].length) return;
-    const scope = testScope(entry, info);
-    const errors = [];
-    for (const hook of group.hooks[kind]) {
-      try { await withTimeout(() => invokeHook(scope, entry, hook), info.timeout, group.title + ' ' + kind); }
-      catch (error) {
-        errors.push(error);
-        if (kind === 'beforeAll') break;
-      }
-    }
-    await scope.close(errors);
-    checkErrors(errors);
+  const workerFixtures = new Set(['browser', 'browserName']);
+  function needsOnlyWorkerFixtures({ callback, fixtures }, entry) {
+    const available = callbackFixtures(entry, fixtures);
+    return fixtureNames(callback)?.every(name => (available.get(name)?.scope ?? (workerFixtures.has(name) ? 'worker' : 'test')) === 'worker') ?? false;
   }
 
-  async function run(entry, info) {
-    const { groups, body, name } = entry;
+  /** The hooks of a suite for `kind`, after its conditional annotations, which run once when worker fixtures decide them. */
+  function hooksOf(entry, group, kind) {
+    const modifiers = group.modifiers.filter(modifier => kind === (needsOnlyWorkerFixtures(modifier, entry) ? 'beforeAll' : 'beforeEach'));
+    return [...modifiers.map(modifier => async scope => {
+      const info = activeTestInfo();
+      const condition = await invokeHook(scope, entry, modifier);
+      info.modify(modifier.type, modifier.location, [Boolean(condition), modifier.description]);
+    }), ...group.hooks[kind].map(hook => scope => invokeHook(scope, entry, hook))];
+  }
+
+  async function allHooks(entry, info, group, kind) {
+    const hooks = hooksOf(entry, group, kind);
+    if (!hooks.length) return true;
     const scope = testScope(entry, info);
-    await withTimeout(async () => {
+    const slot = { timeout, elapsed: 0 };
+    let passed = true;
+    for (const hook of hooks) {
+      const error = await attempt(info, () => hook(scope), { timeout, elapsed: 0 }, hookTimeout(kind));
+      if (error) passed = false;
+      if (error instanceof SkipTest) break;
+    }
+    const errors = [];
+    await scope.close(errors, slot);
+    for (const error of errors) info.record(error);
+    return passed && !errors.length;
+  }
+
+  /** Runs one phase of a test. Records its error in `info` and returns it. */
+  async function attempt(info, fn, slot, message) {
+    try { await withTimeout(fn, slot, message, info); }
+    catch (error) {
+      info.record(error);
+      return error ?? new Error(String(error));
+    }
+  }
+
+  async function setUpSuites(entry, info, scope) {
+    const { groups } = entry;
+    const failed = await attempt(info, async () => {
       await scope.auto('worker');
       for (const group of groups) {
         for (const kind of hookNames) {
@@ -1154,46 +1283,67 @@ async function executeWorker(units, options, workerIndex, shutdown, report, shar
           }
         }
       }
-    }, info.timeout, name + ' worker fixture setup');
+    }, { timeout, elapsed: 0 }, testTimeout(' while setting up worker fixtures'));
+    if (failed) return false;
     for (const group of groups) {
-      if (!started.has(group)) {
-        started.set(group, null);
-        try { await allHooks(entry, info, group, 'beforeAll'); }
-        catch (error) { started.set(group, { error }); }
+      let state = started.get(group);
+      if (!state) {
+        started.set(group, state = { annotations: [] });
+        const known = new Set(info.annotations);
+        state.failed = !await allHooks(entry, info, group, 'beforeAll');
+        state.annotations = info.annotations.filter(annotation => !known.has(annotation));
+        state.errors = [...info.errors];
+      } else if (state.failed && info.status === 'passed') {
+        info.status = 'failed';
+        info.errors.push(...state.errors);
       }
-      if (started.get(group)) throw started.get(group).error;
+      if (state.failed) return false;
     }
-    const entered = [];
-    const errors = [];
-    try {
-      await withTimeout(async signal => {
-        for (const group of groups) {
-          for (const { callback, fixtures, description } of group.skips) {
-            if (await scope.invoke(callback, callbackFixtures(entry, fixtures))) throw new Skip(description);
-          }
-        }
+    return true;
+  }
+
+  async function run(entry, info) {
+    const { groups, body } = entry;
+    for (const group of groups) for (const annotation of started.get(group)?.annotations ?? []) info.annotate(annotation);
+    if (info.expectedStatus === 'skipped') {
+      info.status = 'skipped';
+      return;
+    }
+    const scope = testScope(entry, info);
+    const isSetUp = await setUpSuites(entry, info, scope);
+    if (isSetUp) {
+      let phase = '';
+      await attempt(info, async signal => {
         await scope.auto('test');
-        for (const group of groups) {
-          entered.push(group);
-          for (const hook of group.hooks.beforeEach) {
-            await invokeHook(scope, entry, hook);
-            signal.throwIfAborted();
+        let failed = false;
+        phase = ' while running "beforeEach" hook';
+        for (const hook of groups.flatMap(group => hooksOf(entry, group, 'beforeEach'))) {
+          try { await hook(scope); }
+          catch (error) {
+            if (signal.aborted) throw error;
+            info.record(error);
+            failed = true;
+            if (error instanceof SkipTest) break;
           }
+          signal.throwIfAborted();
         }
+        phase = '';
+        if (failed) throw recorded;
         await scope.invoke(body);
-      }, info.timeout, name, info);
-    } catch (error) {
-      errors.push(error);
-    } finally {
-      for (const group of entered.reverse()) {
-        for (const hook of group.hooks.afterEach) {
-          try { await withTimeout(() => invokeHook(scope, entry, hook), info.timeout, group.title + ' afterEach', info); }
-          catch (error) { errors.push(error); }
-        }
-      }
-      await scope.close(errors);
+      }, info.slot, timeout => testTimeout(phase)(timeout));
     }
-    checkErrors(errors);
+    info.duration = Math.trunc(info.slot.elapsed);
+    const slot = { timeout: timeout && info.timeout && Math.max(timeout, info.timeout), elapsed: 0 };
+    if (isSetUp) {
+      for (const hook of groups.toReversed().flatMap(group => hooksOf(entry, group, 'afterEach'))) {
+        if (exhausted(slot)) break;
+        if (await attempt(info, () => hook(scope), slot, testTimeout(' while running "afterEach" hook')) instanceof SkipTest) break;
+      }
+    }
+    const errors = [];
+    await scope.close(errors, slot);
+    for (const error of errors) info.record(error);
+    info.duration += Math.trunc(slot.elapsed);
   }
   timerHook.enable();
   const release = containStrayErrors(report);
@@ -1205,10 +1355,6 @@ async function executeWorker(units, options, workerIndex, shutdown, report, shar
         const configuration = Object.assign({}, ...entry.groups.map(group => group.configuration));
         const entryTimeout = configuration.timeout ?? timeout;
         const entryRetries = configuration.retries ?? retries;
-        const info = {
-          workerIndex, parallelIndex: workerIndex, title: entry.title, titlePath: [...entry.titlePath],
-          file: entry.file, retry: 0, timeout: entryTimeout,
-        };
         let result;
         const began = performance.now();
         const endingGroups = [...entry.groups].reverse().filter(group => remaining.get(group) === 1);
@@ -1216,29 +1362,28 @@ async function executeWorker(units, options, workerIndex, shutdown, report, shar
         for (let retry = entry.retry ?? 0; retry <= entryRetries; retry++) {
           shutdown.signal.throwIfAborted();
           if (retry) report.retry?.(retry);
-          info.retry = retry;
-          info.timeout = entryTimeout;
-          try { await run(entry, info); result = { name: entry.name, status: 'passed' }; }
-          catch (error) { result = failure(entry.name, error); }
-          // A rejection that nothing handles surfaces only after pending promises settle.
-          await settled();
-          for (const error of test.errors.splice(0)) {
-            if (result.status === 'failed') result.error += '\n' + errorText(error);
-            else result = failure(entry.name, error);
-          }
-          for (const group of endingGroups) {
-            if (result.status === 'failed' && retry < entryRetries && !started.get(group)?.error) continue;
-            if (!started.has(group)) continue;
-            try { await allHooks(entry, info, group, 'afterAll'); }
-            catch (error) {
-              if (result.status === 'failed') result.error += '\n' + errorText(error);
-              else result = failure(entry.name, error);
-            } finally { started.delete(group); }
-          }
+          const info = new TestInfo(entry, {
+            config: options.config, projectIndex: options.projectIndex, workerIndex, retry, timeout: entryTimeout,
+          });
+          setCurrentTestInfo(info);
+          try {
+            if (existsSync(info.outputDir)) await rm(info.outputDir, { recursive: true, force: true });
+            await run(entry, info);
+            // A rejection that nothing handles surfaces only after pending promises settle.
+            await settled();
+            for (const error of test.errors.splice(0)) info.record(error);
+            for (const group of endingGroups) {
+              if (info.outcome().status === 'failed' && retry < entryRetries && !started.get(group)?.failed) continue;
+              if (!started.has(group)) continue;
+              await allHooks(entry, info, group, 'afterAll');
+              started.delete(group);
+            }
+          } finally { setCurrentTestInfo(undefined); }
+          result = { name: entry.name, ...info.outcome() };
           if (result.status !== 'failed') break;
           if (retry < entryRetries) {
             for (const group of entry.groups) {
-              if (started.get(group)?.error) started.delete(group);
+              if (started.get(group)?.failed) started.delete(group);
             }
           }
         }
@@ -1248,7 +1393,7 @@ async function executeWorker(units, options, workerIndex, shutdown, report, shar
       }
     }
     const errors = [];
-    await tearDown(workerInstances, errors, 'Worker');
+    await tearDown(workerInstances, errors, { timeout, elapsed: 0 }, workerTimeout);
     if (errors.length) report.amend(reported - 1, errors.map(errorText).join('\n'));
   } finally {
     timerHook.disable();
@@ -1358,8 +1503,8 @@ async function nextMessage(signal) {
   }
 }
 
-async function* workerUnits(unit, knownFiles, { signal }, project) {
-  const roots = createSpecRoots(knownFiles);
+async function* workerUnits(unit, knownFiles, { signal }, project, rootDir) {
+  const roots = createSpecRoots(knownFiles, rootDir);
   const loaded = new Map();
   while (unit) {
     const { file, ids, retry } = unit;
@@ -1391,8 +1536,9 @@ function workerMain() {
     await withSignalCleanup(async shutdown => {
       let reply;
       try {
+        options.config = decodeConfig(options.config);
         reply = await assertions.run(options.expect,
-          () => execute(workerUnits(unit, knownFiles, shutdown, project), options, workerIndex, shutdown, workerReport, shared));
+          () => execute(workerUnits(unit, knownFiles, shutdown, project, options.config.config.rootDir), options, workerIndex, shutdown, workerReport, shared));
       } catch (error) { reply = { error: errorText(error) }; }
       if (shutdown.signal.aborted || !process.connected) return;
       await new Promise(resolve => process.send(reply, () => {
@@ -1433,7 +1579,7 @@ function titleFilter(grep, project) {
   });
   return entry => patterns.some(pattern => {
     pattern.lastIndex = 0;
-    return pattern.test([project, ...entry.titlePath].filter(Boolean).join(' '));
+    return pattern.test([project, entry.grepTitle].filter(Boolean).join(' '));
   });
 }
 
@@ -1447,7 +1593,7 @@ function inProject(entry, project) {
 
 async function run(paths, { config: configPath, project: selected, workers: cliWorkers, timeout: cliTimeout,
   grep: cliGrep, durations = false, headless: cliHeadless, ...options }, shutdown) {
-  const { config, root, configured } = await loadConfig(configPath, setLoaderActive);
+  const { config, root, path, configured } = await loadConfig(configPath, setLoaderActive);
   const workers = workerCount(cliWorkers ?? config.workers);
   const projects = projectOptions(config, root, selected === undefined ? undefined : [selected].flat(), specPattern);
   for (const project of projects) {
@@ -1461,7 +1607,9 @@ async function run(paths, { config: configPath, project: selected, workers: cliW
     } else project.files = new Set(found);
   }
   const files = [...new Set(projects.flatMap(project => [...project.files]))];
-  const discovered = await collect(files);
+  const resolved = fullConfig(config, root, path, { workers, defaultTimeout: operationTimeout(),
+    timeout: cliTimeout === undefined ? undefined : operationTimeout(cliTimeout) });
+  const discovered = await collect(files, resolved.config.rootDir);
   if (config.forbidOnly && discovered.some(entry => entry.focused)) throw new Error('test.only and test.describe.only are forbidden');
   for (const project of projects) {
     const grep = titleFilter(cliGrep ?? project.grep, project.name);
@@ -1474,7 +1622,7 @@ async function run(paths, { config: configPath, project: selected, workers: cliW
   }
   const total = projects.reduce((sum, project) => sum + project.cases.length, 0);
   if (!total) throw new Error('No tests found');
-  const focused = projects.some(project => project.cases.some(entry => entry.focused && !entry.skipped));
+  const focused = projects.some(project => project.cases.some(entry => entry.focused));
   const runs = projects.map(project => {
     const active = project.cases.filter(entry => !entry.skipped && (!focused || entry.focused))
       .map(entry => inProject(entry, project.name));
@@ -1490,7 +1638,8 @@ async function run(paths, { config: configPath, project: selected, workers: cliW
     for (const { project, active, units } of runs) {
       const { use, retries, expect } = project;
       if (workers > 1) checkTransferable(use);
-      const execution = { ...options, use, retries, cliHeadless, headless: cliHeadless ?? use.headless ?? use.launchOptions?.headless,
+      const execution = { ...options, use, retries, cliHeadless, config: resolved, projectIndex: project.index,
+        headless: cliHeadless ?? use.headless ?? use.launchOptions?.headless,
         timeout: operationTimeout(cliTimeout ?? project.timeout),
         expect: { timeout: expect?.timeout === undefined ? undefined : operationTimeout(expect.timeout), toPass: expect?.toPass } };
       reports.push(...await runProject(active, units, files, workers, execution, shutdown, project.name, booted));
@@ -1519,13 +1668,14 @@ async function runProject(active, units, files, workers, execution, shutdown, pr
   }
   const queue = [...units];
   const tests = new Map(active.map(entry => [entry.id, entry]));
+  const message = { ...execution, config: encodeConfig(execution.config) };
   const sharing = execution.shareBrowser ? shareBrowser(browserOptions(execution), shutdown.signal) : undefined;
   if (sharing) shutdown.cleanups.push(sharing.close);
   async function runSlot(index) {
     const reports = [];
     let unit = queue.shift();
     while (unit) {
-      const report = await worker(booted.shift() ?? forkWorker(), unit, () => queue.shift(), tests, files, execution, index,
+      const report = await worker(booted.shift() ?? forkWorker(), unit, () => queue.shift(), tests, files, message, index,
         shutdown, sharing, project);
       reports.push(report);
       unit = report.unfinished ?? (report.crashed ? queue.shift() : undefined);

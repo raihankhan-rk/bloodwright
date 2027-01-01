@@ -1,8 +1,8 @@
 # Playwright API coverage
 
-This measures `bloodwright test`, the standalone runner that works without Playwright, on `main` at commit `d19cb20` against Playwright `1.66.1`. `main` can have runner APIs that the latest npm release lacks. It does not measure the `bloodwright-core/compat` and `bloodwright-core/test` adapters, which run on an installed Playwright.
+This measures `bloodwright test`, the standalone runner that works without Playwright, on `main` at commit `a7f01ce` against Playwright `1.66.1`. `main` can have runner APIs that the latest npm release lacks. It does not measure the `bloodwright-core/compat` and `bloodwright-core/test` adapters, which run on an installed Playwright.
 
-**Of 1,010 public APIs and behaviors checked, Bloodwright supports 378, partly supports 77, and lacks 555.**
+**Of 1,010 public APIs and behaviors checked, Bloodwright supports 447, partly supports 96, and lacks 467.**
 
 On Playwright's own page tests, run at commit dfdecc9, 512 of the 2,440 that pass on stock Playwright pass on Bloodwright (21%).
 
@@ -13,15 +13,15 @@ On Playwright's own page tests, run at commit dfdecc9, 512 of the 2,440 that pas
 | Area | Supported | Partial | Missing | Total |
 |---|---:|---:|---:|---:|
 | Locators and selectors | 38 | 24 | 48 | 110 |
-| Page and page objects | 86 | 26 | 89 | 201 |
-| Frames and handles | 16 | 0 | 89 | 105 |
-| Network and API requests | 43 | 10 | 48 | 101 |
-| Context, browser, launch | 53 | 0 | 114 | 167 |
+| Page and page objects | 118 | 24 | 59 | 201 |
+| Frames and handles | 22 | 20 | 63 | 105 |
+| Network and API requests | 55 | 11 | 35 | 101 |
+| Context, browser, launch | 72 | 0 | 95 | 167 |
 | Assertions | 58 | 9 | 14 | 81 |
 | Test declarations, testInfo, fixtures | 27 | 6 | 44 | 77 |
 | Config, projects, use options, loading | 54 | 1 | 56 | 111 |
 | CLI and reporters | 3 | 1 | 53 | 57 |
-| **Total** | **378** | **77** | **555** | **1010** |
+| **Total** | **447** | **96** | **467** | **1010** |
 
 <!-- counts:end -->
 
@@ -128,34 +128,29 @@ The [page-tests](page-tests) directory holds the scripts for the cross-check abo
 
 <!-- apis:start -->
 
-### Missing (555)
+### Missing (467)
 
 - **Locator:** `tap`, `setChecked`, `isChecked`, `isDisabled`, `isEditable`, `isEnabled`, `isHidden`, `screenshot`, `selectText`, `page`, `allInnerTexts`, `and`, `within`, `visible`, `normalize`, `describe`, `description`, `toString`, `blur`, `clear`, `dragTo`, `drop`, `elementHandle`, `waitForFunction`, `highlight`, `hideHighlight`, `ariaSnapshot`, `ariaSnapshotJSON`, `getByAltText`, `getByTitle`
 - **FrameLocator:** `getByAltText`, `getByTitle`
 - **SelectorEngine:** `css-visible`, `css-nth-match`, `css-right-of`, `xpath`, `xpath-prefix`, `chained`, `nth=`, `visible=`, `id=`, `data-testid=`, `role=`, `role-pressed`, `star`, `internal-has`
 - **Selectors:** `setTestIdAttribute`, `register`
-- **Page:** `tap`, `setChecked`, `innerHTML`, `isChecked`, `isDisabled`, `isEditable`, `isEnabled`, `isHidden`, `dragAndDrop`, `getByAltText`, `getByTitle`, `getByRef`, `addScriptTag`, `waitForNavigation`, `waitForSelector`, `$`, `$$`, `$eval`, `$$eval`, `frame`, `opener`, `exposeFunction`, `exposeBinding`, `pdf`, `ariaSnapshot`, `ariaSnapshotJSON`, `consoleMessages`, `clearConsoleMessages`, `pageErrors`, `clearPageErrors`, `requests`, `requestGC`, `workers`, `video`, `addLocatorHandler`, `removeLocatorHandler`, `waitForRequest`, `pause`, `event:frameattached`, `event:framedetached`, `event:popup`, `event:request`, `event:requestfinished`, `event:requestfailed`, `event:worker`, `event:websocket`, `routeFromHAR`, `routeWebSocket`, `event:dialogclosed`, `cancelPickLocator`, `hideHighlight`, `pickLocator`
+- **Page:** `tap`, `setChecked`, `innerHTML`, `isChecked`, `isDisabled`, `isEditable`, `isEnabled`, `isHidden`, `dragAndDrop`, `getByAltText`, `getByTitle`, `getByRef`, `addScriptTag`, `waitForNavigation`, `waitForSelector`, `$`, `$$`, `$eval`, `$$eval`, `frame`, `exposeFunction`, `exposeBinding`, `pdf`, `ariaSnapshot`, `ariaSnapshotJSON`, `requestGC`, `video`, `addLocatorHandler`, `removeLocatorHandler`, `waitForRequest`, `pause`, `routeFromHAR`, `routeWebSocket`, `cancelPickLocator`, `hideHighlight`, `pickLocator`
 - **Touchscreen:** `tap`
-- **Dialog:** `page`
-- **ConsoleMessage:** `args`, `location`, `timestamp`, `worker`
-- **Download:** `delete`, `createReadStream`, `cancel`
-- **Worker:** `evaluate`, `evaluateHandle`, `url`, `event:close`, `event:console`, `waitForEvent`
 - **WebStorage:** `getItem`, `setItem`, `items`, `removeItem`, `clear`
 - **Coverage:** `startJSCoverage`, `stopJSCoverage`, `startCSSCoverage`, `stopCSSCoverage`
 - **Screencast:** `start`, `stop`, `showActions`, `hideActions`, `showOverlays`, `hideOverlays`, `showChapter`, `showOverlay`
 - **WebMCP:** `tools`, `callTool`
 - **Video:** `path`, `saveAs`, `delete`
-- **Frame:** `click`, `dblclick`, `hover`, `tap`, `check`, `uncheck`, `setChecked`, `fill`, `focus`, `press`, `type`, `selectOption`, `setInputFiles`, `dispatchEvent`, `getAttribute`, `innerHTML`, `innerText`, `textContent`, `inputValue`, `isChecked`, `isDisabled`, `isEditable`, `isEnabled`, `isHidden`, `isVisible`, `dragAndDrop`, `getByAltText`, `getByLabel`, `getByPlaceholder`, `getByTitle`, `getByText`, `getByTestId`, `getByRole`, `frameLocator`, `locator`, `goto`, `setContent`, `content`, `title`, `url`, `addScriptTag`, `addStyleTag`, `waitForLoadState`, `waitForURL`, `waitForNavigation`, `waitForSelector`, `waitForTimeout`, `$`, `$$`, `$eval`, `$$eval`, `frameElement`
+- **Frame:** `tap`, `setChecked`, `isChecked`, `isDisabled`, `isEditable`, `isEnabled`, `isHidden`, `dragAndDrop`, `getByAltText`, `getByTitle`, `goto`, `setContent`, `content`, `title`, `url`, `addScriptTag`, `addStyleTag`, `waitForLoadState`, `waitForURL`, `waitForNavigation`, `waitForSelector`, `$`, `$$`, `$eval`, `$$eval`, `frameElement`
 - **ElementHandle:** `click`, `dblclick`, `hover`, `tap`, `check`, `uncheck`, `setChecked`, `fill`, `focus`, `press`, `type`, `selectOption`, `setInputFiles`, `dispatchEvent`, `getAttribute`, `innerHTML`, `innerText`, `textContent`, `inputValue`, `isChecked`, `isDisabled`, `isEditable`, `isEnabled`, `isHidden`, `isVisible`, `screenshot`, `boundingBox`, `scrollIntoViewIfNeeded`, `selectText`, `$`, `$$`, `$eval`, `$$eval`, `waitForSelector`, `waitForElementState`, `contentFrame`, `ownerFrame`
-- **WebSocket:** `url`, `isClosed`, `event:framereceived`, `event:framesent`, `event:close`, `event:socketerror`, `waitForEvent`
+- **WebSocket:** `event:socketerror`
 - **WebSocketRoute:** `send`, `onMessage`, `close`, `url`, `protocols`, `onClose`, `connectToServer`, `[Symbol.asyncDispose]`
 - **APIRequestContext:** `opt:signal`, `[Symbol.asyncDispose]`, `cookies`, `addCookies`, `clearCookies`, `tracing`
 - **APIResponse:** `[Symbol.asyncDispose]`, `serverAddr`, `securityDetails`, `timing`
-- **Request:** `allHeaders`, `headersArray`, `headerValue`, `postDataBuffer`, `frame`, `response`, `existingResponse`, `failure`, `serviceWorker`, `sizes`, `timing`, `redirectedFrom`, `redirectedTo`
-- **Response:** `allHeaders`, `headersArray`, `headerValues`, `finished`, `frame`, `request`, `fromServiceWorker`, `serverAddr`, `securityDetails`, `httpVersion`
-- **BrowserContext:** `exposeFunction`, `exposeBinding`, `newCDPSession`, `serviceWorkers`, `backgroundPages`, `waitForEvent`, `event:page`, `event:console`, `event:dialog`, `event:request`, `event:response`, `event:requestfinished`, `event:requestfailed`, `event:weberror`, `event:serviceworker`, `event:download`, `event:pageclose`, `event:pageload`, `event:framenavigated`, `event:frameattached`, `event:framedetached`, `event:dialogclosed`, `routeFromHAR`, `routeWebSocket`
+- **Request:** `allHeaders`, `headersArray`, `headerValue`, `postDataBuffer`, `frame`, `response`, `existingResponse`, `serviceWorker`, `sizes`, `timing`
+- **Response:** `allHeaders`, `headersArray`, `headerValues`, `serverAddr`, `securityDetails`, `httpVersion`
+- **BrowserContext:** `exposeFunction`, `exposeBinding`, `newCDPSession`, `serviceWorkers`, `backgroundPages`, `event:serviceworker`, `routeFromHAR`, `routeWebSocket`
 - **CDPSession:** `send`, `event:T`, `detach`, `event:close`
-- **WebError:** `error`, `page`, `location`
 - **BrowserContextOptions:** `acceptDownloads`, `bypassCSP`, `contrast`, `forcedColors`, `locateOnlyVisible`, `proxy`, `recordHar`, `recordVideo`, `serviceWorkers`, `clientCertificates`, `logger`
 - **Browser:** `contexts`, `isConnected`, `version`, `browserType`, `newBrowserCDPSession`, `event:context`, `startTracing`, `stopTracing`, `close`, `event:disconnected`, `removeAllListeners`, `bind`, `unbind`, `[Symbol.asyncDispose]`
 - **BrowserType:** `launch`, `launchPersistentContext`, `launchServer`, `connect`, `name`, `executablePath`
@@ -187,7 +182,7 @@ The [page-tests](page-tests) directory holds the scripts for the cross-check abo
 - **TestRun:** `exclude`, `fail`, `fixme`, `mode`, `skip`, `skipSharding`
 - **TestStep:** `titlePath`
 
-### Partial (77)
+### Partial (96)
 
 | API | Failed checks |
 |---|---|
@@ -238,9 +233,27 @@ The [page-tests](page-tests) directory holds the scripts for the cross-check abo
 | `Page.waitForURL` | basic use |
 | `Page.emulateMedia` | contrast, forcedColors |
 | `Page.screenshot` | basic use, animations, clip, mask, omitBackground, path-type, style |
-| `Page.event:download` | basic use |
-| `Page.event:filechooser` | basic use |
 | `Keyboard.down` | basic use |
+| `Frame.click` | force, scroll, signal |
+| `Frame.dblclick` | force, scroll, signal |
+| `Frame.hover` | force, scroll, signal |
+| `Frame.check` | signal |
+| `Frame.uncheck` | signal |
+| `Frame.fill` | signal |
+| `Frame.focus` | signal |
+| `Frame.press` | delay, signal |
+| `Frame.type` | delay, signal |
+| `Frame.selectOption` | signal |
+| `Frame.setInputFiles` | signal |
+| `Frame.dispatchEvent` | signal |
+| `Frame.getAttribute` | signal |
+| `Frame.innerHTML` | signal |
+| `Frame.innerText` | signal |
+| `Frame.textContent` | signal |
+| `Frame.inputValue` | signal |
+| `Frame.getByTestId` | regex |
+| `Frame.getByRole` | checked, description, disabled, expanded, includeHidden, pressed, selected |
+| `Frame.locator` | options |
 | `APIRequestContext.fetch` | request |
 | `APIRequest.newContext` | proxy |
 | `Request.url` | basic use |
@@ -250,6 +263,7 @@ The [page-tests](page-tests) directory holds the scripts for the cross-check abo
 | `Request.postDataJSON` | basic use |
 | `Request.resourceType` | basic use |
 | `Request.isNavigationRequest` | basic use |
+| `Request.failure` | basic use |
 | `Route.fulfill` | path |
 | `LocatorAssertions.toBeChecked` | checked-false, indeterminate |
 | `LocatorAssertions.toBeEnabled` | enabled-false |
@@ -269,26 +283,30 @@ The [page-tests](page-tests) directory holds the scripts for the cross-check abo
 | `TestProject.name` | basic use |
 | `CLI.--workers` | basic use |
 
-### Supported (378)
+### Supported (447)
 
 - **Locator:** `isVisible`, `boundingBox`, `scrollIntoViewIfNeeded`, `count`, `all`, `allTextContents`, `first`, `last`, `nth`, `or`, `pressSequentially`, `elementHandles`, `evaluate`, `evaluateAll`, `evaluateHandle`, `waitFor`, `contentFrame`, `frameLocator`, `getByLabel`, `getByPlaceholder`, `getByText`
 - **FrameLocator:** `getByLabel`, `getByPlaceholder`, `getByText`, `frameLocator`, `first`, `last`, `nth`, `owner`
 - **SelectorEngine:** `css`, `css-has-text`, `css-text`, `css-text-is`, `css-has`, `css-is`, `text`, `text-quoted`, `comma`
-- **Page:** `isVisible`, `getByLabel`, `getByPlaceholder`, `getByText`, `frameLocator`, `setContent`, `content`, `title`, `url`, `evaluate`, `evaluateHandle`, `addStyleTag`, `waitForFunction`, `waitForLoadState`, `waitForTimeout`, `goBack`, `goForward`, `reload`, `context`, `mainFrame`, `frames`, `isClosed`, `close`, `bringToFront`, `viewportSize`, `setViewportSize`, `addInitScript`, `setDefaultTimeout`, `setDefaultNavigationTimeout`, `setExtraHTTPHeaders`, `waitForResponse`, `waitForEvent`, `event:close`, `event:console`, `event:crash`, `event:domcontentloaded`, `event:load`, `event:dialog`, `event:framenavigated`, `event:pageerror`, `event:response`, `once`, `off`, `removeListener`, `removeAllListeners`, `[Symbol.asyncDispose]`, `request`, `route`, `unroute`, `unrouteAll`
+- **Page:** `isVisible`, `getByLabel`, `getByPlaceholder`, `getByText`, `frameLocator`, `setContent`, `content`, `title`, `url`, `evaluate`, `evaluateHandle`, `addStyleTag`, `waitForFunction`, `waitForLoadState`, `waitForTimeout`, `goBack`, `goForward`, `reload`, `context`, `mainFrame`, `frames`, `isClosed`, `close`, `opener`, `bringToFront`, `viewportSize`, `setViewportSize`, `addInitScript`, `setDefaultTimeout`, `setDefaultNavigationTimeout`, `setExtraHTTPHeaders`, `consoleMessages`, `clearConsoleMessages`, `pageErrors`, `clearPageErrors`, `requests`, `workers`, `waitForResponse`, `waitForEvent`, `event:close`, `event:console`, `event:crash`, `event:domcontentloaded`, `event:load`, `event:dialog`, `event:download`, `event:frameattached`, `event:framenavigated`, `event:framedetached`, `event:pageerror`, `event:popup`, `event:request`, `event:requestfinished`, `event:requestfailed`, `event:response`, `event:worker`, `event:websocket`, `event:filechooser`, `once`, `off`, `removeListener`, `removeAllListeners`, `[Symbol.asyncDispose]`, `request`, `route`, `unroute`, `unrouteAll`, `event:dialogclosed`
 - **Keyboard:** `press`, `type`, `insertText`, `up`
 - **Mouse:** `click`, `dblclick`, `move`, `down`, `up`, `wheel`
-- **Dialog:** `accept`, `dismiss`, `message`, `type`, `defaultValue`, `auto-dismiss`
-- **ConsoleMessage:** `text`, `type`, `page`
-- **Download:** `path`, `saveAs`, `suggestedFilename`, `url`, `page`, `failure`
+- **Dialog:** `accept`, `dismiss`, `message`, `type`, `defaultValue`, `page`, `auto-dismiss`
+- **ConsoleMessage:** `text`, `type`, `args`, `location`, `page`, `timestamp`, `worker`
+- **Download:** `path`, `saveAs`, `suggestedFilename`, `url`, `page`, `failure`, `delete`, `createReadStream`, `cancel`
 - **FileChooser:** `setFiles`, `isMultiple`, `page`, `element`
+- **Worker:** `evaluate`, `evaluateHandle`, `url`, `event:close`, `event:console`, `waitForEvent`
 - **Clock:** `install`, `fastForward`, `runFor`, `pauseAt`, `resume`, `setFixedTime`, `setSystemTime`
-- **Frame:** `evaluate`, `evaluateHandle`, `waitForFunction`, `name`, `parentFrame`, `childFrames`, `page`, `isDetached`
+- **Frame:** `isVisible`, `getByLabel`, `getByPlaceholder`, `getByText`, `frameLocator`, `evaluate`, `evaluateHandle`, `waitForFunction`, `waitForTimeout`, `name`, `parentFrame`, `childFrames`, `page`, `isDetached`
 - **JSHandle:** `evaluate`, `evaluateHandle`, `jsonValue`, `asElement`, `getProperty`, `getProperties`, `dispose`, `[Symbol.asyncDispose]`
+- **WebSocket:** `url`, `isClosed`, `event:framereceived`, `event:framesent`, `event:close`, `waitForEvent`
 - **APIRequestContext:** `get`, `post`, `put`, `patch`, `delete`, `head`, `opt:data`, `opt:form`, `opt:multipart`, `opt:params`, `opt:headers`, `opt:failOnStatusCode`, `opt:maxRedirects`, `opt:timeout`, `opt:ignoreHTTPSErrors`, `opt:maxRetries`, `storageState`, `dispose`, `cookie-sharing`
 - **APIResponse:** `json`, `text`, `body`, `headers`, `headersArray`, `ok`, `status`, `statusText`, `url`, `dispose`
-- **Response:** `url`, `status`, `statusText`, `ok`, `headers`, `headerValue`, `body`, `text`, `json`
+- **Request:** `redirectedFrom`, `redirectedTo`
+- **Response:** `url`, `status`, `statusText`, `ok`, `headers`, `headerValue`, `body`, `text`, `json`, `finished`, `frame`, `request`, `fromServiceWorker`
 - **Route:** `abort`, `continue`, `fallback`, `request`, `fetch`
-- **BrowserContext:** `addCookies`, `cookies`, `clearCookies`, `grantPermissions`, `clearPermissions`, `setGeolocation`, `setOffline`, `setExtraHTTPHeaders`, `setHTTPCredentials`, `setDefaultTimeout`, `setDefaultNavigationTimeout`, `addInitScript`, `newPage`, `pages`, `browser`, `close`, `isClosed`, `storageState`, `setStorageState`, `[Symbol.asyncDispose]`, `route`, `unroute`, `unrouteAll`, `removeAllListeners`, `event:backgroundpage`, `event:close`
+- **BrowserContext:** `addCookies`, `cookies`, `clearCookies`, `grantPermissions`, `clearPermissions`, `setGeolocation`, `setOffline`, `setExtraHTTPHeaders`, `setHTTPCredentials`, `setDefaultTimeout`, `setDefaultNavigationTimeout`, `addInitScript`, `newPage`, `pages`, `browser`, `close`, `isClosed`, `storageState`, `setStorageState`, `waitForEvent`, `[Symbol.asyncDispose]`, `event:page`, `event:console`, `event:dialog`, `event:request`, `event:response`, `event:requestfinished`, `event:requestfailed`, `event:weberror`, `event:download`, `event:pageclose`, `event:pageload`, `event:framenavigated`, `event:frameattached`, `event:framedetached`, `event:dialogclosed`, `route`, `unroute`, `unrouteAll`, `removeAllListeners`, `event:backgroundpage`, `event:close`
+- **WebError:** `error`, `page`, `location`
 - **BrowserContextOptions:** `baseURL`, `colorScheme`, `reducedMotion`, `deviceScaleFactor`, `extraHTTPHeaders`, `geolocation`, `hasTouch`, `httpCredentials`, `ignoreHTTPSErrors`, `isMobile`, `javaScriptEnabled`, `locale`, `offline`, `permissions`, `screen`, `storageState`, `strictSelectors`, `timezoneId`, `userAgent`, `viewport`
 - **DeviceDescriptor:** `spread`
 - **devices:** `catalog`

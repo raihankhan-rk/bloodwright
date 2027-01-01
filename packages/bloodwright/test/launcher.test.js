@@ -13,6 +13,7 @@ import { chromium, devices } from 'bloodwright-core/compat';
 import { CDPClient, connectDirect, launchDirect } from 'bloodwright-core/direct';
 import { launch } from '../launch.js';
 import { browserEnvironment, discoverBrowser, launchArgs, launchBrowser, linuxGroupHasLiveProcesses } from '../launcher.js';
+import { pauseStorage } from './fixtures/pause-storage.js';
 
 const executablePath = process.env.BLOODWRIGHT_TEST_CHROME;
 const chromeTest = { skip: !executablePath && 'Set BLOODWRIGHT_TEST_CHROME for live Chrome tests', timeout: 30_000 };
@@ -317,6 +318,36 @@ input.on('data', chunk => {
   await client.close();
   assert.equal(await readFile(leader, 'utf8'), 'pipe open');
   assert.equal(await readFile(flushed, 'utf8'), 'yes');
+});
+
+test('persistent CDP close saves localStorage from every page before Chrome quits', chromeTest, async t => {
+  const profile = await mkdtemp(join(tmpdir(), 'bloodwright-storage-'));
+  const server = createServer((_, response) => response.writeHead(200, { 'content-type': 'text/html' }).end('<!doctype html>'));
+  await once(server.listen(0, '127.0.0.1'), 'listening');
+  const origins = ['127.0.0.1', 'localhost'].map(host => `http://${host}:${server.address().port}/`);
+  let client;
+  t.after(async () => {
+    await client?.close();
+    server.close();
+    await rm(profile, { recursive: true, force: true });
+  });
+  const visit = async (url, expression) => {
+    const { targetId } = await client.send('Target.createTarget', { url: 'about:blank' });
+    const { sessionId } = await client.send('Target.attachToTarget', { targetId, flatten: true });
+    await client.send('Page.enable', {}, sessionId);
+    const loaded = new Promise(resolve => client.on('event', event => {
+      if (event.method === 'Page.loadEventFired' && event.sessionId === sessionId) resolve();
+    }));
+    await client.send('Page.navigate', { url }, sessionId);
+    await loaded;
+    return (await client.send('Runtime.evaluate', { expression }, sessionId)).result.value;
+  };
+  client = await launchDirect({ ...chromeOptions, profile });
+  for (const url of origins) await visit(url, 'localStorage.setItem("kept", location.hostname)');
+  await pauseStorage(profile);
+  await client.close();
+  client = await launchDirect({ ...chromeOptions, profile });
+  for (const url of origins) assert.equal(await visit(url, 'localStorage.getItem("kept")'), new URL(url).hostname);
 });
 
 test('forced WebSocket transport launches and evaluates over direct CDP', chromeTest, async (t) => {

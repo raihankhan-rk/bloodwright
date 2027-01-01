@@ -275,6 +275,7 @@ async function livePool(t) {
   const profileDir = await mkdtemp(join(tmpdir(), 'bw-pool-'));
   const pool = new BrowserPool({ minBrowsers: 1, maxBrowsers: 1, profileDir,
     launchOptions: { engine: 'chromium', executablePath } });
+  // Hooks run in registration order and stop at the first failure, so Chrome has to exit before its profile is removed.
   t.after(async () => {
     await pool.close();
     await rm(profileDir, { recursive: true, force: true });

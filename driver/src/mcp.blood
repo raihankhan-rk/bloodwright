@@ -765,13 +765,50 @@ priv fn release(mut browser: Browser, object: RemoteObject) needs { std.sys.Cloc
     let _ = call_to(mut browser, object.session_id, "Runtime.releaseObject", "{\"objectId\":$id}")
 }
 
-priv fn shutdown_profile(mut browser: Browser) {
-    if browser.persistent && send_message(mut browser, "Browser.close", "{}", "") is .Ok(_) {
+// Chrome holds localStorage writes for up to 5 seconds and can quit without saving them. Closing a page queues its
+// writes, and the storage process answers a later command only after saving them.
+priv fn save_pages(mut browser: Browser) -> Result<(), str> needs { std.sys.Clock } {
+    let _ = send_message(mut browser, "Target.setDiscoverTargets", "{\"discover\":true}", "")?
+    let listed = send_message(mut browser, "Target.getTargets", "{}", "")?
+    let targets = wait_for(mut browser, listed)?
+    let pages: Set<str> = Set.new()
+    for target in elements(at(targets, ["targetInfos"]) ?? "[]") {
+        if get_str(target, ["type"]) == .Some("page") { let _ = pages.insert(get_str(target, ["targetId"]) ?? "") }
+    }
+    if pages.len() == 0u64 { return .Ok(()) }
+    // Storage commands need a page.
+    let created = send_message(mut browser, "Target.createTarget", "{\"url\":\"about:blank\"}", "")?
+    let blank = q(get_str(wait_for(mut browser, created)?, ["targetId"]) ?? "")
+    let attaching = send_message(mut browser, "Target.attachToTarget", "{\"targetId\":$blank,\"flatten\":true}", "")?
+    let session = get_str(wait_for(mut browser, attaching)?, ["sessionId"]) ?? ""
+    for target in elements(at(targets, ["targetInfos"]) ?? "[]") {
+        if get_str(target, ["type"]) != .Some("page") { continue }
+        let id = q(get_str(target, ["targetId"]) ?? "")
+        let _ = send_message(mut browser, "Target.closeTarget", "{\"targetId\":$id}", "")?
+    }
+    while pages.len() > 0u64 {
+        let message = next_message(mut browser)?
+        if get_str(message, ["method"]) == .Some("Target.targetDestroyed") {
+            let _ = pages.remove(get_str(message, ["params", "targetId"]) ?? "")
+        }
+    }
+    let saved = send_message(mut browser, "Storage.clearDataForOrigin",
+        "{\"origin\":\"https://bloodwright.invalid\",\"storageTypes\":\"local_storage\"}", session)?
+    let _ = wait_for(mut browser, saved)?
+    .Ok(())
+}
+
+priv fn shutdown_profile(mut browser: Browser) needs { std.sys.Clock } {
+    if !browser.persistent { return }
+    browser.deadline = std.sys.Clock.now() + 4000000000u64
+    let _ = save_pages(mut browser)
+    browser.deadline = 0u64
+    if send_message(mut browser, "Browser.close", "{}", "") is .Ok(_) {
         let _ = try std.sys.IoChild.wait_within(mut browser.chrome, 4000000000u64)
     }
 }
 
-priv fn close_browser(move browser: Browser) needs { std.sys.Process, std.sys.Fs } {
+priv fn close_browser(move browser: Browser) needs { std.sys.Process, std.sys.Fs, std.sys.Clock } {
     shutdown_profile(mut browser)
     let Browser { chrome, profile, persistent, .. } = browser
     std.sys.IoChild.abort(move chrome)

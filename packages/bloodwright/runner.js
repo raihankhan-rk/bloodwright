@@ -16,7 +16,7 @@ import { devices } from './runner-devices.js';
 import { filterCookies, fromProtocolCookie, toProtocolCookie } from './runner-cookies.js';
 import { closedMessage, manageListeners, TimeoutError, waitForEvent } from './runner-events.js';
 import { expect, setExpectScope } from './runner-expect.js';
-import { checkHeaders, DownloadStore, initScriptSource, Page } from './runner-page.js';
+import { checkHeaders, DownloadStore, initScriptSource, Page, selectors } from './runner-page.js';
 import { Routes } from './runner-route.js';
 import { APIRequestContext, createRequestContext, request } from './runner-request.js';
 import { applyStorageState, saveStorageState } from './runner-storage.js';
@@ -28,7 +28,7 @@ import { watchTargets } from './runner-targets.js';
 import { assertions, decodeConfig, encodeConfig, fullConfig, loadConfig, projectOptions, startWebServers, workerCount } from './runner-config.js';
 
 export { ElementHandle, Frame, JSHandle } from './runner-handles.js';
-export { FrameLocator, Locator, Page } from './runner-page.js';
+export { FrameLocator, Locator, Page, selectors } from './runner-page.js';
 export { expect, mergeExpects } from './runner-expect.js';
 export { defineConfig } from './runner-config.js';
 export { devices, request };
@@ -140,11 +140,12 @@ function parentsOf(group) {
 
 const activeTestInfo = () => runtime.getStore()?.info ?? currentTestInfo();
 
-const builtInOptions = new Set(['viewport', 'baseURL', 'colorScheme', 'reducedMotion', 'storageState', 'extraHTTPHeaders', 'headless',
+const builtInOptions = new Set(['viewport', 'testIdAttribute', 'baseURL', 'colorScheme', 'reducedMotion', 'storageState', 'extraHTTPHeaders', 'headless',
   'timezoneId', 'isMobile', 'javaScriptEnabled', 'defaultBrowserType', 'ignoreHTTPSErrors', 'geolocation', 'permissions', 'userAgent',
   'locale', 'offline', 'deviceScaleFactor', 'hasTouch', 'screen', 'httpCredentials', 'navigationTimeout']);
 const optionDefaults = { viewport: { width: 1280, height: 720 }, colorScheme: 'light', isMobile: false, javaScriptEnabled: true,
-  defaultBrowserType: 'chromium', ignoreHTTPSErrors: false, locale: 'en-US', offline: false, hasTouch: false };
+  defaultBrowserType: 'chromium', ignoreHTTPSErrors: false, locale: 'en-US', offline: false, hasTouch: false,
+  testIdAttribute: 'data-testid' };
 /** The fixtures that exist once per worker without a definition in the suite. */
 const workerBuiltIns = new Set(['browser', 'browserName', 'playwright', 'headless', 'defaultBrowserType']);
 
@@ -990,7 +991,7 @@ const unavailable = name => ({
   launch: async () => { throw new Error('bloodwright test does not launch ' + name + '. Run this suite with playwright test'); },
 });
 /** The value of the `playwright` fixture. */
-const playwright = { chromium, firefox: unavailable('firefox'), webkit: unavailable('webkit'), devices, request, errors: { TimeoutError } };
+const playwright = { chromium, firefox: unavailable('firefox'), webkit: unavailable('webkit'), devices, request, selectors, errors: { TimeoutError } };
 
 function attachedBrowser(client, timeout, workerBrowsers) {
   const contexts = new Set();
@@ -1122,6 +1123,7 @@ async function executeWorker(units, options, workerIndex, shutdown, report, shar
     const pageOptions = Object.assign({ timeout: info.timeout }, options.use, ...entry.groups.map(group => group.options));
     const baseOptions = { ...optionDefaults, ...pageOptions };
     const fixtureOptions = new Map(entry.groups.flatMap(group => [...group.fixtureOptions]));
+    selectors.setTestIdAttribute(pageOptions.testIdAttribute || 'data-testid');
     const headless = options.cliHeadless ?? pageOptions.headless ?? options.headless ?? true;
     const defaultBrowser = browserFor(headless);
     function getContext(browserFixture) {
@@ -1171,6 +1173,7 @@ async function executeWorker(units, options, workerIndex, shutdown, report, shar
             if (!fixtures.has(option)) continue;
             pageOptions[option] = (await resolveFixture(option, fixtures, [...chain, { name, definition: name }])).value;
           }
+          if (name === 'context') selectors.setTestIdAttribute(pageOptions.testIdAttribute || 'data-testid');
         }
         if (name === 'request') {
           let instance = cache.get('request');

@@ -227,6 +227,17 @@ parity('built-in fixtures and options can be overridden and injected', `
     await page.goto('http://storage.test/');
     log(await page.evaluate(() => [innerWidth, innerHeight, localStorage.getItem('k')]));
     log(playwright.chromium.name(), typeof playwright.chromium.launch, playwright.devices['Pixel 5'].isMobile, typeof playwright.request.newContext);
+    playwright.selectors.setTestIdAttribute('data-other');
+    await page.setContent('<p data-other="x">other</p>');
+    log(await page.getByTestId('x').textContent());
+  });
+  test.extend<any>({ testIdAttribute: 'data-qa' })('test id', async ({ page, testIdAttribute }) => {
+    await page.setContent('<p data-qa="x">qa</p>');
+    log(testIdAttribute, await page.getByTestId('x').textContent());
+  });
+  test('default test id', async ({ page, testIdAttribute }) => {
+    await page.setContent('<p data-testid="x">default</p>');
+    log(testIdAttribute, await page.getByTestId('x').textContent());
   });
   test('launch', async ({ playwright }) => {
     const browser = await playwright.chromium.launch({ executablePath: process.env.BLOODWRIGHT_TEST_EXECUTABLE });

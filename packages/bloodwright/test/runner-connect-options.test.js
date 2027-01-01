@@ -43,6 +43,22 @@ const files = {
       expect(await page.evaluate(() => navigator.userAgent)).toBe('shared');
     });
   `,
+  'reuse.spec.mjs': `
+    import { test, expect } from '@playwright/test';
+    test.use({ reuseContext: true });
+    let kept;
+    for (const n of [1, 2, 3]) {
+      test('keeps the page ' + n, async ({ context, page, browser }) => {
+        const session = await context.newCDPSession(page);
+        const { targetInfo: { targetId, browserContextId } } = await session.send('Target.getTargetInfo');
+        expect({ targetId, browserContextId }).toEqual(kept ??= { targetId, browserContextId });
+        expect(browser.contexts()).toEqual([context]);
+        expect(await page.evaluate(() => navigator.userAgent)).toBe('shared');
+        expect(await context.cookies()).toEqual([]);
+        await context.addCookies([{ name: 'a', value: '1', url: 'http://a.test' }]);
+      });
+    }
+  `,
   'describe.spec.mjs': `
     import { test } from '@playwright/test';
     test.describe('group', () => {
@@ -72,6 +88,7 @@ for (const [tool, browserType, cli] of tools) {
     assert.match((await run('file.spec.mjs', { FILE_ENDPOINT: endpoint })).stdout, /1 passed/);
     assert.match((await run('config.spec.mjs', { PW_TEST_CONNECT_WS_ENDPOINT: endpoint })).stdout, /2 passed/);
     assert.match((await run('config.spec.mjs', { ENDPOINT: endpoint, PW_TEST_CONNECT_WS_ENDPOINT: 'ws://localhost:1/' })).stdout, /2 passed/);
+    assert.match((await run('reuse.spec.mjs', { ENDPOINT: endpoint })).stdout, /3 passed/);
     await assert.rejects(run('config.spec.mjs', { ENDPOINT: 'ws://localhost:1/' }), /2 failed/);
     await assert.rejects(run('describe.spec.mjs'), /Cannot use\(\{ connectOptions \}\) in a describe group, because it forces a new worker/);
   });

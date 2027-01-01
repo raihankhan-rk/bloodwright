@@ -18,6 +18,7 @@ import { checkHeaders, DownloadStore, initScriptSource, Page } from './runner-pa
 import { Routes } from './runner-route.js';
 import { certificateProxy, loadCertificates } from './runner-certificates.js';
 import { logProtocol, observeContext, observePage } from './runner-observe.js';
+import { checkRecordHar, HarRecorder } from './runner-har.js';
 import { contextProxyParams } from './runner-proxy.js';
 import { APIRequestContext, createRequestContext, request } from './runner-request.js';
 import { applyStorageState, saveStorageState } from './runner-storage.js';
@@ -552,14 +553,14 @@ function checkGeolocation(value) {
 }
 
 // A recycled page keeps its emulation, so a context with one of these gets a page of its own.
-const ownPageOptions = ['storageState', 'extraHTTPHeaders', 'geolocation', 'permissions', 'locale', 'httpCredentials', 'proxy'];
+const ownPageOptions = ['storageState', 'extraHTTPHeaders', 'geolocation', 'permissions', 'httpCredentials', 'proxy'];
 const canRecycleOptions = options => ownPageOptions.every(key => options[key] === undefined) && options.javaScriptEnabled !== false
-  && !options.clientCertificates?.length && !options.ignoreHTTPSErrors && !options.offline && !options.bypassCSP && options.serviceWorkers !== 'block';
+  && !options.clientCertificates?.length && !options.recordHar && !options.ignoreHTTPSErrors && !options.offline && !options.bypassCSP && options.serviceWorkers !== 'block';
 
 function sameEmulationOptions(a = {}, b = {}) {
   const va = a.viewport, vb = b.viewport;
   const sameVp = (va === vb) || (Boolean(va && vb) && va.width === vb.width && va.height === vb.height);
-  return sameVp && a.colorScheme === b.colorScheme && a.reducedMotion === b.reducedMotion && a.timezoneId === b.timezoneId
+  return sameVp && a.colorScheme === b.colorScheme && a.reducedMotion === b.reducedMotion && a.timezoneId === b.timezoneId && a.locale === b.locale
     && a.contrast === b.contrast && a.forcedColors === b.forcedColors
     && a.userAgent === b.userAgent && Boolean(a.isMobile) === Boolean(b.isMobile) && Boolean(a.hasTouch) === Boolean(b.hasTouch)
     && (a.deviceScaleFactor ?? 1) === (b.deviceScaleFactor ?? 1)
@@ -571,6 +572,8 @@ async function createRunnerContext(client, browserValue, settings, activeDownloa
 } = {}) {
   let geolocation = checkGeolocation(settings.geolocation);
   const { frameId } = slot ? await slot.ready : {};
+  checkRecordHar(settings.recordHar);
+  const har = settings.recordHar && new HarRecorder(settings.recordHar, settings.baseURL);
   const certificates = settings.certificates = await loadCertificates(settings.clientCertificates);
   const tunnel = certificates && await certificateProxy({ contexts: certificates, ignoreHTTPSErrors: settings.ignoreHTTPSErrors, proxy: settings.proxy });
   const { browserContextId } = slot ?? await client.send('Target.createBrowserContext',
@@ -637,6 +640,7 @@ async function createRunnerContext(client, browserValue, settings, activeDownloa
       };
       try {
         await Promise.all([
+          ...(har ? [har.addPage(page)] : []),
           ...scripts.map(source => page.addInitScript(source)),
           ...(offline === undefined ? [] : [page.setOffline(offline)]),
           ...(geolocation ? [page.setGeolocation(geolocation)] : []),
@@ -745,12 +749,15 @@ async function createRunnerContext(client, browserValue, settings, activeDownloa
       closeReason ??= reason;
       return closing ??= (async () => {
         await requestContext?.dispose();
+        let harError;
+        if (har && !isDisconnected?.()) await har.save(client).catch(error => { harError = error; });
         for (const page of pages) {
           page.closeReason ??= reason;
           page.dispose();
         }
         try {
           if (!isDisconnected?.()) await client.send('Target.disposeBrowserContext', { browserContextId });
+          if (harError) throw harError;
         } finally {
           activeDownloads.delete(downloads);
           tunnel?.close();

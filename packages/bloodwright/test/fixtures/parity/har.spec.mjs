@@ -94,3 +94,16 @@ test('recordHar content, mode and urlFilter', async ({ browser, url }) => {
   assert.equal(names.length, 2);
   assert(names.includes('har.har'));
 });
+
+test('recordHar includes popups', async ({ browser, url }) => {
+  const path = join(mkdtempSync(join(tmpdir(), 'parity-har-')), 'popup.har');
+  const context = await browser.newContext({ recordHar: { path } });
+  const page = await context.newPage();
+  await page.goto(url + '/');
+  const [popup] = await Promise.all([page.waitForEvent('popup'), page.evaluate(() => { window.open('/style.css?popup'); })]);
+  await popup.waitForURL('**/style.css?popup');
+  await context.close();
+  const { pages, entries } = JSON.parse(readFileSync(path)).log;
+  assert.equal(pages.length, 2);
+  assert.equal(entries.find(({ request }) => request.url.endsWith('?popup')).pageref, pages[1].id);
+});

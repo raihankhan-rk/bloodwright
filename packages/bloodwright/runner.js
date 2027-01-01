@@ -12,7 +12,7 @@ import { launchDirect } from './direct.js';
 import { shareBrowser, sharedBrowserClient } from './shared-browser.js';
 import { operationTimeout } from './launcher.js';
 import { filterCookies, fromProtocolCookie, toProtocolCookie } from './runner-cookies.js';
-import { closedMessage, waitForEvent } from './runner-events.js';
+import { closedMessage, manageListeners, waitForEvent } from './runner-events.js';
 import { setExpectScope } from './runner-expect.js';
 import { checkHeaders, DownloadStore, initScriptSource, Page } from './runner-page.js';
 import { Routes } from './runner-route.js';
@@ -23,6 +23,7 @@ import { contextProxyParams } from './runner-proxy.js';
 import { APIRequestContext, createRequestContext, request } from './runner-request.js';
 import { applyStorageState, saveStorageState } from './runner-storage.js';
 import { canIgnoreUse, checkChoices, checkContextOptions, contextTimeouts, defined, launchContext, launchSettings, mergeUse } from './runner-options.js';
+import { watchTargets } from './runner-targets.js';
 import { assertions, loadConfig, projectOptions, startWebServers, workerCount } from './runner-config.js';
 
 export { ElementHandle, Frame, JSHandle } from './runner-handles.js';
@@ -598,7 +599,36 @@ async function createRunnerContext(client, browserValue, settings, activeDownloa
   // Reading and restoring storage needs scripts.
   const createStoragePage = () => Page.create(client, browserContextId, { ...settings, ...(tunnel && { ignoreHTTPSErrors: true }), javaScriptEnabled: true }, getScope);
   const assertOpen = () => { if (closing) throw new Error(closedMessage(closeReason)); };
-  const context = Object.defineProperties(new EventEmitter(), Object.getOwnPropertyDescriptors({
+  function adopt(page) {
+    if (settings.slowMo || settings.logger) observePage(page);
+    pages.add(page);
+    page.context = () => context;
+    page.enableDownloads = () => {
+      activeDownloads.add(downloads);
+      return downloads.enable();
+    };
+  }
+  const applySettings = page => Promise.all([
+    ...(har ? [har.addPage(page)] : []),
+    ...scripts.map(source => page.addInitScript(source)),
+    ...(offline === undefined ? [] : [page.setOffline(offline)]),
+    ...(geolocation ? [page.setGeolocation(geolocation)] : []),
+    page.routing.update(),
+  ]);
+  async function openPopup({ targetId, sessionId, openerId }) {
+    touched = true;
+    const opener = [...pages].find(page => page.targetId === openerId);
+    const page = await Page.open(client, { targetId, session: sessionId }, pageSettings, getScope, routes, undefined, page => {
+      page.setOpener(opener);
+      adopt(page);
+      return applySettings(page);
+    });
+    context.emit('page', page);
+    opener?.emit('popup', page);
+  }
+  const targets = watchTargets(client);
+  targets.watch(browserContextId, target => { if (!closing) void openPopup(target).catch(() => {}); });
+  const context = Object.defineProperties(manageListeners(new EventEmitter()), Object.getOwnPropertyDescriptors({
     browser: () => browserValue,
     pages: livePages,
     isClosed: () => Boolean(closing),
@@ -628,29 +658,17 @@ async function createRunnerContext(client, browserValue, settings, activeDownloa
           slot.motionEv, slot.motionPromise, slot.isoWorld, slot.isoInstalled)
         : await Page.create(client, browserContextId, pageSettings, getScope, routes, ownsPage ? () => context.close() : undefined);
       if (first) primary = page;
-      if (settings.slowMo || settings.logger) observePage(page);
       if (closing) {
         page.dispose();
         assertOpen();
       }
-      pages.add(page);
-      page.context = () => context;
-      page.enableDownloads = () => {
-        activeDownloads.add(downloads);
-        return downloads.enable();
-      };
-      try {
-        await Promise.all([
-          ...(har ? [har.addPage(page)] : []),
-          ...scripts.map(source => page.addInitScript(source)),
-          ...(offline === undefined ? [] : [page.setOffline(offline)]),
-          ...(geolocation ? [page.setGeolocation(geolocation)] : []),
-          page.routing.update(),
-        ]);
-      } catch (error) {
+      adopt(page);
+      try { await applySettings(page); }
+      catch (error) {
         await page.close().catch(() => {});
         throw error;
       }
+      context.emit('page', page);
       return page;
     },
     async setOffline(value) {
@@ -760,6 +778,7 @@ async function createRunnerContext(client, browserValue, settings, activeDownloa
           if (!isDisconnected?.()) await client.send('Target.disposeBrowserContext', { browserContextId });
           if (harError) throw harError;
         } finally {
+          targets.unwatch(browserContextId);
           activeDownloads.delete(downloads);
           tunnel?.close();
           try { await downloads.close(); }
@@ -774,6 +793,12 @@ async function createRunnerContext(client, browserValue, settings, activeDownloa
     async [Symbol.asyncDispose]() { await context.close(); },
   }));
   if (settings.logger) observeContext(context, settings);
+  context.on('newListener', event => {
+    if (event !== 'download') return;
+    touched = true;
+    activeDownloads.add(downloads);
+    void downloads.enable().catch(() => {});
+  });
   if (settings.storageState !== undefined || settings.permissions?.length) {
     try {
       if (settings.permissions?.length) await context.grantPermissions(settings.permissions);

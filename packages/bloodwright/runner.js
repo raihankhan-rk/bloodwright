@@ -17,11 +17,13 @@ import { devices } from './runner-devices.js';
 import { cookieFilter, filterCookies, fromProtocolCookie, toProtocolCookie } from './runner-cookies.js';
 import { browserBase, connected } from './runner-browser.js';
 import { CDPSession } from './runner-cdp-session.js';
+import { Debugger } from './runner-debugger.js';
 import { closedMessage, manageListeners, TimeoutError, waitForEvent } from './runner-events.js';
 import { Frame } from './runner-handles.js';
 import { expect, setExpectScope } from './runner-expect.js';
 import { checkHeaders, DownloadStore, initScriptSource, Page, selectors } from './runner-page.js';
 import { Routes } from './runner-route.js';
+import { ServiceWorkers } from './runner-service-worker.js';
 import { logProtocol, observeContext, observePage } from './runner-observe.js';
 import { contextProxyParams } from './runner-proxy.js';
 import { WebSocketRoutes } from './runner-websocket.js';
@@ -754,7 +756,10 @@ async function createRunnerContext(client, browserValue, settings, activeDownloa
     opener?.emit('popup', page);
   }
   const targets = watchTargets(client);
-  targets.watch(browserContextId, target => { if (!closing) void openPopup(target).catch(() => {}); });
+  targets.watch(browserContextId, target => { if (!closing) void openPopup(target).catch(() => {}); }, worker => {
+    touched = true;
+    if (!closing) serviceWorkers.attached(worker);
+  });
   const context = Object.defineProperties(manageListeners(new EventEmitter()), Object.getOwnPropertyDescriptors({
     browser: () => browserValue,
     pages: livePages,
@@ -809,6 +814,8 @@ async function createRunnerContext(client, browserValue, settings, activeDownloa
       return CDPSession.attach(client, target instanceof Page ? target.targetId : await target.ownTargetId());
     },
     backgroundPages: () => [],
+    serviceWorkers: () => serviceWorkers.list(),
+    get debugger() { return contextDebugger; },
     async setOffline(value) {
       assertOpen();
       offline = Boolean(value);
@@ -943,6 +950,7 @@ async function createRunnerContext(client, browserValue, settings, activeDownloa
           if (harError) throw harError;
         } finally {
           targets.unwatch(browserContextId);
+          serviceWorkers.close();
           activeDownloads.delete(downloads);
           tunnel?.close();
           try { await downloads.close(); }
@@ -956,6 +964,15 @@ async function createRunnerContext(client, browserValue, settings, activeDownloa
     },
     async [Symbol.asyncDispose]() { await context.close(); },
   }));
+  const contextDebugger = new Debugger(context);
+  const serviceWorkers = new ServiceWorkers(client, context, {
+    settings, getScope, closeReason: () => closeReason,
+    emulation: () => [
+      ...settings.userAgent || settings.locale ? [['Emulation.setUserAgentOverride', { userAgent: settings.userAgent ?? '', acceptLanguage: settings.locale }]] : [],
+      ...settings.timezoneId ? [['Emulation.setTimezoneOverride', { timezoneId: settings.timezoneId }]] : [],
+      ...offline ? [['Network.emulateNetworkConditions', { offline, latency: 0, downloadThroughput: -1, uploadThroughput: -1 }]] : [],
+    ],
+  });
   if (settings.logger) observeContext(context, settings);
   context.on('newListener', event => {
     if (event !== 'download') return;

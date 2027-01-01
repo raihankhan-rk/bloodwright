@@ -34,3 +34,5 @@ check('--reporter replaces the reporters of the config', 'json', { args: ['--rep
 check('--add-reporter adds to them', 'dot', { args: ['--add-reporter', 'json'] });
 check('--list prints the tests', 'list', { code: 0, args: ['--list'], mayBeEmpty: true });
 check('--quiet hides output', 'list', { args: ['--quiet'] });
+parity('reportSlowTests names the slow files', `test('a', async () => { log('ran'); await new Promise(resolve => setTimeout(resolve, 50)); });`,
+  { prints: true, config: `{ reporter: 'list', reportSlowTests: { max: 1, threshold: 1 } }`, log: ['ran'] });

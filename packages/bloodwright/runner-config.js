@@ -220,7 +220,6 @@ function isPlainData(value, seen = new Set()) {
   return Object.values(value).every(item => isPlainData(item, seen));
 }
 
-/** Packs a resolved config for a worker process. A config with functions is loaded again there, as Playwright does. */
 /** The config as tests see it. Only the config itself has the metadata that the run adds, not the projects that inherit it. */
 export function workerConfig(resolved) {
   const { config, givenMetadata } = resolved;
@@ -229,6 +228,7 @@ export function workerConfig(resolved) {
   return { ...resolved, projects, config: { ...config, projects: projects.map(({ project }) => project) } };
 }
 
+/** Packs a resolved config for a worker process. A config with functions is loaded again there, as Playwright does. */
 export function encodeConfig(given, overrides) {
   const resolved = workerConfig(given);
   const packed = isPlainData(resolved) ? { resolved } : { path: resolved.path, overrides, metadata: resolved.config.metadata };

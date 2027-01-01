@@ -2278,7 +2278,7 @@ async function run(paths, { config: configPath, list = false, lastFailed, lastFa
   config.filteredProjects = projects.map(({ project }) => project);
   const { reporter, isReported } = await createReporters(resolved, { durations, list, load: path => importDefault(path, 'class') });
   const ignored = checkSettings(loaded.config, [...projectClosure(projects).keys()]
-    .map(({ index, project: { use } }) => ({ ...loaded.config.projects?.[index], use })));
+    .map(({ index, project: { use } }) => ({ ...loaded.config.projects?.[index], use })), resolved.hasReporter);
   if (ignored.length) console.warn('bloodwright test ignores these config settings: ' + ignored.join(', '));
 
   const state = { reporter, maxFailures: config.maxFailures, failedCount: 0, retryStrategy: resolved.retryStrategy,

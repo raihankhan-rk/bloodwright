@@ -11,10 +11,16 @@ type SelectOption = string | { value?: string; label?: string; index?: number };
 type SelectOptions = SelectOption | ElementHandle | readonly SelectOption[] | readonly ElementHandle[] | null;
 interface FilePayload { name: string; mimeType: string; buffer: Buffer }
 
+interface LocatorFilter { has?: Locator; hasNot?: Locator; hasText?: Text; hasNotText?: Text; visible?: boolean }
+interface RoleOptions extends TextOptions {
+  checked?: boolean; description?: Text; disabled?: boolean; expanded?: boolean; includeHidden?: boolean;
+  level?: number; name?: Text; pressed?: boolean; selected?: boolean;
+}
+
 interface Finders {
-  locator(selector: string, options?: { hasText?: Text }): Locator;
+  locator(selector: string | Locator, options?: LocatorFilter): Locator;
   frameLocator(selector: string): FrameLocator;
-  getByRole(role: string, options?: TextOptions & { name?: Text; includeHidden?: boolean; level?: number }): Locator;
+  getByRole(role: string, options?: RoleOptions): Locator;
   getByLabel(text: Text, options?: TextOptions): Locator;
   getByText(text: Text, options?: TextOptions): Locator;
   getByPlaceholder(text: Text, options?: TextOptions): Locator;
@@ -568,7 +574,8 @@ export class Locator implements Finders {
   last(): Locator;
   nth(index: number): Locator;
   or(other: Locator): Locator;
-  filter(options: { hasText: Text }): Locator;
+  filter(options?: LocatorFilter): Locator;
+  and(other: Locator): Locator;
   click(options?: LocatorPointerOptions & MouseOptions & { delay?: number }): Promise<void>;
   dblclick(options?: LocatorPointerOptions & { button?: MouseButton; delay?: number }): Promise<void>;
   dispatchEvent(type: string, eventInit?: Record<string, unknown>, options?: ActionOptions): Promise<void>;

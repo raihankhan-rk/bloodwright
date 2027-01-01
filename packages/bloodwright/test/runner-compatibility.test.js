@@ -227,7 +227,7 @@ test('navigation responses, load states, locators, page actions, and matchers', 
       expect(await page.locator('aside').evaluateAll(els => els.length)).toBe(0);
       await assert.rejects(field.evaluateAll(() => { throw new Error('browser error'); }), /browser error/);
       const other = await context.newPage();
-      expect(() => input.or(other.locator('input'))).toThrow(/same page/);
+      expect(() => input.or(other.locator('input'))).toThrow(/same frame/);
       await other.close();
       await expect(field.first()).toBeEditable();
       await expect(field.last()).not.toBeEditable();

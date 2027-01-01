@@ -92,7 +92,8 @@ function withBabel(source, path, options) {
   const file = join(cacheFolder, key.slice(0, 2), key.slice(2) + '.js');
   try { return readFileSync(file, 'utf8'); }
   catch (error) { if (error.code !== 'ENOENT') throw error; }
-  const { code } = require('@babel/core').transformSync(source, babelOptions(path, options));
+  const babel = require('./babel-bundle.cjs');
+  const { code } = babel.transformSync(source, babelOptions(babel, path, options));
   mkdirSync(join(cacheFolder, key.slice(0, 2)), { recursive: true, mode: 0o700 });
   const temporary = file + '.' + process.pid;
   writeFileSync(temporary, code);
@@ -133,33 +134,33 @@ const mapImportedCallsToStart = () => ({
   },
 });
 
-function jsxPlugin(jsx) {
+function jsxPlugin(babel, jsx) {
   if (jsx?.jsx === 'react') {
-    return [require('@babel/plugin-transform-react-jsx'), { throwIfNamespace: false, runtime: 'classic', pragma: jsx.jsxFactory, pragmaFrag: jsx.jsxFragmentFactory }];
+    return [babel.reactJsx, { throwIfNamespace: false, runtime: 'classic', pragma: jsx.jsxFactory, pragmaFrag: jsx.jsxFragmentFactory }];
   }
-  const plugin = jsx?.jsx === 'react-jsxdev' ? require('@babel/plugin-transform-react-jsx-development') : require('@babel/plugin-transform-react-jsx');
+  const plugin = jsx?.jsx === 'react-jsxdev' ? babel.reactJsxDevelopment : babel.reactJsx;
   return [plugin, { throwIfNamespace: false, runtime: 'automatic', importSource: jsx?.jsxImportSource }];
 }
 
-function babelOptions(filename, { isModule, isTyped, useDefineForClassFields, jsx }) {
+function babelOptions(babel, filename, { isModule, isTyped, useDefineForClassFields, jsx }) {
   return {
     filename,
     browserslistConfigFile: false,
     babelrc: false,
     configFile: false,
     assumptions: { setPublicClassFields: true },
-    presets: isTyped ? [[require('@babel/preset-typescript'), { onlyRemoveTypeImports: false, allowDeclareFields: useDefineForClassFields }]] : [],
+    presets: isTyped ? [[babel.typescript, { onlyRemoveTypeImports: false, allowDeclareFields: useDefineForClassFields }]] : [],
     plugins: [
-      [require('@babel/plugin-syntax-import-attributes'), { deprecatedAssertSyntax: true }],
+      [babel.importAttributes, { deprecatedAssertSyntax: true }],
       ...isTyped ? [
         stripTypeOnlyFields(useDefineForClassFields),
-        [require('@babel/plugin-proposal-decorators'), { version: '2023-05' }],
-        ...useDefineForClassFields ? [] : [require('@babel/plugin-transform-class-properties'), require('@babel/plugin-transform-class-static-block'), require('@babel/plugin-transform-private-methods')],
+        [babel.decorators, { version: '2023-05' }],
+        ...useDefineForClassFields ? [] : [babel.classProperties, babel.classStaticBlock, babel.privateMethods],
         replaceExportAssignment,
-        ...nodeMajor < 24 ? [require('@babel/plugin-proposal-explicit-resource-management')] : [],
+        ...nodeMajor < 24 ? [babel.explicitResourceManagement] : [],
       ] : [],
-      jsxPlugin(jsx),
-      ...isModule ? [] : [require('@babel/plugin-transform-modules-commonjs'), mapImportedCallsToStart],
+      jsxPlugin(babel, jsx),
+      ...isModule ? [] : [babel.commonjs, mapImportedCallsToStart],
     ],
     compact: false,
     sourceMaps: 'inline',

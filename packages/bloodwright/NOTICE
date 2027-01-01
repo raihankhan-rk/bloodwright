@@ -26,3 +26,5 @@ runner-png.js adapts pixel comparison from pixelmatch (https://github.com/mapbox
     OF USE, DATA OR PROFITS, WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER
     TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF
     THIS SOFTWARE.
+
+babel-bundle.cjs contains Babel (https://github.com/babel/babel) and the packages it uses. Their licences are at the top of that file.

@@ -163,19 +163,23 @@ server('event:close', async (launched) => {
   await expect.poll(() => closed).toBe(1);
 });
 
-P('BrowserType.connect#playwright-server', async () => {
+const onPlaywrightServer = async (use, options) => {
   const script = `const { chromium } = require(process.argv[1]);
     chromium.launchServer({ executablePath: process.argv[2] }).then(server => console.log(server.wsEndpoint()));`;
   const child = spawn(process.execPath, ['-e', script, process.env.CONFORMANCE_PLAYWRIGHT, executablePath]);
   try {
     const [endpoint] = await once(child.stdout, 'data');
-    const browser = await pw.chromium.connect(String(endpoint).trim());
-    assert.equal(await (await browser.newPage()).evaluate(() => 1 + 1), 2);
+    const browser = await pw.chromium.connect(String(endpoint).trim(), options);
+    await use(await browser.newPage());
     await browser.close();
   } finally {
     child.kill();
   }
-});
+};
+P('BrowserType.connect#playwright-server', () => onPlaywrightServer(async (page) =>
+  assert.equal(await page.evaluate(() => 1 + 1), 2)));
+P('BrowserType.connect#exposeNetwork', ({ S }) => onPlaywrightServer(async (page) =>
+  assert.equal((await page.goto(S + '/a')).status(), 200), { exposeNetwork: '*' }));
 
 /** Attaches to a separately started browser with the given connectOverCDP options. */
 async function attached(options, check, args = []) {

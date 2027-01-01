@@ -127,3 +127,19 @@ test('connectOverCDP() sends file contents unless the browser is local', async (
     await once(child, 'exit');
   }
 });
+
+test.describe('a browser launched in a hook', () => {
+  let browser;
+  test.beforeAll(async () => { browser = await chromium.launch({ executablePath }); });
+  test.afterAll(() => browser.close());
+  test('still reports popups and file choosers', async () => {
+    const page = await browser.newPage();
+    const [popup] = await Promise.all([page.waitForEvent('popup'), page.evaluate(() => void window.open('about:blank'))]);
+    expect(await popup.evaluate(() => 1 + 1)).toBe(2);
+    await page.setContent('<input type=file>');
+    const [chooser] = await Promise.all([page.waitForEvent('filechooser'), page.click('input')]);
+    await chooser.setFiles({ name: 'a.txt', mimeType: 'text/plain', buffer: Buffer.from('a') });
+    expect(await page.evaluate(() => document.querySelector('input').files[0].name)).toBe('a.txt');
+    await page.close();
+  });
+});

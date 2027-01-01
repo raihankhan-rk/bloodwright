@@ -1038,9 +1038,9 @@ export const chromium: BrowserType & {
   executablePath(): string;
   launchPersistentContext(userDataDir: string, options?: RunnerLaunchOptions & BrowserLaunchOptions & Omit<RunnerUseOptions, 'launchOptions' | 'channel' | 'connectOptions'>): Promise<BrowserContext>;
   launchServer(options?: RunnerLaunchOptions & BrowserLaunchOptions & { host?: string; port?: number; wsPath?: string }): Promise<BrowserServer>;
-  /** Connects to a browser that `launchServer()` or `browser.bind()` shares. It cannot connect to a Playwright server. */
-  connect(endpoint: string, options?: ConnectOptions): Promise<Browser>;
-  connect(options: ConnectOptions & { wsEndpoint: string }): Promise<Browser>;
+  /** Connects to a browser that `launchServer()` or `browser.bind()` shares, in Bloodwright or in Playwright. Only Chromium works. */
+  connect(endpoint: string, options?: ConnectOptions & { launchOptions?: BrowserLaunchOptions }): Promise<Browser>;
+  connect(options: ConnectOptions & { launchOptions?: BrowserLaunchOptions; wsEndpoint: string }): Promise<Browser>;
   /** Attaches to an explicit HTTP(S) discovery URL or browser-level WS(S) endpoint. */
   connectOverCDP(endpoint: string, options?: ConnectOverCDPOptions): Promise<AttachedBrowser>;
   connectOverCDP(options: ConnectOverCDPOptions & { endpointURL: string }): Promise<AttachedBrowser>;

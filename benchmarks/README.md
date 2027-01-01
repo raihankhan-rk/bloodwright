@@ -1,4 +1,66 @@
-# Memory and latency benchmark
+# Benchmarks
+
+## Playwright's default headless shell and full Chrome
+
+Playwright runs headless Chromium tests on `chrome-headless-shell` by default, a smaller build than full Chrome.
+Bloodwright does not select the shell by itself: without Blood Browser, it runs an installed Chrome or Chromium. This
+section measures six open-source suites on both browsers, not on Blood Browser. Every other
+Chromium comparison on this page ran both tools on full Chrome. All six speedups below are smaller on the shell, so do
+not read the other sections as results against Playwright's default.
+
+Bloodwright `dfdecc9` (newer than `0.7.1`), Playwright `1.66.1`, Chrome for Testing `156.0.8078.47` and its headless
+shell, Node `24.22.0`, Linux, 4 CPUs, 2 workers, no retries. Cells are medians (min–max) of five rounds after one
+discarded warmup. Ratios are Playwright divided by Bloodwright: above 1 favors Bloodwright, below 1 favors Playwright.
+
+### Wall time (seconds)
+
+| Suite (tests) | Playwright, shell (default) | Bloodwright, shell | Playwright, full Chrome | Bloodwright, full Chrome | Both on shell | Both on full Chrome | Playwright on shell vs. Bloodwright on full Chrome |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| TodoMVC (24) | 2.97 (2.91–3.05) | 1.66 (1.65–1.72) | 4.62 (4.58–4.74) | 2.03 (1.88–2.37) | 1.79× | 2.27× | 1.46× |
+| Mermaid JSON-fold (6) | 3.89 (3.88–3.98) | 2.99 (2.94–3.03) | 4.50 (4.42–4.52) | 3.41 (3.34–3.55) | 1.30× | 1.32× | 1.14× |
+| Mermaid full DOM (63) | 23.92 (23.75–25.07) | 21.02 (20.51–21.84) | 27.34 (27.07–27.75) | 21.11 (20.78–22.32) | 1.14× | 1.29× | 1.13× |
+| Astro Alpine (3) | 4.34 (4.31–4.48) | 4.22 (4.11–5.64) | 4.57 (4.46–4.67) | 4.16 (4.06–5.28) | 1.03× | 1.10× | 1.04× |
+| SvelteKit hash routing (13) | 5.97 (5.72–7.29) | 4.72 (4.44–5.36) | 7.85 (7.24–8.77) | 5.19 (4.58–5.24) | 1.26× | 1.51× | 1.15× |
+| SvelteKit adapter-node (20) | 5.51 (5.37–5.58) | 3.60 (3.42–3.75) | 5.83 (5.74–5.94) | 3.66 (3.53–3.70) | 1.53× | 1.59× | 1.51× |
+
+- **Astro Alpine:** the ranges overlap on both browsers, so treat this as no difference.
+- **SvelteKit adapter-node:** Playwright's time moved by more than a second between batches. Separate trace runs of the
+  same suite gave 1.33× on the shell and 1.34× on full Chrome.
+
+### Peak memory (MiB)
+
+Peak PSS of the whole process tree, including the suite's app server, sampled about every 50 ms. Bold marks suites
+where Bloodwright used more memory.
+
+| Suite (tests) | Playwright, shell (default) | Bloodwright, shell | Playwright, full Chrome | Bloodwright, full Chrome | Both on shell | Both on full Chrome | Playwright on shell vs. Bloodwright on full Chrome |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| TodoMVC (24) | 691 (686–699) | 604 (595–609) | 888 (869–898) | 691 (683–699) | 1.14× | 1.28× | 1.00× |
+| Mermaid JSON-fold (6) | 1,514 (1,505–1,524) | 1,601 (1,596–1,605) | 1,699 (1,687–1,704) | 1,671 (1,656–1,706) | **0.95×** | 1.02× | **0.91×** |
+| Mermaid full DOM (63) | 1,802 (1,739–1,900) | 2,215 (2,201–2,318) | 1,982 (1,935–2,046) | 2,465 (2,262–2,505) | **0.81×** | **0.80×** | **0.73×** |
+| Astro Alpine (3) | 1,301 (1,287–1,319) | 1,246 (1,239–1,296) | 1,495 (1,440–1,526) | 1,341 (1,332–1,343) | 1.04× | 1.11× | **0.97×** |
+| SvelteKit hash routing (13) | 1,040 (1,031–1,041) | 812 (804–821) | 1,213 (1,198–1,222) | 818 (813–822) | 1.28× | 1.48× | 1.27× |
+| SvelteKit adapter-node (20) | 698 (683–709) | 653 (640–662) | 694 (673–695) | 656 (650–660) | 1.07× | 1.06× | 1.06× |
+
+- **Mermaid:** Bloodwright reuses a page between tests, and Chrome does not release the old page's memory. In
+  three-round prototype runs on full Chrome, turning reuse off cut Bloodwright's full DOM peak to 1,673 MiB. No release
+  has that change.
+- **SvelteKit adapter-node:** memory peaks during the app build, before a browser starts.
+
+### Failures
+
+Bloodwright on the headless shell failed 1 of its 42 SvelteKit hash routing runs with `Inspected target navigated or
+closed`: an assertion that overlaps a navigation is not retried. No other run of the four configurations failed.
+
+### Evidence and limits
+
+[runs.jsonl](headless-shell/runs.jsonl) has every run, and `node benchmarks/headless-shell/summarize.mjs` prints the two
+tables and the failure count from it. [bench.mjs](headless-shell/bench.mjs) is the harness as it ran, with that machine's
+paths; the suites come from [real-suites-setup.sh](real-suites-setup.sh). [prototype.patch](headless-shell/prototype.patch)
+holds the page-reuse experiments.
+
+Six suites on one Linux machine do not predict the result for another suite, platform, or worker count.
+
+## Memory and latency benchmark
 
 Use Linux with readable `/proc/<pid>/smaps_rollup`, Node 22, and Chrome for Testing. Set
 `BLOODWRIGHT_BENCH_CHROME` to that executable (defaults to `google-chrome` on PATH).
@@ -363,7 +425,12 @@ compare elapsed time only when both configurations pass the same tests. Record t
 app commit, Node, browser builds and paths, `bloodwright-core` version, worker
 count, CPU count and RAM with the results.
 
-## Real open-source suites (parity-verified)
+<a id="real-open-source-suites-parity-verified"></a>
+
+## Earlier runs of the same suites on full Chrome
+
+Both tools ran on full Chrome here, not on Playwright's default headless shell. For that comparison, see
+[the section above](#playwrights-default-headless-shell-and-full-chrome).
 
 [real-suites.mjs](real-suites.mjs) times six pinned suites under stock Playwright `1.66.1` and two Bloodwright
 checkouts, each standalone and with `--share-browser`. Every run must exit cleanly and pass exactly the tests that
@@ -465,7 +532,7 @@ Recorded results are in [rival-comparison-results.json](rival-comparison-results
 [runner-bench.mjs](runner-bench.mjs) compares `bloodwright test`, `bloodwright test --share-browser`,
 the Bloodwright Playwright Test adapter (`bloodwright-core/test`), and stock Playwright `1.66.1`
 on the same deterministic Playwright specs against the same Chrome for Testing `156.0.8078.47`
-binary, headless with the sandbox on, with Node `22.12.0` on a 4-CPU Linux x64 VM (Ubuntu 22.04.5 LTS).
+binary (full Chrome, not Playwright's default headless shell), headless with the sandbox on, with Node `22.12.0` on a 4-CPU Linux x64 VM (Ubuntu 22.04.5 LTS).
 
 This is a synthetic benchmark: the 80 near-identical specs all drive one small
 local taskboard page. Runner startup overhead dominates this workload, so the

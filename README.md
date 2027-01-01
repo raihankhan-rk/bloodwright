@@ -83,18 +83,30 @@ with launch_direct(engine="chromium") as cdp:
 - **Playwright projects:** Try `npx bloodwright test ./tests` with [supported specs](packages/bloodwright/README.md#lightweight-runner). To keep the full Playwright Test runner, use [`bloodwright-core/test`](packages/bloodwright/README.md#playwright-test) with `@playwright/test`. For existing JS or Python scripts, see the [migration guide](docs/MIGRATION.md).
 - **Native MCP:** The optional [native Blood driver](driver/README.md) ships for Linux x64/arm64 (glibc 2.36+) and macOS arm64 (macOS 15+). If the native binary is unavailable, including on Windows and macOS x64, `bloodwright mcp --native` falls back to Node direct CDP. The driver is separate from Blood Browser; you need neither to use Chrome or Chromium.
 
+## Playwright compatibility
+
+`bloodwright test` runs a subset of Playwright Test. Of 1,010 Playwright `1.66.1` APIs and behaviors checked, it supports 272, partly supports 89, and lacks 649. It passes 512 of the 2,440 Playwright page tests that stock Playwright passes in the same setup.
+
+Some gaps give no error. For example, `filter({ has })` ignores `has` and matches too much. Read the [coverage report](evals/playwright-api/README.md) before you move a suite. The `bloodwright-core/compat` and `bloodwright-core/test` adapters use your installed Playwright and are not part of these counts.
+
 ## Benchmarks
 
-These are recorded Bloodwright `0.6.2` results on Ubuntu 22.04.5 x64 with stock, headless Chrome for Testing `156.0.8078.47`. The MCP workloads used Node direct CDP, not the native driver. Memory is median peak proportional set size (PSS) of the tool and browser process tree; PSS apportions shared pages across processes.
+Six open-source suites, 2 workers, medians of five rounds. Each number is Playwright divided by Bloodwright: above 1 favors Bloodwright, below 1 favors Playwright. "Shell" is `chrome-headless-shell`, which Playwright uses by default for headless Chromium. Bloodwright does not select the shell by itself, so the last column of each group compares Playwright on the shell with Bloodwright on full Chrome. Blood Browser was not measured here.
 
-| Workload | Bloodwright | Playwright |
-| --- | ---: | ---: |
-| [Synthetic test runner (80 identical-page specs, 4 workers)](benchmarks/README.md#bloodwright-062-test-runner-comparison) | 2.96 s / 923 MiB | 16.95 s / 1,438 MiB |
-| [Scripted MCP tasks, 25/25 successful attempts each](benchmarks/README.md#measured-results) | 377 ms / 203.6 MiB | 3,251 ms / 349.0 MiB |
+| Suite (tests) | Time, both on shell | Time, both on full Chrome | Time, Playwright on shell vs. Bloodwright on full Chrome | Memory, both on shell | Memory, both on full Chrome | Memory, Playwright on shell vs. Bloodwright on full Chrome |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| TodoMVC (24) | 1.79× | 2.27× | 1.46× | 1.14× | 1.28× | 1.00× |
+| Mermaid JSON-fold (6) | 1.30× | 1.32× | 1.14× | **0.95×** | 1.02× | **0.91×** |
+| Mermaid full DOM (63) | 1.14× | 1.29× | 1.13× | **0.81×** | **0.80×** | **0.73×** |
+| Astro Alpine (3) | 1.03× | 1.10× | 1.04× | 1.04× | 1.11× | **0.97×** |
+| SvelteKit hash routing (13) | 1.26× | 1.51× | 1.15× | 1.28× | 1.48× | 1.27× |
+| SvelteKit adapter-node (20) | 1.53× | 1.59× | 1.51× | 1.07× | 1.06× | 1.06× |
 
-[**Real open-source suites (2 workers, parity-verified)**](benchmarks/README.md#real-open-source-suites-parity-verified): Bloodwright standalone was **1.09×–2.51× faster** than Playwright `1.66.1` on Chrome for Testing `156.0.8078.47`. Median wall times were 1.92 s vs 4.82 s for TodoMVC (24 tests), 21.39 s vs 28.05 s for the Mermaid DOM suite (63 tests), 4.49 s vs 6.66 s for SvelteKit hash routing (13 tests), and 4.13 s vs 4.48 s for Astro Alpine (3 tests). Speedups shrink when app or server startup dominates.
+- **Bloodwright uses more memory on the bold results.** On Mermaid full DOM it peaks at 2,465 MiB on full Chrome, against 1,982 MiB for Playwright on full Chrome and 1,802 MiB on the shell.
+- **Speed depends on the suite.** The Astro Alpine difference is within noise.
+- **Reliability:** 1 of 42 Bloodwright runs of SvelteKit hash routing on the shell failed.
 
-The runner was compared with Playwright `1.66.1`, and the scripted tasks with Playwright MCP `0.0.88`. These measurements describe specific workloads, not expected results on other platforms or browsers. See [benchmark methods, raw results, and reproduction commands](benchmarks/README.md), including the [model-driven MCP comparison](benchmarks/README.md#aggregate-results).
+Measured at commit `dfdecc9` (newer than `0.7.1`) against Playwright `1.66.1` on Chrome for Testing `156.0.8078.47`, on one 4-CPU Linux machine. Memory is peak proportional set size (PSS) of the whole process tree. See the [absolute numbers, raw runs, and limits](benchmarks/README.md#playwrights-default-headless-shell-and-full-chrome). The same page has older synthetic-runner and MCP results, measured on full Chrome.
 
 ## Project links
 

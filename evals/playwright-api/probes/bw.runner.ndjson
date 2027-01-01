@@ -1,0 +1,269 @@
+{"id":"TestType.only","s":"pass"}
+{"id":"TestType.()#details","s":"fail","e":"(node:115851) ExperimentalWarning: Type Stripping is an experimental feature and might change at any time\n(Use `node --trace-warnings ...` to show where the warning was created)\n(node:115851) Experime"}
+{"id":"TestType.()","s":"pass"}
+{"id":"TestType.skip","s":"pass"}
+{"id":"TestType.skip#details","s":"fail","e":"(node:115944) ExperimentalWarning: Type Stripping is an experimental feature and might change at any time\n(Use `node --trace-warnings ...` to show where the warning was created)\n(node:115944) Experime"}
+{"id":"TestType.fixme","s":"fail","e":"bloodwright: test.fixme is not a function || (node:115956) ExperimentalWarning: Type Stripping is an experimental feature and might change at any time\n(Use `node --trace-warnings ...` to show where the warning was created)\n(node:115956) Experime"}
+{"id":"TestType.skip#callback","s":"pass"}
+{"id":"TestType.skip#no-args","s":"pass"}
+{"id":"TestType.fail","s":"fail","e":"bloodwright: test.fail is not a function || (node:116039) ExperimentalWarning: Type Stripping is an experimental feature and might change at any time\n(Use `node --trace-warnings ...` to show where the warning was created)\n(node:116039) Experime"}
+{"id":"TestType.slow","s":"fail","e":"TypeError: test.slow is not a function || ome/ubuntu/repos/bloodwright/packages/bloodwright/runner.js:1021:17)\n    at async runProject (file:///home/ubuntu/repos/bloodwright/packages/bloodwright/runner.js:1265:13)\n    at async run (file:///ho"}
+{"id":"TestType.fail#unexpected-pass","s":"fail","e":"TypeError: test.fail is not a function || missing x; log= out=//home/ubuntu/repos/bloodwright/packages/bloodwright/runner.js:1265:13)\n    at async run (file:///home/ubuntu/repos/bloodwright/packages/bloodwright/runner.js:1254:23)\n    at async"}
+{"id":"TestType.setTimeout","s":"pass"}
+{"id":"TestType.abort","s":"fail","e":"TypeError: test.abort is not a function || The input did not match the regular expression /\\bm\\b/. Input:\n\n'(node:116121) ExperimentalWarning: Type Stripping is an experimental feature and might change at any time\\n' +\n  '(Use `node --trace-wa"}
+{"id":"TestType.info","s":"fail","e":"TypeError: test.info is not a function || ome/ubuntu/repos/bloodwright/packages/bloodwright/runner.js:1021:17)\n    at async runProject (file:///home/ubuntu/repos/bloodwright/packages/bloodwright/runner.js:1265:13)\n    at async run (file:///ho"}
+{"id":"TestType.step","s":"pass"}
+{"id":"TestType.step#stepInfo-timeout","s":"fail","e":"TypeError: Cannot read properties of undefined (reading 'skip') || //home/ubuntu/repos/bloodwright/packages/bloodwright/runner.js:350:16)\n    at async run (file:///home/ubuntu/repos/bloodwright/packages/bloodwright/runner.js:972:7)\n    at async executeWorker (file://"}
+{"id":"TestType.step#skip","s":"fail","e":"TypeError: test.step.skip is not a function || ome/ubuntu/repos/bloodwright/packages/bloodwright/runner.js:1021:17)\n    at async runProject (file:///home/ubuntu/repos/bloodwright/packages/bloodwright/runner.js:1265:13)\n    at async run (file:///ho"}
+{"id":"TestType.beforeAll","s":"pass"}
+{"id":"TestType.beforeEach","s":"pass"}
+{"id":"TestType.afterEach","s":"pass"}
+{"id":"TestType.afterAll","s":"pass"}
+{"id":"TestType.extend","s":"pass"}
+{"id":"TestType.extend#worker-auto","s":"pass"}
+{"id":"TestType.beforeAll#browser-fixture","s":"pass"}
+{"id":"TestType.extend#timeout-box-title","s":"pass"}
+{"id":"TestType.extend#override-page","s":"pass"}
+{"id":"TestType.extend#override-storageState","s":"fail","e":"TypeError: context.cookies is not a function || repos/bloodwright/packages/bloodwright/runner.js:972:7)\n    at async executeWorker (file:///home/ubuntu/repos/bloodwright/packages/bloodwright/runner.js:1021:17)\n    at async runProject (file:///home/"}
+{"id":"TestType.extend#override-context","s":"pass"}
+{"id":"TestType.expect","s":"fail","e":"TypeError: test.expect is not a function || ome/ubuntu/repos/bloodwright/packages/bloodwright/runner.js:1021:17)\n    at async runProject (file:///home/ubuntu/repos/bloodwright/packages/bloodwright/runner.js:1265:13)\n    at async run (file:///ho"}
+{"id":"TestType.extend#destructure-default","s":"pass"}
+{"id":"TestType.use#describe-scope","s":"fail","e":"(node:116995) ExperimentalWarning: Type Stripping is an experimental feature and might change at any time\n(Use `node --trace-warnings ...` to show where the warning was created)\n(node:116995) Experime"}
+{"id":"(export).mergeTests","s":"fail","e":"bloodwright: The requested module '@playwright/test' does not provide an export named 'mergeTests' || (node:117059) ExperimentalWarning: Type Stripping is an experimental feature and might change at any time\n(Use `node --trace-warnings ...` to show where the warning was created)\n(node:117059) Experime"}
+{"id":"TestType.use","s":"pass"}
+{"id":"TestType.describe","s":"pass"}
+{"id":"TestType.describe#anonymous","s":"fail","e":"(node:117175) ExperimentalWarning: Type Stripping is an experimental feature and might change at any time\n(Use `node --trace-warnings ...` to show where the warning was created)\n(node:117175) Experime"}
+{"id":"TestType.describe#details","s":"fail","e":"(node:117230) ExperimentalWarning: Type Stripping is an experimental feature and might change at any time\n(Use `node --trace-warnings ...` to show where the warning was created)\n(node:117230) Experime"}
+{"id":"TestType.describe.skip","s":"pass"}
+{"id":"TestType.describe.fixme","s":"fail","e":"bloodwright: test.describe.fixme is not a function || (node:117276) ExperimentalWarning: Type Stripping is an experimental feature and might change at any time\n(Use `node --trace-warnings ...` to show where the warning was created)\n(node:117276) Experime"}
+{"id":"TestType.describe.only","s":"pass"}
+{"id":"TestType.describe.serial","s":"fail","e":"serial did not skip"}
+{"id":"TestType.describe.parallel","s":"fail","e":"bloodwright: test.describe.parallel is not a function || (node:117323) ExperimentalWarning: Type Stripping is an experimental feature and might change at any time\n(Use `node --trace-warnings ...` to show where the warning was created)\n(node:117323) Experime"}
+{"id":"TestInfo.title","s":"pass"}
+{"id":"TestType.describe.configure","s":"pass"}
+{"id":"TestInfo.titlePath","s":"pass"}
+{"id":"TestInfo.line","s":"fail","e":"missing v=2; log=v=undefined\n out=(node:117447) ExperimentalWarning: Type Stripping is an experimental feature and might change at any time\n(Use `node --trace-warnings ...` to show where the warning w"}
+{"id":"TestInfo.file","s":"pass"}
+{"id":"TestInfo.column","s":"fail","e":"missing v=1; log=v=undefined\n out=(node:117463) ExperimentalWarning: Type Stripping is an experimental feature and might change at any time\n(Use `node --trace-warnings ...` to show where the warning w"}
+{"id":"TestInfo.fn","s":"fail","e":"missing v=\"function\"; log=v=\"undefined\"\n out=(node:117517) ExperimentalWarning: Type Stripping is an experimental feature and might change at any time\n(Use `node --trace-warnings ...` to show where th"}
+{"id":"TestInfo.workerIndex","s":"pass"}
+{"id":"TestInfo.retry","s":"pass"}
+{"id":"TestInfo.parallelIndex","s":"pass"}
+{"id":"TestInfo.repeatEachIndex","s":"fail","e":"missing v=0; log=v=undefined\n out=(node:117614) ExperimentalWarning: Type Stripping is an experimental feature and might change at any time\n(Use `node --trace-warnings ...` to show where the warning w"}
+{"id":"TestInfo.status","s":"fail","e":"missing v=\"passed\"; log=v=undefined\n out=(node:117625) ExperimentalWarning: Type Stripping is an experimental feature and might change at any time\n(Use `node --trace-warnings ...` to show where the wa"}
+{"id":"TestInfo.expectedStatus","s":"fail","e":"missing v=\"passed\"; log=v=undefined\n out=(node:117636) ExperimentalWarning: Type Stripping is an experimental feature and might change at any time\n(Use `node --trace-warnings ...` to show where the wa"}
+{"id":"TestInfo.annotations","s":"fail","e":"missing v=[]; log=v=undefined\n out=(node:117647) ExperimentalWarning: Type Stripping is an experimental feature and might change at any time\n(Use `node --trace-warnings ...` to show where the warning "}
+{"id":"TestInfo.attachments","s":"fail","e":"missing v=[]; log=v=undefined\n out=(node:117706) ExperimentalWarning: Type Stripping is an experimental feature and might change at any time\n(Use `node --trace-warnings ...` to show where the warning "}
+{"id":"TestInfo.errors","s":"fail","e":"missing v=[]; log=v=undefined\n out=(node:117707) ExperimentalWarning: Type Stripping is an experimental feature and might change at any time\n(Use `node --trace-warnings ...` to show where the warning "}
+{"id":"TestInfo.tags","s":"fail","e":"missing v=[]; log=v=undefined\n out=(node:117728) ExperimentalWarning: Type Stripping is an experimental feature and might change at any time\n(Use `node --trace-warnings ...` to show where the warning "}
+{"id":"TestInfo.locks","s":"fail","e":"missing v=[]; log=v=undefined\n out=(node:117739) ExperimentalWarning: Type Stripping is an experimental feature and might change at any time\n(Use `node --trace-warnings ...` to show where the warning "}
+{"id":"TestInfo.testId","s":"fail","e":"missing v=\"string\"; log=v=\"undefined\"\n out=(node:117784) ExperimentalWarning: Type Stripping is an experimental feature and might change at any time\n(Use `node --trace-warnings ...` to show where the "}
+{"id":"TestInfo.timeout","s":"pass"}
+{"id":"TestInfo.duration","s":"fail","e":"missing v=\"number\"; log=v=\"undefined\"\n out=(node:117820) ExperimentalWarning: Type Stripping is an experimental feature and might change at any time\n(Use `node --trace-warnings ...` to show where the "}
+{"id":"TestInfo.config","s":"fail","e":"TypeError: Cannot read properties of undefined (reading 'rootDir') || ome/ubuntu/repos/bloodwright/packages/bloodwright/runner.js:1021:17)\n    at async runProject (file:///home/ubuntu/repos/bloodwright/packages/bloodwright/runner.js:1265:13)\n    at async run (file:///ho"}
+{"id":"TestInfo.project","s":"fail","e":"TypeError: Cannot read properties of undefined (reading 'name') || ome/ubuntu/repos/bloodwright/packages/bloodwright/runner.js:1021:17)\n    at async runProject (file:///home/ubuntu/repos/bloodwright/packages/bloodwright/runner.js:1265:13)\n    at async run (file:///ho"}
+{"id":"TestInfo.snapshotDir","s":"fail","e":"missing v=\"string\"; log=v=\"undefined\"\n out=(node:117913) ExperimentalWarning: Type Stripping is an experimental feature and might change at any time\n(Use `node --trace-warnings ...` to show where the "}
+{"id":"TestInfo.outputDir","s":"fail","e":"missing v=\"string\"; log=v=\"undefined\"\n out=(node:117901) ExperimentalWarning: Type Stripping is an experimental feature and might change at any time\n(Use `node --trace-warnings ...` to show where the "}
+{"id":"TestInfo.snapshotSuffix","s":"fail","e":"missing v=\"string\"; log=v=\"undefined\"\n out=(node:117919) ExperimentalWarning: Type Stripping is an experimental feature and might change at any time\n(Use `node --trace-warnings ...` to show where the "}
+{"id":"TestInfo.snapshotPath","s":"fail","e":"TypeError: testInfo.snapshotPath is not a function || ome/ubuntu/repos/bloodwright/packages/bloodwright/runner.js:1021:17)\n    at async runProject (file:///home/ubuntu/repos/bloodwright/packages/bloodwright/runner.js:1265:13)\n    at async run (file:///ho"}
+{"id":"TestInfo.error","s":"fail","e":"Error: boo || missing boofailed; log=e:undefinedundefined\n out=//home/ubuntu/repos/bloodwright/packages/bloodwright/runner.js:1265:13)\n    at async run (file:///home/ubuntu/repos/bloodwright/packages/bloodwright/ru"}
+{"id":"TestInfo.outputPath","s":"fail","e":"TypeError: testInfo.outputPath is not a function || ome/ubuntu/repos/bloodwright/packages/bloodwright/runner.js:1021:17)\n    at async runProject (file:///home/ubuntu/repos/bloodwright/packages/bloodwright/runner.js:1265:13)\n    at async run (file:///ho"}
+{"id":"TestInfo.attach","s":"fail","e":"TypeError: testInfo.attach is not a function || ome/ubuntu/repos/bloodwright/packages/bloodwright/runner.js:1021:17)\n    at async runProject (file:///home/ubuntu/repos/bloodwright/packages/bloodwright/runner.js:1265:13)\n    at async run (file:///ho"}
+{"id":"TestInfo.setTimeout","s":"fail","e":"TypeError: testInfo.setTimeout is not a function || missing x; log= out=//home/ubuntu/repos/bloodwright/packages/bloodwright/runner.js:1265:13)\n    at async run (file:///home/ubuntu/repos/bloodwright/packages/bloodwright/runner.js:1254:23)\n    at async"}
+{"id":"TestInfo.skip","s":"fail","e":"TypeError: testInfo.skip is not a function || ome/ubuntu/repos/bloodwright/packages/bloodwright/runner.js:1021:17)\n    at async runProject (file:///home/ubuntu/repos/bloodwright/packages/bloodwright/runner.js:1265:13)\n    at async run (file:///ho"}
+{"id":"TestInfo.fixme","s":"fail","e":"TypeError: testInfo.fixme is not a function || ome/ubuntu/repos/bloodwright/packages/bloodwright/runner.js:1021:17)\n    at async runProject (file:///home/ubuntu/repos/bloodwright/packages/bloodwright/runner.js:1265:13)\n    at async run (file:///ho"}
+{"id":"TestInfo.fail","s":"fail","e":"TypeError: testInfo.fail is not a function || ome/ubuntu/repos/bloodwright/packages/bloodwright/runner.js:1021:17)\n    at async runProject (file:///home/ubuntu/repos/bloodwright/packages/bloodwright/runner.js:1265:13)\n    at async run (file:///ho"}
+{"id":"TestInfo.slow","s":"fail","e":"TypeError: testInfo.slow is not a function || ome/ubuntu/repos/bloodwright/packages/bloodwright/runner.js:1021:17)\n    at async runProject (file:///home/ubuntu/repos/bloodwright/packages/bloodwright/runner.js:1265:13)\n    at async run (file:///ho"}
+{"id":"TestStepInfo.annotations","s":"fail","e":"TypeError: Cannot read properties of undefined (reading 'annotations') || //home/ubuntu/repos/bloodwright/packages/bloodwright/runner.js:350:16)\n    at async run (file:///home/ubuntu/repos/bloodwright/packages/bloodwright/runner.js:972:7)\n    at async executeWorker (file://"}
+{"id":"TestStepInfo.attach","s":"fail","e":"TypeError: Cannot read properties of undefined (reading 'attach') || //home/ubuntu/repos/bloodwright/packages/bloodwright/runner.js:350:16)\n    at async run (file:///home/ubuntu/repos/bloodwright/packages/bloodwright/runner.js:972:7)\n    at async executeWorker (file://"}
+{"id":"TestStepInfo.skip","s":"fail","e":"TypeError: Cannot read properties of undefined (reading 'skip') || //home/ubuntu/repos/bloodwright/packages/bloodwright/runner.js:350:16)\n    at async run (file:///home/ubuntu/repos/bloodwright/packages/bloodwright/runner.js:972:7)\n    at async executeWorker (file://"}
+{"id":"TestStepInfo.titlePath","s":"fail","e":"TypeError: Cannot read properties of undefined (reading 'titlePath') || //home/ubuntu/repos/bloodwright/packages/bloodwright/runner.js:350:16)\n    at async run (file:///home/ubuntu/repos/bloodwright/packages/bloodwright/runner.js:972:7)\n    at async executeWorker (file://"}
+{"id":"WorkerInfo.project","s":"fail","e":"missing t:object; log=t:undefined\n out=(node:118346) ExperimentalWarning: Type Stripping is an experimental feature and might change at any time\n(Use `node --trace-warnings ...` to show where the warn"}
+{"id":"WorkerInfo.config","s":"fail","e":"missing t:object; log=t:undefined\n out=(node:118339) ExperimentalWarning: Type Stripping is an experimental feature and might change at any time\n(Use `node --trace-warnings ...` to show where the warn"}
+{"id":"WorkerInfo.workerIndex","s":"pass"}
+{"id":"WorkerInfo.parallelIndex","s":"pass"}
+{"id":"Expect.soft#continues","s":"fail","e":"TypeError: expect.soft is not a function || missing after; log= out=//home/ubuntu/repos/bloodwright/packages/bloodwright/runner.js:1265:13)\n    at async run (file:///home/ubuntu/repos/bloodwright/packages/bloodwright/runner.js:1254:23)\n    at a"}
+{"id":"PageAssertions.toHaveScreenshot","s":"fail","e":"bloodwright: Unknown option '--update-snapshots'. To specify a positional argument starting with a '-', place it at the end of the command after '--', as in '-- \"--update-snapshots\" || bloodwright: Unknown option '--update-snapshots'. To specify a positional argument starting with a '-', place it at the end of the command after '--', as in '-- \"--update-snapshots\"\n\n\n1 !== 0\n"}
+{"id":"LocatorAssertions.toHaveScreenshot","s":"fail","e":"bloodwright: Unknown option '--update-snapshots'. To specify a positional argument starting with a '-', place it at the end of the command after '--', as in '-- \"--update-snapshots\" || bloodwright: Unknown option '--update-snapshots'. To specify a positional argument starting with a '-', place it at the end of the command after '--', as in '-- \"--update-snapshots\"\n\n\n1 !== 0\n"}
+{"id":"SnapshotAssertions.toMatchSnapshot","s":"fail","e":"TypeError: expect(...).toMatchSnapshot is not a function || ome/ubuntu/repos/bloodwright/packages/bloodwright/runner.js:1021:17)\n    at async runProject (file:///home/ubuntu/repos/bloodwright/packages/bloodwright/runner.js:1265:13)\n    at async run (file:///ho"}
+{"id":"SnapshotAssertions.toMatchSnapshot#mismatch","s":"fail","e":"TypeError: expect(...).toMatchSnapshot is not a function || The expression evaluated to a falsy value:\n\n  assert(!/not a function/.test(r.out))\n"}
+{"id":"LocatorAssertions.toMatchAriaSnapshot#name-file","s":"fail","e":"TypeError: source is not a string || xt (<anonymous>)\n    at parseDocument (/home/ubuntu/repos/bloodwright/packages/bloodwright/node_modules/yaml/dist/public-api.js:46:16)\n    at parse (/home/ubuntu/repos/bloodwright/packages/bloodwright"}
+{"id":"PageAssertions.toMatchAriaSnapshot#name-file","s":"fail","e":"TypeError: expect(...).toMatchAriaSnapshot is not a function || ome/ubuntu/repos/bloodwright/packages/bloodwright/runner.js:1021:17)\n    at async runProject (file:///home/ubuntu/repos/bloodwright/packages/bloodwright/runner.js:1265:13)\n    at async run (file:///ho"}
+{"id":"Fixture.page","s":"pass"}
+{"id":"Fixture.context","s":"fail","e":"TypeError: context.pages is not a function || repos/bloodwright/packages/bloodwright/runner.js:972:7)\n    at async executeWorker (file:///home/ubuntu/repos/bloodwright/packages/bloodwright/runner.js:1021:17)\n    at async runProject (file:///home/"}
+{"id":"Fixture.browserName","s":"pass"}
+{"id":"Fixture.request","s":"pass"}
+{"id":"Fixture.playwright","s":"fail","e":"Error: Unknown fixture: playwright || ome/ubuntu/repos/bloodwright/packages/bloodwright/runner.js:1021:17)\n    at async runProject (file:///home/ubuntu/repos/bloodwright/packages/bloodwright/runner.js:1265:13)\n    at async run (file:///ho"}
+{"id":"Fixture.browser","s":"fail","e":"TypeError: browser.version is not a function || repos/bloodwright/packages/bloodwright/runner.js:972:7)\n    at async executeWorker (file:///home/ubuntu/repos/bloodwright/packages/bloodwright/runner.js:1021:17)\n    at async runProject (file:///home/"}
+{"id":"UseOption.viewport","s":"pass"}
+{"id":"UseOption.contrast","s":"fail","e":"missing v=true; log=v=false\n out=(node:119501) ExperimentalWarning: Type Stripping is an experimental feature and might change at any time\n(Use `node --trace-warnings ...` to show where the warning wa"}
+{"id":"UseOption.reducedMotion","s":"pass"}
+{"id":"UseOption.colorScheme","s":"pass"}
+{"id":"UseOption.forcedColors","s":"fail","e":"missing v=true; log=v=false\n out=(node:120000) ExperimentalWarning: Type Stripping is an experimental feature and might change at any time\n(Use `node --trace-warnings ...` to show where the warning wa"}
+{"id":"UseOption.deviceScaleFactor","s":"fail","e":"missing v=2; log=v=1\n out=(node:120026) ExperimentalWarning: Type Stripping is an experimental feature and might change at any time\n(Use `node --trace-warnings ...` to show where the warning was creat"}
+{"id":"UseOption.locale","s":"fail","e":"missing v=\"de-DE\"; log=v=\"en-US\"\n out=(node:120049) ExperimentalWarning: Type Stripping is an experimental feature and might change at any time\n(Use `node --trace-warnings ...` to show where the warni"}
+{"id":"UseOption.timezoneId","s":"pass"}
+{"id":"UseOption.userAgent","s":"fail","e":"missing v=\"UA\"; log=v=\"Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/156.0.0.0 Safari/537.36\"\n out=(node:120519) ExperimentalWarning: Type Stripping is an exper"}
+{"id":"UseOption.permissions","s":"fail","e":"missing v=\"granted\"; log=v=\"prompt\"\n out=(node:120546) ExperimentalWarning: Type Stripping is an experimental feature and might change at any time\n(Use `node --trace-warnings ...` to show where the wa"}
+{"id":"UseOption.hasTouch","s":"fail","e":"missing v=true; log=v=false\n out=(node:120547) ExperimentalWarning: Type Stripping is an experimental feature and might change at any time\n(Use `node --trace-warnings ...` to show where the warning wa"}
+{"id":"UseOption.bypassCSP","s":"pass"}
+{"id":"UseOption.ignoreHTTPSErrors","s":"pass"}
+{"id":"UseOption.screen","s":"fail","e":"missing v=999; log=v=800\n out=(node:121097) ExperimentalWarning: Type Stripping is an experimental feature and might change at any time\n(Use `node --trace-warnings ...` to show where the warning was c"}
+{"id":"UseOption.contextOptions","s":"fail","e":"missing v=true; log=v=false\n out=(node:121108) ExperimentalWarning: Type Stripping is an experimental feature and might change at any time\n(Use `node --trace-warnings ...` to show where the warning wa"}
+{"id":"UseOption.acceptDownloads","s":"pass"}
+{"id":"UseOption.serviceWorkers","s":"pass"}
+{"id":"UseOption.clientCertificates","s":"pass"}
+{"id":"UseOption.locateOnlyVisible","s":"pass"}
+{"id":"UseOption.headless","s":"pass"}
+{"id":"UseOption.channel","s":"pass"}
+{"id":"UseOption.browserName","s":"pass"}
+{"id":"UseOption.defaultBrowserType","s":"pass"}
+{"id":"UseOption.reuseContext","s":"pass"}
+{"id":"UseOption.isMobile","s":"pass"}
+{"id":"UseOption.launchOptions","s":"pass"}
+{"id":"UseOption.proxy","s":"pass"}
+{"id":"UseOption.storageState","s":"pass"}
+{"id":"UseOption.extraHTTPHeaders","s":"pass"}
+{"id":"UseOption.baseURL","s":"pass"}
+{"id":"UseOption.httpCredentials","s":"fail","e":"Error: net::ERR_INVALID_AUTH_CREDENTIALS || e/ubuntu/repos/bloodwright/packages/bloodwright/runner.js:986:9\n    at async withTimeout (file:///home/ubuntu/repos/bloodwright/packages/bloodwright/runner.js:350:16)\n    at async run (file:///home/ub"}
+{"id":"UseOption.offline","s":"fail","e":"missing off; log= out=(node:123742) ExperimentalWarning: Type Stripping is an experimental feature and might change at any time\n(Use `node --trace-warnings ...` to show where the warning was created)\n"}
+{"id":"UseOption.javaScriptEnabled","s":"fail","e":"missing vundefined; log=v1\n out=(node:123791) ExperimentalWarning: Type Stripping is an experimental feature and might change at any time\n(Use `node --trace-warnings ...` to show where the warning was"}
+{"id":"UseOption.testIdAttribute","s":"fail","e":"missing n1; log=n0\n out=(node:123803) ExperimentalWarning: Type Stripping is an experimental feature and might change at any time\n(Use `node --trace-warnings ...` to show where the warning was created"}
+{"id":"UseOption.connectOptions","s":"pass"}
+{"id":"UseOption.screenshot","s":"fail","e":"no .png"}
+{"id":"UseOption.trace","s":"fail","e":"no trace.zip"}
+{"id":"UseOption.video","s":"fail","e":"no .webm"}
+{"id":"TestConfig.grep","s":"pass"}
+{"id":"TestConfig.grepInvert","s":"pass"}
+{"id":"TestConfig.timeout","s":"pass"}
+{"id":"TestConfig.retries","s":"pass"}
+{"id":"TestConfig.repeatEach","s":"fail","e":"missing i0; log=iundefined\n out=(node:124889) ExperimentalWarning: Type Stripping is an experimental feature and might change at any time\n(Use `node --trace-warnings ...` to show where the warning was"}
+{"id":"TestConfig.workers","s":"pass"}
+{"id":"UseOption.navigationTimeout","s":"fail","e":"missing qtrue; log=qfalse\n out=(node:124163) ExperimentalWarning: Type Stripping is an experimental feature and might change at any time\n(Use `node --trace-warnings ...` to show where the warning was "}
+{"id":"TestConfig.workers#percent","s":"pass"}
+{"id":"TestConfig.fullyParallel","s":"pass"}
+{"id":"TestConfig.forbidOnly","s":"pass"}
+{"id":"TestConfig.maxFailures","s":"fail","e":"The expression evaluated to a falsy value:\n\n  assert(!r.log.includes('bb'))\n"}
+{"id":"TestConfig.expect","s":"pass"}
+{"id":"TestConfig.testMatch","s":"pass"}
+{"id":"TestConfig.testIgnore","s":"pass"}
+{"id":"TestConfig.testDir","s":"pass"}
+{"id":"TestConfig.globalSetup","s":"fail","e":"missing gs; log=envundefined\n out=(node:125281) ExperimentalWarning: Type Stripping is an experimental feature and might change at any time\n(Use `node --trace-warnings ...` to show where the warning w"}
+{"id":"TestConfig.globalTeardown","s":"fail","e":"missing gtd; log=k\n out=(node:125304) ExperimentalWarning: Type Stripping is an experimental feature and might change at any time\n(Use `node --trace-warnings ...` to show where the warning was created"}
+{"id":"TestConfig.webServer","s":"pass"}
+{"id":"TestConfig.webServer#port-array","s":"pass"}
+{"id":"TestConfig.metadata","s":"pass"}
+{"id":"TestConfig.name","s":"pass"}
+{"id":"TestConfig.outputDir","s":"pass"}
+{"id":"TestConfig.preserveOutput","s":"pass"}
+{"id":"TestConfig.quiet","s":"pass"}
+{"id":"TestConfig.reportSlowTests","s":"pass"}
+{"id":"TestConfig.globalTimeout","s":"fail","e":"Expected \"actual\" to be strictly unequal to: 0"}
+{"id":"TestConfig.respectGitIgnore","s":"pass"}
+{"id":"TestConfig.retryStrategy","s":"pass"}
+{"id":"TestConfig.snapshotDir","s":"pass"}
+{"id":"TestConfig.snapshotPathTemplate","s":"pass"}
+{"id":"TestConfig.tag","s":"pass"}
+{"id":"TestConfig.updateSnapshots","s":"pass"}
+{"id":"TestConfig.updateSourceMethod","s":"pass"}
+{"id":"TestConfig.ignoreSnapshots","s":"pass"}
+{"id":"TestConfig.failOnFlakyTests","s":"pass"}
+{"id":"TestConfig.captureGitInfo","s":"pass"}
+{"id":"TestConfig.build","s":"pass"}
+{"id":"TestConfig.reporter","s":"pass"}
+{"id":"TestConfig.tsconfig","s":"pass"}
+{"id":"TestConfig.shard","s":"pass"}
+{"id":"TestConfig.failOnFlakyTests#effect","s":"fail","e":"Expected \"actual\" to be strictly unequal to: 0"}
+{"id":"TestConfig.tsconfig#paths","s":"fail","e":"bloodwright: Cannot find package '@lib/v' imported from /home/ubuntu/work/probes/rt-bw/TestConfig.tsconfig_paths/a.spec.ts || (node:126097) ExperimentalWarning: Type Stripping is an experimental feature and might change at any time\n(Use `node --trace-warnings ...` to show where the warning was created)\n(node:126097) Experime"}
+{"id":"TestProject.name","s":"fail","e":"TypeError: Cannot read properties of undefined (reading 'name') || ome/ubuntu/repos/bloodwright/packages/bloodwright/runner.js:1021:17)\n    at async runProject (file:///home/ubuntu/repos/bloodwright/packages/bloodwright/runner.js:1265:13)\n    at async run (file:///ho"}
+{"id":"TestProject.use","s":"pass"}
+{"id":"TestProject.dependencies","s":"fail","e":"The expression evaluated to a falsy value:\n\n  assert(r.log.indexOf('setup') < r.log.indexOf('main'))\n"}
+{"id":"TestProject.teardown","s":"pass"}
+{"id":"TestProject.retries","s":"pass"}
+{"id":"TestProject.timeout","s":"pass"}
+{"id":"TestProject.repeatEach","s":"fail","e":"missing i1; log=iundefined\n out=(node:126382) ExperimentalWarning: Type Stripping is an experimental feature and might change at any time\n(Use `node --trace-warnings ...` to show where the warning was"}
+{"id":"TestProject.fullyParallel","s":"pass"}
+{"id":"TestProject.testIgnore","s":"pass"}
+{"id":"TestProject.testMatch","s":"pass"}
+{"id":"TestProject.testDir","s":"pass"}
+{"id":"TestProject.metadata","s":"fail","e":"TypeError: Cannot read properties of undefined (reading 'metadata') || ome/ubuntu/repos/bloodwright/packages/bloodwright/runner.js:1021:17)\n    at async runProject (file:///home/ubuntu/repos/bloodwright/packages/bloodwright/runner.js:1265:13)\n    at async run (file:///ho"}
+{"id":"TestProject.outputDir","s":"pass"}
+{"id":"TestProject.expect","s":"pass"}
+{"id":"TestProject.snapshotDir","s":"pass"}
+{"id":"TestProject.snapshotPathTemplate","s":"pass"}
+{"id":"TestProject.ignoreSnapshots","s":"pass"}
+{"id":"TestProject.respectGitIgnore","s":"pass"}
+{"id":"TestProject.workers","s":"pass"}
+{"id":"TestProject.grep","s":"fail","e":"TypeError: Cannot read properties of undefined (reading 'name') || ome/ubuntu/repos/bloodwright/packages/bloodwright/runner.js:1021:17)\n    at async runProject (file:///home/ubuntu/repos/bloodwright/packages/bloodwright/runner.js:1265:13)\n    at async run (file:///ho"}
+{"id":"TestProject.grepInvert","s":"fail","e":"TypeError: Cannot read properties of undefined (reading 'name') || ome/ubuntu/repos/bloodwright/packages/bloodwright/runner.js:1021:17)\n    at async runProject (file:///home/ubuntu/repos/bloodwright/packages/bloodwright/runner.js:1265:13)\n    at async run (file:///ho"}
+{"id":"CLI.--grep-invert","s":"fail","e":"bloodwright: Unknown option '--grep-invert'. To specify a positional argument starting with a '-', place it at the end of the command after '--', as in '-- \"--grep-invert\" || bloodwright: Unknown option '--grep-invert'. To specify a positional argument starting with a '-', place it at the end of the command after '--', as in '-- \"--grep-invert\"\n\n\n1 !== 0\n"}
+{"id":"CLI.--workers","s":"fail","e":"bloodwright: Unknown option '-j'. To specify a positional argument starting with a '-', place it at the end of the command after '--', as in '-- \"-j\" || bloodwright: Unknown option '-j'. To specify a positional argument starting with a '-', place it at the end of the command after '--', as in '-- \"-j\"\n\n\n1 !== 0\n"}
+{"id":"CLI.--grep","s":"pass"}
+{"id":"CLI.--retries","s":"fail","e":"bloodwright: Unknown option '--retries'. To specify a positional argument starting with a '-', place it at the end of the command after '--', as in '-- \"--retries\" || bloodwright: Unknown option '--retries'. To specify a positional argument starting with a '-', place it at the end of the command after '--', as in '-- \"--retries\"\n\n\n1 !== 0\n"}
+{"id":"CLI.--workers#long","s":"pass"}
+{"id":"CLI.--timeout","s":"pass"}
+{"id":"CLI.--list","s":"fail","e":"bloodwright: Unknown option '--list'. To specify a positional argument starting with a '-', place it at the end of the command after '--', as in '-- \"--list\" || bloodwright: Unknown option '--list'. To specify a positional argument starting with a '-', place it at the end of the command after '--', as in '-- \"--list\"\n\n\n1 !== 0\n"}
+{"id":"CLI.--max-failures","s":"fail","e":"bloodwright: Unknown option '--max-failures'. To specify a positional argument starting with a '-', place it at the end of the command after '--', as in '-- \"--max-failures\" || missing a; log= out=bloodwright: Unknown option '--max-failures'. To specify a positional argument starting with a '-', place it at the end of the command after '--', as in '-- \"--max-failures\"\n"}
+{"id":"CLI.--project","s":"fail","e":"TypeError: Cannot read properties of undefined (reading 'name') || ome/ubuntu/repos/bloodwright/packages/bloodwright/runner.js:1021:17)\n    at async runProject (file:///home/ubuntu/repos/bloodwright/packages/bloodwright/runner.js:1265:13)\n    at async run (file:///ho"}
+{"id":"CLI.-x","s":"fail","e":"bloodwright: Unknown option '-x'. To specify a positional argument starting with a '-', place it at the end of the command after '--', as in '-- \"-x\" || missing a; log= out=bloodwright: Unknown option '-x'. To specify a positional argument starting with a '-', place it at the end of the command after '--', as in '-- \"-x\"\n"}
+{"id":"CLI.--repeat-each","s":"fail","e":"bloodwright: Unknown option '--repeat-each'. To specify a positional argument starting with a '-', place it at the end of the command after '--', as in '-- \"--repeat-each\" || bloodwright: Unknown option '--repeat-each'. To specify a positional argument starting with a '-', place it at the end of the command after '--', as in '-- \"--repeat-each\"\n\n\n1 !== 0\n"}
+{"id":"CLI.--forbid-only","s":"fail","e":"bloodwright: Unknown option '--forbid-only'. To specify a positional argument starting with a '-', place it at the end of the command after '--', as in '-- \"--forbid-only\" || The expression evaluated to a falsy value:\n\n  assert(!/[Uu]nknown option/.test(r.out))\n"}
+{"id":"CLI.--fully-parallel","s":"fail","e":"bloodwright: Unknown option '--fully-parallel'. To specify a positional argument starting with a '-', place it at the end of the command after '--', as in '-- \"--fully-parallel\" || bloodwright: Unknown option '--fully-parallel'. To specify a positional argument starting with a '-', place it at the end of the command after '--', as in '-- \"--fully-parallel\"\n\n\n1 !== 0\n"}
+{"id":"CLI.--pass-with-no-tests","s":"fail","e":"bloodwright: Unknown option '--pass-with-no-tests'. To specify a positional argument starting with a '-', place it at the end of the command after '--', as in '-- \"--pass-with-no-tests\" || bloodwright: Unknown option '--pass-with-no-tests'. To specify a positional argument starting with a '-', place it at the end of the command after '--', as in '-- \"--pass-with-no-tests\"\n\n\n1 !== 0\n"}
+{"id":"CLI.--shard","s":"fail","e":"bloodwright: Unknown option '--shard'. To specify a positional argument starting with a '-', place it at the end of the command after '--', as in '-- \"--shard\" || bloodwright: Unknown option '--shard'. To specify a positional argument starting with a '-', place it at the end of the command after '--', as in '-- \"--shard\"\n\n\n1 !== 0\n"}
+{"id":"CLI.--global-timeout","s":"fail","e":"bloodwright: Unknown option '--global-timeout'. To specify a positional argument starting with a '-', place it at the end of the command after '--', as in '-- \"--global-timeout\" || bloodwright: Unknown option '--global-timeout'. To specify a positional argument starting with a '-', place it at the end of the command after '--', as in '-- \"--global-timeout\"\n\n\n1 !== 0\n"}
+{"id":"CLI.--quiet","s":"fail","e":"bloodwright: Unknown option '--quiet'. To specify a positional argument starting with a '-', place it at the end of the command after '--', as in '-- \"--quiet\" || bloodwright: Unknown option '--quiet'. To specify a positional argument starting with a '-', place it at the end of the command after '--', as in '-- \"--quiet\"\n\n\n1 !== 0\n"}
+{"id":"CLI.--output","s":"fail","e":"bloodwright: Unknown option '--output'. To specify a positional argument starting with a '-', place it at the end of the command after '--', as in '-- \"--output\" || bloodwright: Unknown option '--output'. To specify a positional argument starting with a '-', place it at the end of the command after '--', as in '-- \"--output\"\n\n\n1 !== 0\n"}
+{"id":"CLI.--no-deps","s":"fail","e":"bloodwright: Unknown option '--no-deps'. To specify a positional argument starting with a '-', place it at the end of the command after '--', as in '-- \"--no-deps\" || bloodwright: Unknown option '--no-deps'. To specify a positional argument starting with a '-', place it at the end of the command after '--', as in '-- \"--no-deps\"\n\n\n1 !== 0\n"}
+{"id":"CLI.--update-snapshots","s":"fail","e":"bloodwright: Unknown option '-u'. To specify a positional argument starting with a '-', place it at the end of the command after '--', as in '-- \"-u\" || bloodwright: Unknown option '-u'. To specify a positional argument starting with a '-', place it at the end of the command after '--', as in '-- \"-u\"\n\n\n1 !== 0\n"}
+{"id":"CLI.--ignore-snapshots","s":"fail","e":"bloodwright: Unknown option '--ignore-snapshots'. To specify a positional argument starting with a '-', place it at the end of the command after '--', as in '-- \"--ignore-snapshots\" || bloodwright: Unknown option '--ignore-snapshots'. To specify a positional argument starting with a '-', place it at the end of the command after '--', as in '-- \"--ignore-snapshots\"\n\n\n1 !== 0\n"}
+{"id":"CLI.--trace","s":"fail","e":"bloodwright: Unknown option '--trace'. To specify a positional argument starting with a '-', place it at the end of the command after '--', as in '-- \"--trace\" || bloodwright: Unknown option '--trace'. To specify a positional argument starting with a '-', place it at the end of the command after '--', as in '-- \"--trace\"\n\n\n1 !== 0\n"}
+{"id":"CLI.--tsconfig","s":"fail","e":"bloodwright: Unknown option '--tsconfig'. To specify a positional argument starting with a '-', place it at the end of the command after '--', as in '-- \"--tsconfig\" || bloodwright: Unknown option '--tsconfig'. To specify a positional argument starting with a '-', place it at the end of the command after '--', as in '-- \"--tsconfig\"\n\n\n1 !== 0\n"}
+{"id":"CLI.--fail-on-flaky-tests","s":"fail","e":"bloodwright: Unknown option '--fail-on-flaky-tests'. To specify a positional argument starting with a '-', place it at the end of the command after '--', as in '-- \"--fail-on-flaky-tests\" || bloodwright: Unknown option '--fail-on-flaky-tests'. To specify a positional argument starting with a '-', place it at the end of the command after '--', as in '-- \"--fail-on-flaky-tests\"\n\n\n1 !== 0\n"}
+{"id":"CLI.--browser","s":"fail","e":"bloodwright: Unknown option '--browser'. To specify a positional argument starting with a '-', place it at the end of the command after '--', as in '-- \"--browser\" || bloodwright: Unknown option '--browser'. To specify a positional argument starting with a '-', place it at the end of the command after '--', as in '-- \"--browser\"\n\n\n1 !== 0\n"}
+{"id":"CLI.--shuffle","s":"fail","e":"bloodwright: Unknown option '--shuffle'. To specify a positional argument starting with a '-', place it at the end of the command after '--', as in '-- \"--shuffle\" || bloodwright: Unknown option '--shuffle'. To specify a positional argument starting with a '-', place it at the end of the command after '--', as in '-- \"--shuffle\"\n\n\n1 !== 0\n"}
+{"id":"CLI.--test-list","s":"fail","e":"bloodwright: Unknown option '--test-list'. To specify a positional argument starting with a '-', place it at the end of the command after '--', as in '-- \"--test-list\" || bloodwright: Unknown option '--test-list'. To specify a positional argument starting with a '-', place it at the end of the command after '--', as in '-- \"--test-list\"\n\n\n1 !== 0\n"}
+{"id":"CLI.--only-changed","s":"fail","e":"bloodwright: Unknown option '--only-changed'. To specify a positional argument starting with a '-', place it at the end of the command after '--', as in '-- \"--only-changed\" || The expression evaluated to a falsy value:\n\n  assert(!/[Uu]nknown option/.test(r.out))\n"}
+{"id":"CLI.--last-failed","s":"fail","e":"bloodwright: Unknown option '--last-failed'. To specify a positional argument starting with a '-', place it at the end of the command after '--', as in '-- \"--last-failed\" || The expression evaluated to a falsy value:\n\n  assert(!/[Uu]nknown option/.test(r.out))\n"}
+{"id":"CLI.file-filter","s":"fail","e":"(node:127290) ExperimentalWarning: Type Stripping is an experimental feature and might change at any time\n(Use `node --trace-warnings ...` to show where the warning was created)\n(node:127290) Experime"}
+{"id":"CLI.file:line","s":"fail","e":"(node:127296) ExperimentalWarning: Type Stripping is an experimental feature and might change at any time\n(Use `node --trace-warnings ...` to show where the warning was created)\n(node:127296) Experime"}
+{"id":"CLI.--reporter#list","s":"fail","e":"bloodwright: Unknown option '--reporter'. To specify a positional argument starting with a '-', place it at the end of the command after '--', as in '-- \"--reporter\" || bloodwright: Unknown option '--reporter'. To specify a positional argument starting with a '-', place it at the end of the command after '--', as in '-- \"--reporter\"\n\n\n1 !== 0\n"}
+{"id":"CLI.--reporter#line","s":"fail","e":"bloodwright: Unknown option '--reporter'. To specify a positional argument starting with a '-', place it at the end of the command after '--', as in '-- \"--reporter\" || bloodwright: Unknown option '--reporter'. To specify a positional argument starting with a '-', place it at the end of the command after '--', as in '-- \"--reporter\"\n\n\n1 !== 0\n"}
+{"id":"CLI.--reporter#dot","s":"fail","e":"bloodwright: Unknown option '--reporter'. To specify a positional argument starting with a '-', place it at the end of the command after '--', as in '-- \"--reporter\" || bloodwright: Unknown option '--reporter'. To specify a positional argument starting with a '-', place it at the end of the command after '--', as in '-- \"--reporter\"\n\n\n1 !== 0\n"}
+{"id":"CLI.--reporter#json","s":"fail","e":"bloodwright: Unknown option '--reporter'. To specify a positional argument starting with a '-', place it at the end of the command after '--', as in '-- \"--reporter\" || bloodwright: Unknown option '--reporter'. To specify a positional argument starting with a '-', place it at the end of the command after '--', as in '-- \"--reporter\"\n\n\n1 !== 0\n"}
+{"id":"CLI.--reporter#junit","s":"fail","e":"bloodwright: Unknown option '--reporter'. To specify a positional argument starting with a '-', place it at the end of the command after '--', as in '-- \"--reporter\" || bloodwright: Unknown option '--reporter'. To specify a positional argument starting with a '-', place it at the end of the command after '--', as in '-- \"--reporter\"\n\n\n1 !== 0\n"}
+{"id":"CLI.--reporter#html","s":"fail","e":"bloodwright: Unknown option '--reporter'. To specify a positional argument starting with a '-', place it at the end of the command after '--', as in '-- \"--reporter\" || bloodwright: Unknown option '--reporter'. To specify a positional argument starting with a '-', place it at the end of the command after '--', as in '-- \"--reporter\"\n\n\n1 !== 0\n"}
+{"id":"CLI.--reporter#github","s":"fail","e":"bloodwright: Unknown option '--reporter'. To specify a positional argument starting with a '-', place it at the end of the command after '--', as in '-- \"--reporter\" || bloodwright: Unknown option '--reporter'. To specify a positional argument starting with a '-', place it at the end of the command after '--', as in '-- \"--reporter\"\n\n\n1 !== 0\n"}
+{"id":"CLI.--reporter#blob","s":"fail","e":"bloodwright: Unknown option '--reporter'. To specify a positional argument starting with a '-', place it at the end of the command after '--', as in '-- \"--reporter\" || bloodwright: Unknown option '--reporter'. To specify a positional argument starting with a '-', place it at the end of the command after '--', as in '-- \"--reporter\"\n\n\n1 !== 0\n"}
+{"id":"CLI.--reporter#null","s":"fail","e":"bloodwright: Unknown option '--reporter'. To specify a positional argument starting with a '-', place it at the end of the command after '--', as in '-- \"--reporter\" || bloodwright: Unknown option '--reporter'. To specify a positional argument starting with a '-', place it at the end of the command after '--', as in '-- \"--reporter\"\n\n\n1 !== 0\n"}
+{"id":"CLI.--reporter#failures","s":"fail","e":"bloodwright: Unknown option '--reporter'. To specify a positional argument starting with a '-', place it at the end of the command after '--', as in '-- \"--reporter\" || bloodwright: Unknown option '--reporter'. To specify a positional argument starting with a '-', place it at the end of the command after '--', as in '-- \"--reporter\"\n\n\n1 !== 0\n"}
+{"id":"CLI.--reporter#perfetto","s":"fail","e":"bloodwright: Unknown option '--reporter'. To specify a positional argument starting with a '-', place it at the end of the command after '--', as in '-- \"--reporter\" || bloodwright: Unknown option '--reporter'. To specify a positional argument starting with a '-', place it at the end of the command after '--', as in '-- \"--reporter\"\n\n\n1 !== 0\n"}
+{"id":"Reporter.onBegin","s":"fail","e":"missing onBegin;; log= out=(node:127457) ExperimentalWarning: Type Stripping is an experimental feature and might change at any time\n(Use `node --trace-warnings ...` to show where the warning was crea"}
+{"id":"Reporter.onTestBegin","s":"fail","e":"missing onTestBegin;; log= out=(node:127468) ExperimentalWarning: Type Stripping is an experimental feature and might change at any time\n(Use `node --trace-warnings ...` to show where the warning was "}
+{"id":"Reporter.onTestEnd","s":"fail","e":"missing onTestEnd;; log= out=(node:127503) ExperimentalWarning: Type Stripping is an experimental feature and might change at any time\n(Use `node --trace-warnings ...` to show where the warning was cr"}
+{"id":"Reporter.onStepBegin","s":"fail","e":"missing onStepBegin;; log= out=(node:127514) ExperimentalWarning: Type Stripping is an experimental feature and might change at any time\n(Use `node --trace-warnings ...` to show where the warning was "}
+{"id":"Reporter.onStepEnd","s":"fail","e":"missing onStepEnd;; log= out=(node:127549) ExperimentalWarning: Type Stripping is an experimental feature and might change at any time\n(Use `node --trace-warnings ...` to show where the warning was cr"}
+{"id":"Reporter.onStdOut","s":"fail","e":"missing onStdOut;; log= out=(node:127555) ExperimentalWarning: Type Stripping is an experimental feature and might change at any time\n(Use `node --trace-warnings ...` to show where the warning was cre"}
+{"id":"Reporter.onStdErr","s":"fail","e":"missing onStdErr;; log= out=(node:127595) ExperimentalWarning: Type Stripping is an experimental feature and might change at any time\n(Use `node --trace-warnings ...` to show where the warning was cre"}
+{"id":"Reporter.onEnd","s":"fail","e":"missing onEnd;; log= out=(node:127601) ExperimentalWarning: Type Stripping is an experimental feature and might change at any time\n(Use `node --trace-warnings ...` to show where the warning was create"}
+{"id":"Reporter.onExit","s":"fail","e":"missing onExit;; log= out=(node:127664) ExperimentalWarning: Type Stripping is an experimental feature and might change at any time\n(Use `node --trace-warnings ...` to show where the warning was creat"}
+{"id":"Reporter.printsToStdio","s":"fail","e":"missing printsToStdio;; log= out=(node:127671) ExperimentalWarning: Type Stripping is an experimental feature and might change at any time\n(Use `node --trace-warnings ...` to show where the warning wa"}
+{"id":"Reporter.preprocess","s":"fail","e":"missing preprocess;; log= out=(node:127710) ExperimentalWarning: Type Stripping is an experimental feature and might change at any time\n(Use `node --trace-warnings ...` to show where the warning was c"}
+{"id":"Reporter.onError","s":"fail","e":"missing onError;; log= out=(node:127721) ExperimentalWarning: Type Stripping is an experimental feature and might change at any time\n(Use `node --trace-warnings ...` to show where the warning was crea"}
+{"id":"Loader.ts-extensionless","s":"pass"}
+{"id":"Loader.cjs-require","s":"fail","e":"bloodwright: Playwright Test did not expect test() to be called here. || (node:127756) ExperimentalWarning: Type Stripping is an experimental feature and might change at any time\n(Use `node --trace-warnings ...` to show where the warning was created)\n(node:127756) Experime"}
+{"id":"Loader.ts-index-dir","s":"pass"}
+{"id":"Loader.ts-param-props","s":"pass"}
+{"id":"Loader.ts-decorators","s":"fail","e":"(node:127837) ExperimentalWarning: Type Stripping is an experimental feature and might change at any time\n(Use `node --trace-warnings ...` to show where the warning was created)\n(node:127837) Experime"}
+{"id":"Loader.json-import","s":"fail","e":"(node:127860) ExperimentalWarning: Type Stripping is an experimental feature and might change at any time\n(Use `node --trace-warnings ...` to show where the warning was created)\n(node:127860) Experime"}
+{"id":"UseOption.geolocation","s":"fail","e":"Error: Timed out after 30000 ms: a.spec.ts › x || ing was created)\n(node:123095) ExperimentalWarning: Type Stripping is an experimental feature and might change at any time\n(Use `node --trace-warnings ...` to show where the warning was created)\nFAIL "}
+{"id":"Loader.jsx-type-module-js","s":"fail","e":"bloodwright: Cannot find module '/home/ubuntu/work/probes/rt-bw/Loader.jsx-type-module-js/v.js' imported from /home/ubuntu/work/probes/rt-bw/Loader.jsx-type-module-js/a.spec.ts || : Type Stripping is an experimental feature and might change at any time\n(Use `node --trace-warnings ...` to show where the warning was created)\n(node:127882) ExperimentalWarning: Type Stripping is an"}
+{"id":"Loader.namespace-enum","s":"pass"}
+{"id":"Loader.type-import","s":"pass"}
+{"id":"Isolation.unhandled-rejection","s":"fail","e":"test('a', async () => { log('a'); Promise.reject(new Error('stray')); await new Promise(r => setTimeout(r, 50)); }); test('b', () => log('bb')); || missing bb; log=a\n out=ject (file:///home/ubuntu/repos/bloodwright/packages/bloodwright/runner.js:1265:13)\n    at async run (file:///home/ubuntu/repos/bloodwright/packages/bloodwright/runner.js:1254:2"}
+{"id":"Loader.import-playwright","s":"pass"}
+{"id":"Isolation.exit","s":"fail","e":"missing bb; log= out=(node:128139) ExperimentalWarning: Type Stripping is an experimental feature and might change at any time\n(Use `node --trace-warnings ...` to show where the warning was created)\n("}
+{"id":"Isolation.worker-restart-after-failure","s":"fail","e":"missing n0; log=n1\n out=28133) ExperimentalWarning: Type Stripping is an experimental feature and might change at any time\n(Use `node --trace-warnings ...` to show where the warning was created)\n(node"}
+{"id":"Isolation.timeout-pending-action","s":"pass"}
+{"id":"Isolation.leaked-context","s":"pass"}
+{"id":"UseOption.actionTimeout","s":"fail","e":"Error: Timed out after 30000 ms: a.spec.ts › x while waiting for locator(\"z\").click(): element not found || tripping is an experimental feature and might change at any time\n(Use `node --trace-warnings ...` to show where the warning was created)\nFAIL a.spec.ts › x\nError: Timed out after 30000 ms: a.spec.ts ›"}

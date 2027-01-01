@@ -87,6 +87,11 @@ interface Routing {
   route(url: RouteURL, handler: RouteHandler, options?: { times?: number }): Promise<void>;
   unroute(url: RouteURL, handler?: RouteHandler): Promise<void>;
   unrouteAll(): Promise<void>;
+  /** Answers requests from a HAR file, or records the file when `update` is set. */
+  routeFromHAR(har: string, options?: {
+    notFound?: 'abort' | 'fallback'; url?: string | RegExp;
+    update?: boolean; updateContent?: 'embed' | 'attach'; updateMode?: 'minimal' | 'full';
+  }): Promise<void>;
   routeWebSocket(url: RouteURL, handler: (webSocket: WebSocketRoute) => unknown): Promise<void>;
 }
 /** A WebSocket that a test answers, or its server side from `connectToServer()`. */
@@ -98,6 +103,12 @@ export interface WebSocketRoute extends AsyncDisposable {
   onClose(handler: (code: number | undefined, reason: string | undefined) => unknown): void;
   close(options?: { code?: number; reason?: string }): Promise<void>;
   connectToServer(): WebSocketRoute;
+}
+export interface Tracing {
+  startHar(path: string, options?: {
+    content?: 'omit' | 'embed' | 'attach'; mode?: 'full' | 'minimal'; urlFilter?: string | RegExp; resourcesDir?: string;
+  }): Promise<AsyncDisposable>;
+  stopHar(): Promise<void>;
 }
 
 type ClockTime = number | string | Date;
@@ -330,6 +341,7 @@ export class Page implements Finders, AsyncDisposable, Bindings {
   route: Routing['route'];
   unroute: Routing['unroute'];
   unrouteAll: Routing['unrouteAll'];
+  routeFromHAR: Routing['routeFromHAR'];
   emulateMedia(options?: {
     media?: 'screen' | 'print' | null; colorScheme?: ColorScheme; reducedMotion?: ReducedMotion;
     forcedColors?: 'active' | 'none' | null; contrast?: 'no-preference' | 'more' | null;
@@ -911,6 +923,7 @@ export interface PlaywrightLibrary {
   errors: { TimeoutError: new (message?: string) => Error };
 }
 export interface BrowserContext extends Bindings, Routing, AsyncDisposable, EventSource<ContextEvents>, ListenerRemoval {
+  readonly tracing: Tracing;
   readonly request: APIRequestContext;
   browser(): Browser;
   newPage(): Promise<Page>;

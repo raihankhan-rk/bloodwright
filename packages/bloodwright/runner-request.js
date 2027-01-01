@@ -16,6 +16,7 @@ import { headerObject } from './runner-network.js';
 import { proxyAgent } from './runner-proxy.js';
 import { findCredentials } from './runner-route.js';
 import { writeStorageState } from './runner-storage.js';
+import { Tracing } from './runner-tracing.js';
 
 const cookieKey = ({ name, domain, path, partitionKey }) => JSON.stringify([name, domain, path, partitionKey]);
 const redirects = new Set([301, 302, 303, 307, 308]);
@@ -245,14 +246,19 @@ export class APIRequestContext {
   #options;
   #browser;
   #getSignal;
+  #tracing;
+  #contextTracing;
 
-  constructor(options, state, browser, getSignal) {
+  constructor(options, state, browser, getSignal, contextTracing) {
     this.#options = options;
     this.#cookies = new Map(state?.cookies?.map(cookie => [cookieKey(cookie), { ...cookie }]));
     this.#origins = state?.origins ?? [];
     this.#browser = browser;
     this.#getSignal = getSignal;
+    this.#contextTracing = contextTracing;
   }
+
+  get tracing() { return this.#tracing ??= new Tracing(undefined, () => this.#controller.signal.throwIfAborted()); }
 
   get(url, options) { return this.fetch(url, { ...options, method: 'GET' }); }
   post(url, options) { return this.fetch(url, { ...options, method: 'POST' }); }
@@ -263,6 +269,13 @@ export class APIRequestContext {
 
   /** `input` is a URL, or a request of a page to repeat. */
   async fetch(input, options = {}) {
+    const tracing = this.#tracing?.active ? this.#tracing : this.#contextTracing?.();
+    if (!tracing?.active) return this.#fetchWithTimeout(input, options);
+    return tracing.action('request.' + String(options.method ?? 'fetch').toLowerCase() + '()', undefined,
+      () => this.#fetchWithTimeout(input, options), { url: typeof input === 'string' ? input : undefined });
+  }
+
+  async #fetchWithTimeout(input, options) {
     const timeout = operationTimeout(options.timeout ?? this.#options.timeout);
     const deadline = timeout ? timeoutSignal(timeout) : undefined;
     if (options.signal?.aborted) throw new AbortError('The operation was aborted', { cause: options.signal.reason });
@@ -318,6 +331,8 @@ export class APIRequestContext {
         if (matching.length) outgoing.set('cookie', matching.map(({ name, value }) => name + '=' + value).join('; '));
       }
       log.push(`→ ${method} ${url}`, ...[...outgoing].map(([name, value]) => `  ${name}: ${value}`));
+      const contextTrace = this.#contextTracing?.();
+      const start = this.#tracing?.active || contextTrace?.active ? { monotonic: performance.now(), wall: Date.now() } : undefined;
       const answer = await send(url, { method, headers: outgoing, body, signal,
         proxy: this.#options.proxy, clientCertificates: await this.#certificates(),
         ignoreHTTPSErrors: options.ignoreHTTPSErrors ?? this.#options.ignoreHTTPSErrors }).catch(async error => {
@@ -328,6 +343,13 @@ export class APIRequestContext {
       });
       if (!answer) continue;
       const { res, body: bytes } = answer;
+      if (start) {
+        const responseHeaders = [];
+        for (let i = 0; i < res.rawHeaders.length; i += 2) responseHeaders.push({ name: res.rawHeaders[i], value: res.rawHeaders[i + 1] });
+        for (const trace of [this.#tracing, contextTrace]) trace?.resource({ url: url.href, method, start, body,
+          requestHeaders: [...outgoing].map(([name, value]) => ({ name, value })),
+          status: res.statusCode, statusText: res.statusMessage, responseHeaders, bytes });
+      }
       log.push(`← ${res.statusCode} ${res.statusMessage}`);
       for (let i = 0; i < res.rawHeaders.length; i += 2) log.push(`  ${res.rawHeaders[i].toLowerCase()}: ${res.rawHeaders[i + 1]}`);
       signal.throwIfAborted();
@@ -408,6 +430,7 @@ export class APIRequestContext {
 
   async dispose({ reason } = {}) {
     this.#controller.abort(new Error(reason ?? 'APIRequestContext has been disposed'));
+    await this.#tracing?.stop();
     for (const response of this.#responses) await response.dispose();
     this.#cookies.clear();
   }

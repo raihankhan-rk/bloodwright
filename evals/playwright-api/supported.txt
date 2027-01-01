@@ -28,6 +28,7 @@ APIRequestContext.patch
 APIRequestContext.post
 APIRequestContext.put
 APIRequestContext.storageState
+APIRequestContext.tracing
 APIResponse.[Symbol.asyncDispose]
 APIResponse.body
 APIResponse.dispose
@@ -64,6 +65,8 @@ Browser.newBrowserCDPSession
 Browser.newContext
 Browser.newPage
 Browser.removeAllListeners
+Browser.startTracing
+Browser.stopTracing
 Browser.unbind
 Browser.version
 BrowserContext.[Symbol.asyncDispose]
@@ -312,6 +315,7 @@ Frame.click
 Frame.content
 Frame.dblclick
 Frame.dispatchEvent
+Frame.dragAndDrop
 Frame.evaluate
 Frame.evaluateHandle
 Frame.fill
@@ -441,8 +445,10 @@ Locator.all
 Locator.allInnerTexts
 Locator.allTextContents
 Locator.and
+Locator.blur
 Locator.boundingBox
 Locator.check
+Locator.clear
 Locator.click
 Locator.contentFrame
 Locator.count
@@ -450,6 +456,8 @@ Locator.dblclick
 Locator.describe
 Locator.description
 Locator.dispatchEvent
+Locator.dragTo
+Locator.drop
 Locator.elementHandle
 Locator.elementHandles
 Locator.evaluate
@@ -501,6 +509,7 @@ Locator.type
 Locator.uncheck
 Locator.visible
 Locator.waitFor
+Locator.waitForFunction
 Locator.within
 LocatorAssertions.failure-message
 LocatorAssertions.toBeAttached
@@ -557,6 +566,7 @@ Page.content
 Page.context
 Page.dblclick
 Page.dispatchEvent
+Page.dragAndDrop
 Page.emulateMedia
 Page.evaluate
 Page.evaluateHandle
@@ -887,7 +897,14 @@ TestType.skip
 TestType.slow
 TestType.step
 TestType.use
+Touchscreen.tap
+Tracing.group
+Tracing.groupEnd
+Tracing.start
+Tracing.startChunk
 Tracing.startHar
+Tracing.stop
+Tracing.stopChunk
 Tracing.stopHar
 UseOption.acceptDownloads
 UseOption.actionTimeout

@@ -12,6 +12,11 @@ type SelectOption = string | { value?: string; label?: string; index?: number };
 type SelectOptions = SelectOption | ElementHandle | readonly SelectOption[] | readonly ElementHandle[] | null;
 interface FilePayload { name: string; mimeType: string; buffer: Buffer }
 
+interface Point { x: number; y: number }
+interface DragOptions extends ActionOptions {
+  sourcePosition?: Point; targetPosition?: Point; steps?: number; trial?: boolean; force?: boolean; scroll?: 'auto' | 'none';
+}
+
 interface LocatorFilter { has?: Locator; hasNot?: Locator; hasText?: Text; hasNotText?: Text; visible?: boolean }
 interface RoleOptions extends TextOptions {
   checked?: boolean; description?: Text; disabled?: boolean; expanded?: boolean; includeHidden?: boolean;
@@ -114,7 +119,15 @@ export interface WebSocketRoute extends AsyncDisposable {
   close(options?: { code?: number; reason?: string }): Promise<void>;
   connectToServer(): WebSocketRoute;
 }
-export interface Tracing {
+export interface RequestTracing {
+  start(options?: { name?: string; title?: string; screenshots?: boolean; snapshots?: boolean; sources?: boolean; live?: boolean }): Promise<AsyncDisposable>;
+  startChunk(options?: { name?: string; title?: string }): Promise<AsyncDisposable>;
+  stopChunk(options?: { path?: string }): Promise<void>;
+  stop(options?: { path?: string }): Promise<void>;
+  group(name: string, options?: { location?: { file: string; line?: number; column?: number } }): Promise<AsyncDisposable>;
+  groupEnd(): Promise<void>;
+}
+export interface Tracing extends RequestTracing {
   startHar(path: string, options?: {
     content?: 'omit' | 'embed' | 'attach'; mode?: 'full' | 'minimal'; urlFilter?: string | RegExp; resourcesDir?: string;
   }): Promise<AsyncDisposable>;
@@ -390,6 +403,7 @@ export class Page implements Finders, AsyncDisposable, Bindings {
     insertText(text: string): Promise<void>;
   };
   mouse: Mouse;
+  touchscreen: { tap(x: number, y: number): Promise<void> };
   context(): BrowserContext;
   route: Routing['route'];
   unroute: Routing['unroute'];
@@ -443,6 +457,7 @@ export class Page implements Finders, AsyncDisposable, Bindings {
   innerHTML: SelectorAction<Locator['innerHTML']>;
   setChecked: SelectorAction<Locator['setChecked']>;
   tap: SelectorAction<Locator['tap']>;
+  dragAndDrop(source: string, target: string, options?: DragOptions & { strict?: boolean }): Promise<void>;
   setContent(html: string, options?: NavigationOptions): Promise<void>;
   goto(url: string, options?: NavigationOptions & { referer?: string }): Promise<Response | null>;
   reload(options?: NavigationOptions): Promise<Response | null>;
@@ -658,6 +673,14 @@ export class Locator implements Finders {
   evaluateAll<Result, Element = any>(fn: (elements: Element[]) => Result): Promise<Awaited<Result>>;
   evaluateAll<Result, Arg, Element = any>(fn: (elements: Element[], arg: Arg) => Result, arg: Arg): Promise<Awaited<Result>>;
   fill(value: string, options?: ActionOptions & { force?: boolean }): Promise<void>;
+  clear(options?: ActionOptions & { force?: boolean }): Promise<void>;
+  blur(options?: ActionOptions): Promise<void>;
+  dragTo(target: Locator, options?: DragOptions): Promise<void>;
+  drop(payload: { files?: string | readonly string[] | FilePayload | readonly FilePayload[]; data?: Record<string, string> },
+    options?: ActionOptions & { position?: Point }): Promise<void>;
+  waitForFunction<Arg = undefined, Element = any>(
+    fn: string | ((element: Element, arg: Unboxed<Arg>) => unknown), arg?: Arg, options?: ActionOptions
+  ): Promise<void>;
   type(text: string, options?: ActionOptions & { delay?: number }): Promise<void>;
   pressSequentially(text: string, options?: ActionOptions & { delay?: number }): Promise<void>;
   press(key: string, options?: ActionOptions & { delay?: number }): Promise<void>;
@@ -941,6 +964,7 @@ export interface APIResponse extends ResponseMetadata, AsyncDisposable {
   dispose(): Promise<void>;
 }
 export interface APIRequestContext extends AsyncDisposable, Pick<BrowserContext, 'cookies' | 'addCookies' | 'clearCookies'> {
+  readonly tracing: RequestTracing;
   get(url: string | URL, options?: APIRequestOptions): Promise<APIResponse>;
   post(url: string | URL, options?: APIRequestOptions): Promise<APIResponse>;
   put(url: string | URL, options?: APIRequestOptions): Promise<APIResponse>;
@@ -1069,6 +1093,8 @@ export interface Browser extends AsyncDisposable, EventSource<{ context: Browser
   isConnected(): boolean;
   version(): string;
   newBrowserCDPSession(): Promise<CDPSession>;
+  startTracing(page?: Page, options?: { path?: string; screenshots?: boolean; categories?: string[] }): Promise<void>;
+  stopTracing(): Promise<Buffer>;
   /** Shares a browser that the test launched, so that `chromium.connect()` can use it. */
   bind(title: string, options?: { host?: string; port?: number; wsPath?: string }): Promise<{ endpoint: string }>;
   unbind(): Promise<void>;

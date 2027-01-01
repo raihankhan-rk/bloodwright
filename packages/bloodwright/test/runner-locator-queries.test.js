@@ -111,6 +111,21 @@ test('locators in frames resolve as in Playwright', live, t => passesOnBothTools
     await expect(any.locator('s')).toHaveText('late');
   });
 
+  test('frameLocator() stays inside the element of a handle', async ({ page }) => {
+    await page.evaluate(() => { document.querySelector('main').append(document.querySelector('#b')); });
+    await page.frameLocator('#b').locator('u').waitFor();
+    const main = await page.$('main');
+    const texts = async selector => Promise.all((await main.$$('internal:control=any-frame >> ' + selector)).map(element => element.textContent()));
+    expect([await texts('u'), await texts('b'), await texts('iframe >> internal:control=enter-frame >> u')]).toEqual([['2'], [], ['2']]);
+    await expect(texts('p')).rejects.toThrow('frameLocator() matched elements in multiple frames.');
+  });
+
+  test('innerText() needs an HTML element', async ({ page }) => {
+    await page.setContent('<svg>text</svg>');
+    await expect(page.locator('svg').innerText()).rejects.toThrow('Node is not an HTMLElement');
+    expect(await page.locator('svg').allInnerTexts()).toEqual([undefined]);
+  });
+
   test('a frame locator stands for one frame', async ({ page }) => {
     const frames = page.frameLocator('iframe');
     expect([await frames.locator('p').count(), await frames.locator('p').allTextContents()]).toEqual([1, ['one']]);

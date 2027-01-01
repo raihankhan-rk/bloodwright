@@ -123,6 +123,13 @@ export class JSHandle {
   evaluate(fn, arg) { return this.#evaluate(fn, arg, true); }
   evaluateHandle(fn, arg) { return this.#evaluate(fn, arg, false); }
 
+  /** Whether a function or an expression gives a truthy value for the object. The value itself stays in the page. */
+  async satisfies(fn, arg) {
+    const target = { frame: this.#frame, sessionId: this.#sessionId, self: this, arg };
+    return evaluateIn(this.#page, target, argument => '(async value => Boolean(await (typeof value === "function" ? value('
+      + selfSource + ', ' + argument + ') : value)))(' + (typeof fn === 'function' ? functionSource(fn) : callSource(fn)) + ')');
+  }
+
   async jsonValue() {
     const { objectId, value } = this.remote();
     if (!objectId) return value;
@@ -415,6 +422,11 @@ for (const [name, index] of Object.entries(selectorMethods)) {
     return (strict ? locator : locator.first())[name](...args);
   };
 }
+Frame.prototype.dragAndDrop = async function (source, target, options = {}) {
+  const { strict = this.page().options.strictSelectors } = options;
+  const [from, to] = [source, target].map(selector => strict ? this.locator(selector) : this.locator(selector).first());
+  await from.dragTo(to, options);
+};
 for (const name of [...Object.keys(selectorMethods), 'boundingBox', 'scrollIntoViewIfNeeded', 'selectText', 'screenshot']) {
   ElementHandle.prototype[name] = async function (...args) { return this.root()[name](...args); };
 }

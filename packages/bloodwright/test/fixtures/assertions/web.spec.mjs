@@ -16,7 +16,8 @@ const html = `<!doctype html><title>  Web   page </title>
 <div id="mixed" role="checkbox" aria-checked="mixed" aria-label="Some">mixed</div>
 <button id="save" aria-label="Save file" disabled>S</button><button id="go">Go</button>
 <div aria-disabled="true"><button id="nested">Nested</button></div>
-<fieldset disabled><input id="fieldset"></fieldset>
+<fieldset disabled><legend><input id="legend"></legend><input id="fieldset"></fieldset>
+<select><optgroup disabled><option id="grouped">A</option></optgroup></select>
 <input id="readonly" readonly value="r"><div id="editable" contenteditable>edit</div>
 <select id="many" multiple><option value="r" selected>Red</option><option value="g" selected>Green</option><option value="b">Blue</option></select>
 <label id="label">Pick <select id="single"><option>one</option><option selected>two</option></select></label>
@@ -46,7 +47,7 @@ test('element states', async ({ page }) => {
       ['#none', { visible: false }]],
     toBeHidden: [['#heading'], ['#hidden'], ['#none']],
     toBeEnabled: [['#go'], ['#save'], ['#nested'], ['#fieldset'], ['#heading'], ['#none'], ['#go', { enabled: false }], ['#save', { enabled: false }]],
-    toBeDisabled: [['#go'], ['#save'], ['#nested'], ['#fieldset'], ['#none']],
+    toBeDisabled: [['#go'], ['#save'], ['#nested'], ['#fieldset'], ['#legend'], ['#grouped'], ['#none']],
     toBeEditable: [['#name'], ['#readonly'], ['#save'], ['#editable'], ['#heading'], ['#none'], ['#name', { editable: false }], ['#readonly', { editable: false }]],
     toBeEmpty: [['#empty'], ['#heading'], ['#name'], ['#off'], ['#none']],
     toBeFocused: [['#name'], ['#none']],

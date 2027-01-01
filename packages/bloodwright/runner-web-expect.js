@@ -14,7 +14,7 @@ const roleSource = {
   name: '__bwInspectRoles',
   script: inspectorSource(`(${roleUtils})()`),
 };
-const roleExpressions = new Set(['disabled', 'editable', 'checked', 'accessible name', 'accessible description', 'accessible error message', 'role', 'aria']);
+const roleExpressions = new Set(['accessible name', 'accessible description', 'accessible error message', 'role', 'aria']);
 
 // Runs in the page's own world, where its properties are.
 function readProperty(element, { path, expected }) {
@@ -158,9 +158,10 @@ const root = [{ kind: 'css', query: ':root' }];
 /** What one element, or the page, has for an expression. */
 async function readOne(receiver, value, compare = result => result.matches) {
   const locator = receiver instanceof Locator;
-  const result = await (locator ? receiver.page : receiver).inspect(
-    { selectors: locator ? receiver.selectors : root, operation: 'expect', value },
-    { source: roleExpressions.has(value.expression) ? roleSource : undefined, userGesture: false });
+  const inspect = source => (locator ? receiver.page : receiver).inspect(
+    { selectors: locator ? receiver.selectors : root, operation: 'expect', value }, { source, userGesture: false });
+  let result = await inspect(roleExpressions.has(value.expression) ? roleSource : undefined);
+  if (result.needsRoles) result = await inspect(roleSource);
   if (result.error) return result;
   if (result.count > 1) return { error: strictMessage(receiver, result) };
   if (!result.count) return { missing: true };

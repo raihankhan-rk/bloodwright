@@ -8,7 +8,7 @@ import { createMcpServer, startMcpServer, type McpOptions } from 'bloodwright-co
 import { findNativeBinary, getNativePlatform, NATIVE_PLATFORMS, spawnNativeBinary } from 'bloodwright-core/native';
 import { BrowserPool, reapZombieProfiles, type BrowserLeaseIds, type BrowserPoolOptions, type PoolStatus } from 'bloodwright-core/pool';
 import { defineConfig, expect as fastExpect, request as runnerRequest, runTests, test as fastTest, type APIRequestContext, type Clock, type Page, type Response, type StorageState, type TestInfo } from 'bloodwright-core/runner';
-import { devices as runnerDevices, type DeviceDescriptor } from 'bloodwright-core/runner';
+import { devices as runnerDevices, type APIResponse, type DeviceDescriptor, type FrameLocator, type RouteFetchOptions, type RouteFulfillOptions } from 'bloodwright-core/runner';
 import { ActionError, SessionManager, type ActionStatus, type SessionSnapshot } from 'bloodwright-core/session';
 import { diffSnapshots, formatAriaTree, parseRef } from 'bloodwright-core/snapshot';
 
@@ -193,6 +193,9 @@ fastTest.describe('lightweight runner types', () => {
     await page.keyboard.type('a', { delay: 1 });
     await page.keyboard.insertText('b');
     const target = page.locator('input');
+    const iframe: FrameLocator = page.frameLocator('iframe').nth(1).frameLocator('iframe');
+    await iframe.owner().contentFrame().getByLabel('Name', { exact: true }).fill('Bloodwright');
+    await page.locator('main').frameLocator('iframe').first().getByRole('button', { name: 'Save' }).click();
     const alternatives = target.or(page.locator('textarea'));
     await alternatives.first().scrollIntoViewIfNeeded();
     const values: string[] = await alternatives.evaluateAll((elements: HTMLInputElement[], suffix: string) =>
@@ -227,6 +230,17 @@ fastTest.describe('lightweight runner types', () => {
 });
 
 fastTest('routing and storage types', async ({ browser, context, page, request }) => {
+  const pageRequest: APIRequestContext = page.request;
+  fastExpect(pageRequest).toBe(context.request);
+  await page.route('**/proxy', async route => {
+    const options: RouteFetchOptions = {
+      url: '/api', method: 'POST', headers: { 'x-example': 'yes' }, postData: { example: true },
+      maxRedirects: 0, maxRetries: 1, timeout: 1000,
+    };
+    const response: APIResponse = await route.fetch(options);
+    const fulfillment: RouteFulfillOptions = { response, status: 201, body: await response.body() };
+    await route.fulfill(fulfillment);
+  });
   await page.route(url => url.pathname === '/api', async (route, request) => {
     if (route.request().isNavigationRequest()) await route.fallback({ headers: request.headers() });
     else if (request.method() === 'POST') await route.fulfill({ status: 200, json: request.postDataJSON() });

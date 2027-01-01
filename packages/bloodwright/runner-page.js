@@ -1983,7 +1983,7 @@ export class Page extends DirectPage {
         ];
         const results = await runBatch(clearBatch);
         const targets = results.at(-1)?.targetInfos ?? [];
-        const ctxTargets = targets.filter(t => t.browserContextId === browserContextId);
+        const ctxTargets = targets.filter(t => t.browserContextId === browserContextId && t.type !== 'browser_ui');
         if (ctxTargets.length !== 1 || ctxTargets[0].targetId !== targetId || ctxTargets[0].type !== 'page') {
           throw new Error('BrowserContext had unexpected targets during recycle');
         }

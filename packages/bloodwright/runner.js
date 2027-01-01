@@ -740,7 +740,7 @@ async function createRunnerContext(client, browserValue, settings, activeDownloa
   const certificates = settings.certificates = await loadCertificates?.(settings.clientCertificates);
   const tunnel = certificates && await certificateProxy({ contexts: certificates, ignoreHTTPSErrors: settings.ignoreHTTPSErrors, proxy: settings.proxy });
   const proxyParams = tunnel?.params ?? contextProxyParams(settings.proxy);
-  const remote = slot || existing ? undefined
+  const remote = slot || existing ? slot?.remote
     : await client.server?.createContext(proxyParams, tunnel ? { ...settings, ignoreHTTPSErrors: true } : settings).catch(error => { tunnel?.close(); throw error; });
   const { browserContextId } = slot ?? existing ?? remote ?? await client.send('Target.createBrowserContext',
     { disposeOnDetach: true, ...proxyParams }).catch(error => { tunnel?.close(); throw error; });
@@ -914,6 +914,7 @@ async function createRunnerContext(client, browserValue, settings, activeDownloa
       const source = await initScriptSource(script, arg);
       if (!remote) return addScript(page => page.installScript(source));
       assertOpen();
+      touched = true;
       return disposable(await remote.addInitScript(source));
     },
     bindings,
@@ -1082,7 +1083,7 @@ async function createRunnerContext(client, browserValue, settings, activeDownloa
       throw error;
     }
   }
-  return { context, browserContextId, client, getPrimary: () => primary,
+  return { context, browserContextId, client, remote, getPrimary: () => primary,
     releaseSessions: () => { for (const session of sessions) session.release(); },
     canRecycle: () => !closing && canRecycleOptions(settings) && !geolocation && opened === 1 && !requestContext && !touched && !scripts.size && !grantedPermissions.size && offline === undefined
       && Boolean(primary?.isRecyclable()) && primary.routing.errors.length === 0 };
@@ -1377,7 +1378,7 @@ async function executeWorker(units, options, workerIndex, shutdown, report, shar
   const disposeRecycled = async slot => {
     if (!slot) return;
     await slot.ready.catch(() => {});
-    await slot.client.send('Target.disposeBrowserContext', { browserContextId: slot.browserContextId }).catch(() => {});
+    await (slot.remote ? slot.remote.close() : slot.client.send('Target.disposeBrowserContext', { browserContextId: slot.browserContextId })).catch(() => {});
   };
   /** Opens the browser of the `browser` fixture. */
   async function openBrowser(target) {
@@ -1621,6 +1622,7 @@ async function executeWorker(units, options, workerIndex, shutdown, report, shar
           recycled = {
             browserContextId: managedContext.browserContextId,
             client: managedContext.client,
+            remote: managedContext.remote,
             target,
             pageOptions,
             ...desc,

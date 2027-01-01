@@ -1,5 +1,13 @@
+import { createHash } from 'node:crypto';
+import { readFileSync, realpathSync } from 'node:fs';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
-import { dirname, relative } from 'node:path';
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { dirname, relative, resolve } from 'node:path';
+import { codeFrame } from './reporters/code-frame.js';
+import { parseErrorStack, supportedColors } from './reporters/utils.js';
+import { missingReporters } from './runner-options.js';
+import { Suite } from './runner-suite.js';
+import { serializeError } from './runner-test-info.js';
 
 const errorText = ({ stack, message, value }) => stack || message || value;
 
@@ -9,14 +17,206 @@ export function testName(test) {
   return (project ? '[' + project + '] ' : '') + [relative(process.cwd(), test.entry.file), ...titles].join(' › ');
 }
 
+const reporting = new AsyncLocalStorage();
+/** Whether the running code is a reporter, whose output is not the output of a test. */
+export const isReporting = () => reporting.getStore() === true;
+
+const printsToStdio = reporter => reporting.run(true, () => reporter.printsToStdio?.() ?? true);
+
+const isV2 = reporter => reporter.version?.() === 'v2';
+
+/** Calls every configured reporter. An error in one fails the run but does not stop the others. */
+class Reporters {
+  #config;
+  #reporters;
+  #summary;
+  #waiting = [];
+  #hasErrors = false;
+  #isConfigured = false;
+  #startTime = new Date();
+  #start = performance.now();
+
+  constructor(config, reporters, summary) {
+    this.#config = config;
+    this.#reporters = reporters;
+    this.#summary = summary;
+  }
+
+  hasErrors() { return this.#hasErrors; }
+
+  #call(method, args, redispatches = true) {
+    for (const reporter of this.#reporters) this.#callOne(reporter, method, args, redispatches);
+  }
+  #callOne(reporter, method, args, redispatches = true) {
+    try { reporting.run(true, () => reporter[method]?.(...args)); }
+    catch (error) { this.#fail(error, redispatches); }
+  }
+  async #wait(method, args, handle) {
+    for (const reporter of this.#reporters) {
+      try {
+        const result = await reporting.run(true, () => reporter[method]?.(...args));
+        handle?.(result);
+      } catch (error) { this.#fail(error); }
+    }
+  }
+  #fail(error, redispatches = true) {
+    this.#hasErrors = true;
+    if (redispatches) this.onError(serializeError(error));
+  }
+  /** Holds events back until reporters know the tests. */
+  #later(method, args) {
+    if (this.#waiting) this.#waiting.push([method, args]);
+    else this.#call(method, args, method !== 'onError');
+  }
+
+  async preprocess(params) {
+    for (const reporter of this.#reporters) await reporting.run(true, () => reporter.preprocess?.(params));
+  }
+  onConfigure(config) {
+    if (this.#isConfigured) return;
+    this.#isConfigured = true;
+    for (const reporter of this.#reporters.filter(isV2)) this.#callOne(reporter, 'onConfigure', [config]);
+  }
+  onBegin(config, suite) {
+    this.#summary?.onBegin(config, suite);
+    this.onConfigure(config);
+    for (const reporter of this.#reporters) this.#callOne(reporter, 'onBegin', isV2(reporter) ? [suite] : [config, suite]);
+    const waiting = this.#waiting;
+    this.#waiting = undefined;
+    for (const [method, args] of waiting) this.#later(method, args);
+  }
+  onTestBegin(...args) { this.#call('onTestBegin', args); }
+  onTestEnd(test, result) {
+    if (this.#reporters.length) for (const error of result.errors) addSnippet(this.#config, error, test.location.file);
+    this.#call('onTestEnd', [test, result]);
+  }
+  onStepBegin(...args) { this.#call('onStepBegin', args); }
+  onStepEnd(test, result, step) {
+    if (step.error) addSnippet(this.#config, step.error, test.location.file);
+    this.#call('onStepEnd', [test, result, step]);
+  }
+  onStdOut(...args) { this.#later('onStdOut', args); }
+  onStdErr(...args) { this.#later('onStdErr', args); }
+  onError(...args) {
+    if (this.#reporters.length) addSnippet(this.#config, args[0]);
+    this.#summary?.onError(...args);
+    this.#later('onError', args);
+  }
+  onReportConfigure(...args) { this.#call('onReportConfigure', args); }
+  onReportEnd(...args) { this.#call('onReportEnd', args); }
+  printsToStdio() { return this.#reporters.some(printsToStdio); }
+  async onEnd({ status, startTime = this.#startTime, duration = performance.now() - this.#start }) {
+    if (this.#waiting) this.onBegin(this.#config, new Suite('', 'root'));
+    const result = { status, startTime, duration };
+    await this.#wait('onEnd', [result], changed => { if (changed?.status) result.status = changed.status; });
+    if (this.#hasErrors && result.status === 'passed') result.status = 'failed';
+    return this.#summary?.onEnd(result);
+  }
+  onExit() { return this.#wait('onExit', []); }
+}
+
+/** Takes the events of recorded runs, whose errors already have their snippets. */
+class MergeReporters extends Reporters {
+  #recorded;
+  onConfigure(config) {
+    this.#recorded = config;
+    super.onConfigure(config);
+  }
+  onBegin(suite) { super.onBegin(this.#recorded, suite); }
+}
+
+const builtIn = {
+  blob: () => import('./reporters/blob.js').then(module => module.BlobReporter),
+  dot: () => import('./reporters/dot.js').then(module => module.DotReporter),
+  failures: () => import('./reporters/failures.js').then(module => module.FailuresReporter),
+  github: () => import('./reporters/github.js').then(module => module.GitHubReporter),
+  html: () => import('./reporters/html.js').then(module => module.HtmlReporter),
+  json: () => import('./reporters/json.js').then(module => module.JSONReporter),
+  junit: () => import('./reporters/junit.js').then(module => module.JUnitReporter),
+  line: () => import('./reporters/line.js').then(module => module.LineReporter),
+  list: () => import('./reporters/list.js').then(module => module.ListReporter),
+  null: () => import('./reporters/null.js').then(module => module.EmptyReporter),
+  perfetto: () => import('./reporters/perfetto.js').then(module => module.PerfettoReporter),
+};
+const loadListMode = () => import('./reporters/list-mode.js').then(module => module.ListModeReporter);
+const terminal = ['dot', 'failures', 'line', 'list'];
+/** The names that are not paths of custom reporters. */
+export const reporterNames = [...Object.keys(builtIn), ...missingReporters];
+
+function extraReporter() {
+  const name = process.env.PW_TEST_REPORTER;
+  return name ? [[reporterNames.includes(name) ? name : resolve(name)]] : [];
+}
+
+const sha1 = data => createHash('sha1').update(data).digest('hex');
+const hashFile = async path => path && sha1(await readFile(path));
+
+/** Tells the blob reports of runs that select different tests apart, as in Playwright. */
+async function hashCommand({ project, paths, grep, grepInvert, onlyChanged, testList, testListInvert } = {}, tags = []) {
+  const command = Object.entries({
+    locations: paths?.length ? paths : undefined, grep, grepInvert, onlyChanged, tags: tags.join(' '),
+    testList: await hashFile(testList), testListInvert: await hashFile(testListInvert),
+  }).filter(([, value]) => value);
+  return [project ?? [], command.length ? sha1(JSON.stringify(Object.fromEntries(command))).slice(0, 7) : []].flat().join('-');
+}
+
+function createFactory({ configDir, mode, load, commandHash }) {
+  const isList = mode === 'list';
+  return async (name, options = {}) => {
+    const loadBuiltIn = Object.hasOwn(builtIn, name) ? isList && terminal.includes(name) ? loadListMode : builtIn[name] : undefined;
+    const Reporter = await (loadBuiltIn?.() ?? load(name));
+    return reporting.run(true, () => new Reporter({ configDir, _mode: mode, _commandHash: commandHash, ...options, ...isList && { onlyFailures: false } }));
+  };
+}
+
+/** The reporters that `merge-reports` replays blob reports to. */
+export async function createMergeReporters(configDir, names, load) {
+  const add = createFactory({ configDir, mode: 'merge', load });
+  const reporters = [];
+  for (const [name, options] of [...names, ...extraReporter()]) {
+    if (missingReporters.includes(name)) throw new Error('bloodwright does not have the "' + name + '" reporter');
+    reporters.push(await add(name, options));
+  }
+  return new MergeReporters(undefined, reporters);
+}
+
+/**
+ * The reporters that the config, the command line or PW_TEST_REPORTER asks for. Without one, or with `durations`, Bloodwright
+ * prints its own summary in place of the terminal reporters. `isReported` tells whether any needs events.
+ */
+export async function createReporters({ config, projects, configDir, hasReporter }, { durations, list, load, selection }) {
+  const names = [...hasReporter ? config.reporter : [], ...extraReporter()];
+  const usesSummary = !names.length || durations;
+  for (const { id, project } of projects) project.__projectId = id;
+  const reporters = [];
+  const add = createFactory({ configDir, mode: list ? 'list' : 'test', load, commandHash: await hashCommand(selection, config.tags) });
+  for (const [name, options] of names) {
+    if (!missingReporters.includes(name) && !(usesSummary && terminal.includes(name))) reporters.push(await add(name, options));
+  }
+  const isPrinting = reporters.some(printsToStdio);
+  if (!usesSummary && !isPrinting) reporters.unshift(await add(process.env.CI ? 'dot' : 'line'));
+  return { reporter: new Reporters(config, reporters, createSummary({ durations, isSilent: !usesSummary })), isReported: reporters.length > 0 };
+}
+
+/** Adds where `error` was thrown and the code around it, as Playwright does. */
+function addSnippet(config, error, file) {
+  if (!config) return;
+  if (error.stack && !error.location) error.location = parseErrorStack(error.stack).location;
+  const { location } = error;
+  if (!location || error.snippet) return;
+  try {
+    const frame = codeFrame(readFileSync(location.file, 'utf8'), location, { colors: supportedColors });
+    const isElsewhere = !file || realpathSync(file) !== location.file;
+    error.snippet = (isElsewhere ? supportedColors.gray('   at ') + relative(config.rootDir, location.file) + ':' + location.line + '\n\n' : '') + frame;
+  } catch {} // The file may be gone, or exist only in a source map.
+}
+
 /** Failures, and how many tests passed, failed and were skipped. */
-export function createReporter({ durations }) {
+function createSummary({ durations, isSilent }) {
   let suite;
+  const console = isSilent ? { log() {}, error() {} } : globalThis.console;
   return {
-    preprocess() {},
     onBegin(_config, root) { suite = root; },
-    onTestBegin() {},
-    onTestEnd() {},
     onError(error) { console.error(errorText(error)); },
     onEnd({ status }) {
       const counts = { passed: 0, failed: 0, skipped: 0 };

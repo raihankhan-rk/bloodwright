@@ -1,4 +1,4 @@
-// A media type and its file extensions per line, from the mime-db table that Playwright uses.
+// A media type and its file extensions per line, the preferred one first, from the mime-db table that Playwright uses.
 const table = `
 application/andrew-inset ez
 application/applixware aw
@@ -42,7 +42,7 @@ application/hyperstudio stk
 application/inkml+xml ink inkml
 application/ipfix ipfix
 application/its+xml its
-application/java-archive ear jar war
+application/java-archive jar ear war
 application/java-serialized-object ser
 application/java-vm class
 application/javascript js mjs
@@ -69,7 +69,7 @@ application/mmt-aei+xml maei
 application/mmt-usd+xml musd
 application/mods+xml mods
 application/mp21 m21 mp21
-application/mp4 m4p mp4s
+application/mp4 *mp4 m4p mp4s
 application/msword doc dot
 application/mxf mxf
 application/n-quads nq
@@ -80,16 +80,16 @@ application/oda oda
 application/oebps-package+xml opf
 application/ogg ogx
 application/omdoc+xml omdoc
-application/onenote onepkg onetmp onetoc onetoc2
+application/onenote onetoc onepkg onetmp onetoc2
 application/oxps oxps
 application/p2p-overlay+xml relo
 application/patch-ops-error+xml xer
 application/pdf pdf
 application/pgp-encrypted pgp
-application/pgp-signature asc sig
+application/pgp-signature sig asc
 application/pics-rules prf
 application/pkcs10 p10
-application/pkcs7-mime p7c p7m
+application/pkcs7-mime p7m p7c
 application/pkcs7-signature p7s
 application/pkcs8 p8
 application/pkix-attr-cert ac
@@ -102,7 +102,7 @@ application/postscript ai eps ps
 application/provenance+xml provx
 application/pskc+xml pskcxml
 application/raml+yaml raml
-application/rdf+xml owl rdf
+application/rdf+xml rdf owl
 application/reginfo+xml rif
 application/relax-ng-compact-syntax rnc
 application/resource-lists+xml rl
@@ -128,7 +128,7 @@ application/sensml+xml sensmlx
 application/set-payment-initiation setpay
 application/set-registration-initiation setreg
 application/shf+xml shf
-application/sieve sieve siv
+application/sieve siv sieve
 application/smil+xml smi smil
 application/sparql-query rq
 application/sparql-results+xml srx
@@ -160,9 +160,9 @@ application/xcap-diff+xml xdf
 application/xcap-el+xml xel
 application/xcap-ns+xml xns
 application/xenc+xml xenc
-application/xhtml+xml xht xhtml
+application/xhtml+xml xhtml xht
 application/xliff+xml xlf
-application/xml rng xml xsd xsl
+application/xml xml rng xsd xsl
 application/xml-dtd dtd
 application/xop+xml xop
 application/xproc+xml xpl
@@ -176,11 +176,11 @@ audio/3gpp *3gpp
 audio/adpcm adp
 audio/amr amr
 audio/basic au snd
-audio/midi kar mid midi rmi
+audio/midi mid kar midi rmi
 audio/mobile-xmf mxmf
 audio/mp3 *mp3
 audio/mp4 m4a mp4a
-audio/mpeg m2a m3a mp2 mp2a mp3 mpga
+audio/mpeg mpga m2a m3a mp2 mp2a mp3
 audio/ogg oga ogg opus spx
 audio/s3m s3m
 audio/silk sil
@@ -212,11 +212,11 @@ image/hsj2 hsj2
 image/ief ief
 image/jls jls
 image/jp2 jp2 jpg2
-image/jpeg jpe jpeg jpg
+image/jpeg jpg jpe jpeg
 image/jph jph
 image/jphc jhc
 video/jpm jpm jpgm
-image/jpx jpf jpx
+image/jpx jpx jpf
 image/jxr jxr
 image/jxra jxra
 image/jxrs jxrs
@@ -243,15 +243,15 @@ message/rfc822 eml mime
 model/3mf 3mf
 model/gltf+json gltf
 model/gltf-binary glb
-model/iges iges igs
-model/mesh mesh msh silo
+model/iges igs iges
+model/mesh msh mesh silo
 model/mtl mtl
 model/obj obj
 model/step+xml stpx
 model/step+zip stpz
 model/step-xml+zip stpxz
 model/stl stl
-model/vrml vrml wrl
+model/vrml wrl vrml
 model/x3d+binary *x3db x3dbz
 model/x3d+fastinfoset x3db
 model/x3d+vrml *x3dv x3dvz
@@ -262,24 +262,24 @@ text/calendar ics ifb
 text/coffeescript coffee litcoffee
 text/css css
 text/csv csv
-text/html htm html shtml
+text/html html htm shtml
 text/jade jade
 text/jsx jsx
 text/less less
-text/markdown markdown md
+text/markdown md markdown
 text/mathml mml
 text/mdx mdx
 text/n3 n3
-text/plain conf def in ini list log text txt
+text/plain txt conf def in ini list log text
 text/richtext rtx
 text/rtf *rtf
-text/sgml sgm sgml
+text/sgml sgml sgm
 text/shex shex
 text/slim slim slm
 text/spdx spdx
-text/stylus styl stylus
+text/stylus stylus styl
 text/tab-separated-values tsv
-text/troff man me ms roff t tr
+text/troff t man me ms roff tr
 text/turtle ttl
 text/uri-list uri uris urls
 text/vcard vcard
@@ -296,9 +296,9 @@ video/jpeg jpgv
 video/mj2 mj2 mjp2
 application/typescript ts
 video/mp4 mp4 mp4v mpg4
-video/mpeg m1v m2v mpe mpeg mpg
+video/mpeg mpeg m1v m2v mpe mpg
 video/ogg ogv
-video/quicktime mov qt
+video/quicktime qt mov
 video/webm webm
 `;
 
@@ -312,3 +312,7 @@ export function mimeType(path) {
   const dot = path.lastIndexOf('.');
   return dot === -1 ? 'application/octet-stream' : types.get(path.slice(dot + 1).toLowerCase()) ?? 'application/octet-stream';
 }
+
+const preferred = new Map(table.trim().split('\n').map(line => line.split(' ', 2).map(part => part.replace(/^\*/, ''))));
+/** The file extension that Playwright gives to content of this media type. */
+export const extensionOf = type => preferred.get(type?.split(';', 1)[0].trim().toLowerCase());

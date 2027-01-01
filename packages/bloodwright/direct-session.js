@@ -248,6 +248,7 @@ export class DirectPage extends EventEmitter {
 
   #detachChild(sessionId) {
     if (!this.#childSessions.delete(sessionId)) return;
+    this.frameDetached(sessionId);
     for (const [id, child] of this.#childSessions) {
       if (child.parentSessionId === sessionId) this.#detachChild(id);
     }
@@ -255,6 +256,7 @@ export class DirectPage extends EventEmitter {
 
   /** Called for a frame in another process. Subclasses can prepare its session. */
   async frameAttached() {}
+  frameDetached() {}
 
   #bindEvents(sessionId) {
     const onEvent = message => {
@@ -269,6 +271,9 @@ export class DirectPage extends EventEmitter {
       }
       if (parentSessionId !== sessionId && !this.#childSessions.has(parentSessionId)) return;
       if (method === 'Target.attachedToTarget' && params.targetInfo.type === 'worker') this.#attachWorker(params);
+      if (method === 'Target.attachedToTarget' && params.targetInfo.type === 'service_worker') {
+        void this.client.send('Target.detachFromTarget', { sessionId: params.sessionId }, parentSessionId).catch(() => {});
+      }
       if (method === 'Target.attachedToTarget' && params.targetInfo.type === 'iframe') {
         const { sessionId: childId, targetInfo: { targetId, url } } = params;
         this.#sawSubframe = true;

@@ -2,7 +2,7 @@ import { AsyncLocalStorage, createHook } from 'node:async_hooks';
 import { fork } from 'node:child_process';
 import { EventEmitter, once } from 'node:events';
 import { existsSync, statSync } from 'node:fs';
-import { readFile, rm } from 'node:fs/promises';
+import { mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import nodeModule, { register } from 'node:module';
 import { join, relative, resolve } from 'node:path';
 import { setImmediate as settled } from 'node:timers/promises';
@@ -34,15 +34,16 @@ import { APIRequestContext, createRequestContext, request } from './runner-reque
 import { Tracing } from './runner-tracing.js';
 import { applyStorageState, saveStorageState } from './runner-storage.js';
 import { withLocation } from './runner-location.js';
+import { asApiStep, withoutApiSteps, reportApiCalls, reportBrowserCalls, reportContextCalls, reportInputs } from './runner-api-steps.js';
 import { addGitInfo } from './runner-git-info.js';
-import { runStep } from './runner-steps.js';
+import { asStep, runStep, StepLog } from './runner-steps.js';
 import { currentTestInfo, Interruption, modifierAnnotation, recorded, serializeError, setCurrentTestInfo, SkipTest, TestInfo, TestTimeout } from './runner-test-info.js';
 import { canIgnoreUse, checkChoices, checkContextOptions, checkFileLaunchOptions, checkSettings, contextTimeouts, defined, launchContext, launchSettings, mergeUse } from './runner-options.js';
 import { watchTargets } from './runner-targets.js';
-import { assertions, decodeConfig, encodeConfig, loadConfig, resolveConfig, startWebServers } from './runner-config.js';
+import { assertions, decodeConfig, encodeConfig, loadConfig, resolveConfig, startWebServers, workerConfig } from './runner-config.js';
 import { Dispatcher } from './runner-dispatcher.js';
 import { createFileFinder, filterProjects, loadTestList, locationFilters, projectClosure, projectPhases, setupsOf } from './runner-projects.js';
-import { createReporter, readLastFailed, writeLastRun } from './runner-reporter.js';
+import { createMergeReporters, createReporters, isReporting, readLastFailed, writeLastRun } from './runner-reporter.js';
 import { createJobs, projectSuite, shardJobs, shuffleJobs, Suite, TestPlan } from './runner-suite.js';
 
 export { ElementHandle, Frame, JSHandle } from './runner-handles.js';
@@ -223,13 +224,13 @@ function createTest(fixtures = new Map()) {
     if (!info) throw new Error('test.setTimeout() can only be called from a test');
     info.setTimeout(operationTimeout(timeout));
   };
-  test.step = withLocation(async (location, title, body, { timeout, box } = {}) => {
+  test.step = withLocation(async (location, title, body, { timeout, box, subtitle } = {}) => {
     const info = activeTestInfo();
     if (!info) throw new Error('test.step() can only be called from a test');
     const pending = runtime.getStore()?.pendingSteps;
     const step = { label: title };
     pending?.add(step);
-    try { return await runStep(info, { location, title, body, timeout, box }); }
+    try { return await runStep(info, { location, title, subtitle, body, timeout, box }); }
     finally { pending?.delete(step); }
   });
   test.step.skip = async () => {
@@ -300,13 +301,13 @@ function createTest(fixtures = new Map()) {
     for (const [optionKey, override] of overrides) group.fixtureOptions.set(optionKey, override);
   };
   for (const hook of hookNames) {
-    test[hook] = (title, body) => {
+    test[hook] = withLocation((location, title, body) => {
       const callback = typeof title === 'function' ? title : body;
       if (typeof callback !== 'function') throw new TypeError('Expected a callback for ' + hook);
-      activeSuite().hooks[hook].push({ callback, fixtures });
-    };
+      activeSuite().hooks[hook].push({ callback, fixtures, location, title: typeof title === 'string' ? title : hook + ' hook' });
+    });
   }
-  test.extend = definitions => {
+  test.extend = withLocation((location, definitions) => {
     const extended = new Map(fixtures);
     for (const [name, value] of Object.entries(definitions)) {
       if (newBrowserOptions.includes(name)) throw new Error('bloodwright test cannot override ' + name + ' in test.extend(). Set it in test.use() or the config.');
@@ -318,17 +319,18 @@ function createTest(fixtures = new Map()) {
           || ['option', 'scope', 'auto', 'box', 'timeout', 'title'].some(key => Object.hasOwn(options, key)));
       const [valueOrSetup, { scope = inherited?.scope ?? (workerBuiltIns.has(name) ? 'worker' : 'test'),
         auto = inherited?.auto ?? false, option = Boolean(inherited?.optionKey), timeout = inherited?.timeout,
-        title = inherited?.title ?? name } = {}] = isTuple ? value : [value];
+        title = inherited?.title ?? name, box = inherited?.box } = {}] = isTuple ? value : [value];
       const setup = typeof valueOrSetup === 'function' ? valueOrSetup : async ({}, use) => use(valueOrSetup);
       if (!['test', 'worker'].includes(scope)) {
         throw new TypeError('Invalid lightweight runner fixture: ' + name);
       }
       const optionKey = option === true ? inherited?.optionKey ?? {} : undefined;
       if (timeout !== undefined) operationTimeout(timeout);
-      extended.set(name, { setup, scope, auto, inherited, optionKey, timeout, title, configurable: isTuple && options.option === true });
+      extended.set(name, { setup, scope, auto, inherited, optionKey, timeout, title, box, configurable: isTuple && options.option === true,
+        step: box || option ? undefined : { title: 'Fixture "' + title + '"', category: 'fixture', location } });
     }
     return createTest(extended);
-  };
+  });
   return test;
 }
 export const test = createTest();
@@ -715,16 +717,16 @@ async function createRunnerContext(client, browserValue, settings, activeDownloa
   const getScope = () => runtime.getStore();
   const pages = new Set();
   const livePages = () => [...pages].filter(page => !page.isClosed());
-  let recordings;
+  let recordings, serviceWorkers;
   const loadRecordings = async () => {
     const { HarRecordings } = await import('./runner-har.js');
     await watchTargets(client).watchDocuments();
-    return recordings ??= new HarRecordings(livePages, client, settings.baseURL);
+    return recordings ??= new HarRecordings(() => [...livePages(), ...serviceWorkers?.targets() ?? []], client, settings.baseURL);
   };
   if (settings.recordHar) await (await loadRecordings()).start(settings.recordHar);
   const webSocketRoutes = new WebSocketRoutes(settings.baseURL);
   const routes = new Routes(settings.baseURL, () => Promise.all([
-    routes.entries.length && targets.watchDocuments(), ...livePages().map(page => page.routing.update()),
+    routes.entries.length && targets.watchDocuments(), ...livePages().map(page => page.routing.update()), serviceWorkers?.updateRoutes(),
   ]));
   const downloads = new DownloadStore(client, browserContextId, livePages, settings);
   const scripts = new Set();
@@ -749,6 +751,7 @@ async function createRunnerContext(client, browserValue, settings, activeDownloa
   const assertOpen = () => { if (closing) throw new Error(closedMessage(closeReason)); };
   function adopt(page) {
     if (settings.slowMo || settings.logger) observePage(page);
+    reportInputs(page);
     pages.add(page);
     page.context = () => context;
     page.getTracing = () => tracing;
@@ -863,7 +866,8 @@ async function createRunnerContext(client, browserValue, settings, activeDownloa
     async setOffline(value) {
       assertOpen();
       offline = Boolean(value);
-      await Promise.all([remote?.setOffline(offline), ...livePages().map(page => page.setOffline(offline))]);
+      await Promise.all([remote?.setOffline(offline), ...livePages().map(page => page.setOffline(offline)),
+        serviceWorkers.send('Network.emulateNetworkConditions', { offline, latency: 0, downloadThroughput: -1, uploadThroughput: -1 })]);
     },
     async setGeolocation(value) {
       assertOpen();
@@ -942,13 +946,14 @@ async function createRunnerContext(client, browserValue, settings, activeDownloa
       assertOpen();
       touched = true;
       settings.extraHTTPHeaders = checkHeaders(headers);
-      await Promise.all([remote?.setExtraHTTPHeaders(settings.extraHTTPHeaders), ...livePages().map(page => page.updateExtraHeaders())]);
+      await Promise.all([remote?.setExtraHTTPHeaders(settings.extraHTTPHeaders), ...livePages().map(page => page.updateExtraHeaders()),
+        serviceWorkers.send('Network.setExtraHTTPHeaders', { headers: settings.extraHTTPHeaders })]);
     },
     async setHTTPCredentials(credentials) {
       assertOpen();
       touched = true;
       settings.httpCredentials = credentials ?? undefined;
-      await Promise.all([remote?.setHTTPCredentials(credentials), ...livePages().map(page => page.routing.update())]);
+      await Promise.all([remote?.setHTTPCredentials(credentials), ...livePages().map(page => page.routing.update()), serviceWorkers.updateRoutes()]);
     },
     async storageState(options) {
       assertOpen();
@@ -1015,7 +1020,7 @@ async function createRunnerContext(client, browserValue, settings, activeDownloa
             context.emit('close', context);
           }
         }
-        checkErrors([...pages].flatMap(page => page.routing.errors));
+        checkErrors([...[...pages].flatMap(page => page.routing.errors), ...serviceWorkers.errors]);
       })();
     },
     async [Symbol.asyncDispose]() { await context.close(); },
@@ -1023,15 +1028,17 @@ async function createRunnerContext(client, browserValue, settings, activeDownloa
   context.on('newListener', event => { if (networkEvents.has(event)) void targets.watchDocuments()?.catch(() => {}); });
   const contextDebugger = new Debugger(context);
   const credentials = new Credentials(context);
-  const serviceWorkers = new ServiceWorkers(client, context, {
-    settings, getScope, closeReason: () => closeReason,
+  serviceWorkers = new ServiceWorkers(client, context, {
+    settings, routes, record: target => { for (const recording of recordings?.addPage(target) ?? []) void recording.catch(() => {}); }, getScope, closeReason: () => closeReason,
     emulation: () => [
       ...settings.userAgent || settings.locale ? [['Emulation.setUserAgentOverride', { userAgent: settings.userAgent ?? '', acceptLanguage: settings.locale }]] : [],
       ...settings.timezoneId ? [['Emulation.setTimezoneOverride', { timezoneId: settings.timezoneId }]] : [],
+      ...settings.extraHTTPHeaders ? [['Network.setExtraHTTPHeaders', { headers: settings.extraHTTPHeaders }]] : [],
       ...offline ? [['Network.emulateNetworkConditions', { offline, latency: 0, downloadThroughput: -1, uploadThroughput: -1 }]] : [],
     ],
   });
   if (settings.logger) observeContext(context, settings);
+  reportContextCalls(context);
   context.on('newListener', event => {
     if (event !== 'download' || settings.noDefaults) return;
     touched = true;
@@ -1313,6 +1320,7 @@ async function attachedBrowser(client, { launched, ownContext }) {
       workerBrowsers?.delete(browser);
     }
   })();
+  reportBrowserCalls(browser);
   await connected(browser, state, client);
   client.once('disconnect', () => {
     void browser.close().catch(() => {});
@@ -1344,6 +1352,7 @@ function execute(jobs, options, slot, shutdown, report, shared = false) {
 }
 
 async function executeWorker(jobs, options, slot, shutdown, report, shared) {
+  if (options.reportsSteps) reportApiCalls(playwright);
   const { workerIndex, parallelIndex } = slot;
   const attached = attachments.getStore();
   const { timeout } = options;
@@ -1402,6 +1411,7 @@ async function executeWorker(jobs, options, slot, shutdown, report, shared) {
         recycled = null;
         await (await getBrowser(target)).close();
       };
+      reportBrowserCalls(browser);
       browserFixtures.set(target, browser);
     }
     return browserFixtures.get(target);
@@ -1433,6 +1443,7 @@ async function executeWorker(jobs, options, slot, shutdown, report, shared) {
   const workerCache = new Map();
   const configuredFixtures = new Map();
   const workerInstances = [];
+  const startedBrowsers = new Set();
   const { config } = options.config;
   const workerInfo = { config, project: options.config.projects[options.projectIndex].project, workerIndex, parallelIndex };
   const started = new Map();
@@ -1442,7 +1453,8 @@ async function executeWorker(jobs, options, slot, shutdown, report, shared) {
   async function tearDown(instances, errors, slot, message, info) {
     for (const instance of instances.reverse()) {
       const own = instance.slot;
-      try { await withTimeout(() => instance.close(), own ?? slot, own ? fixtureTimeout(instance.title, 'teardown') : message, info); }
+      const close = () => instance.step ? asStep(info ?? activeTest, instance.step, () => instance.close()) : instance.close();
+      try { await withTimeout(close, own ?? slot, own ? fixtureTimeout(instance.title, 'teardown') : message, info); }
       catch (error) { errors.push(error); }
     }
   }
@@ -1452,6 +1464,50 @@ async function executeWorker(jobs, options, slot, shutdown, report, shared) {
     const instances = [];
     let context, opening, page;
     let managedContext = null;
+    const builtIns = new Set();
+    /** Sets up a built-in fixture as a step. A browser closes with the worker, and a page with its context. */
+    const setUpBuiltIn = async (name, body) => {
+      if (builtIns.has(name)) return body();
+      builtIns.add(name);
+      const title = builtInCalls[name];
+      const value = await asStep(info, builtInStep(name), () => name === 'context' && pageOptions.reuseContext ? withoutApiSteps(body) : title ? asApiStep(info, title, body) : body());
+      if (name !== 'request') (name === 'browser' ? workerInstances : instances).push({ step: builtInStep(name), close: name === 'context' ? closeContext : () => {} });
+      return value;
+    };
+    let closing, teardownErrors = [];
+    /** Closes the context, or keeps it for the next test. */
+    const releaseContext = async () => {
+      if (teardownErrors.length === 0 && ['skipped', info.expectedStatus].includes(info.status) && !shutdown.signal.aborted && managedContext?.canReuse() && !recycled) {
+        fixtureBrowser.contextReleased(managedContext.context);
+        const slot = managedContext.reuse();
+        void slot.ready.catch(() => {});
+        recycled = { ...slot, reuse: true, browserContextId: managedContext.browserContextId, client: managedContext.client, remote: managedContext.remote, target, pageOptions };
+        return;
+      }
+      if (!pageOptions.reuseContext && teardownErrors.length === 0 && info.status === 'passed' && !shutdown.signal.aborted && managedContext?.canRecycle() && !recycled) {
+        const primary = managedContext.getPrimary();
+        const desc = primary.recycleDescriptor();
+        primary.dispose();
+        fixtureBrowser.contextReleased(managedContext.context);
+        const ready = Page.resetForRecycle(
+          managedContext.client, managedContext.browserContextId,
+          desc.targetId, desc.sessionId, desc.frameId, desc.origins,
+        );
+        void ready.catch(() => {});
+        recycled = {
+          browserContextId: managedContext.browserContextId,
+          client: managedContext.client,
+          remote: managedContext.remote,
+          target,
+          pageOptions,
+          ...desc,
+          ready,
+        };
+        return;
+      }
+      await context?.close();
+    };
+    const closeContext = () => closing ??= runtime.exit(() => pageOptions.reuseContext ? withoutApiSteps(releaseContext) : asApiStep(info, 'Close context', releaseContext));
 
     const pageOptions = { timeout: info.timeout, ...mergeUse(options.use, entry.groups.map(group => group.options)) };
     const baseOptions = { ...optionDefaults, ...pageOptions };
@@ -1504,7 +1560,9 @@ async function executeWorker(jobs, options, slot, shutdown, report, shared) {
           return { instance: value, value };
         }
         if (name === 'browser') {
-          const browserValue = await runtime.getStore().withoutDeadline(() => runtime.exit(() => openBrowser(target)));
+          const open = () => runtime.getStore().withoutDeadline(() => runtime.exit(() => openBrowser(target)));
+          const browserValue = await (startedBrowsers.has(target) ? open() : setUpBuiltIn('browser', open));
+          startedBrowsers.add(target);
           return { instance: browserValue, value: browserValue };
         }
         if (name === 'request' || name === 'context') {
@@ -1523,20 +1581,21 @@ async function executeWorker(jobs, options, slot, shutdown, report, shared) {
           if (!instance) {
             const { baseURL, extraHTTPHeaders, storageState, userAgent, ignoreHTTPSErrors, httpCredentials, proxy, clientCertificates } = pageOptions;
             const value = createRequestContext({ baseURL, extraHTTPHeaders, storageState, userAgent, ignoreHTTPSErrors, httpCredentials, proxy, clientCertificates }, () => runtime.getStore()?.signal);
-            instance = { value, close: async () => (await value.catch(() => {}))?.dispose() };
+            instance = { value, step: builtInStep('request'), close: async () => (await value.catch(() => {}))?.dispose() };
             cache.set('request', instance);
             instances.push(instance);
           }
-          return { instance, value: await instance.value };
+          return { instance, value: await setUpBuiltIn('request', () => instance.value) };
         }
         if (name === 'context' || name === 'page') {
           if (name === 'context') {
             const { value } = await resolveFixture('browser', fixtures, chain);
-            const base = await getContext(value);
+            const base = await setUpBuiltIn('context', () => getContext(value));
             return { instance: base, value: base };
           }
           const { value } = await resolveFixture('context', fixtures, chain);
-          page ??= pageOptions.reuseContext && value.pages()[0] || await runtime.getStore().withoutDeadline(() => runtime.exit(() => value.newPage()));
+          const kept = pageOptions.reuseContext && value.pages()[0];
+          page ??= await setUpBuiltIn('page', () => kept || runtime.getStore().withoutDeadline(() => runtime.exit(() => value.newPage())));
           return { instance: page, value: page };
         }
         if (previous?.name === name) {
@@ -1574,7 +1633,8 @@ async function executeWorker(jobs, options, slot, shutdown, report, shared) {
           instance = startFixture(name, definition.setup, Object.fromEntries(args), isWorker ? { ...workerInfo } : info);
           entries.push({ dependencies, instance });
           (isWorker ? workerInstances : instances).push(instance);
-          return instance.value;
+          instance.step = definition.step;
+          return definition.step ? asStep(info, definition.step, () => instance.value) : instance.value;
         };
         if (definition.timeout === undefined && !isWorker) await start();
         else {
@@ -1599,48 +1659,22 @@ async function executeWorker(jobs, options, slot, shutdown, report, shared) {
           if (definition.scope === scope && definition.auto) await resolveFixture(name, fixtures);
         }
       },
-      async invoke(callback, fixtures = entry.fixtures) {
+      async invoke(callback, fixtures = entry.fixtures, onReady) {
         runtime.getStore().pageOptions = pageOptions;
         const args = [];
         const names = fixtureNames(callback) ?? [...new Set(['page', 'isMobile', 'browserName', 'javaScriptEnabled',
           'baseURL', 'request', ...fixtures.keys()])];
         for (const name of names) args.push([name, (await resolveFixture(name, fixtures)).value]);
         runtime.getStore().signal.throwIfAborted();
+        onReady?.();
         return callback(Object.fromEntries(args), info);
       },
       async close(errors, slot) {
+        teardownErrors = errors;
         await tearDown(instances, errors, slot, testTimeout(' while tearing down fixtures'), info);
         await opening?.catch(() => {});
-        if (errors.length === 0 && ['skipped', info.expectedStatus].includes(info.status) && !shutdown.signal.aborted && managedContext?.canReuse() && !recycled) {
-          fixtureBrowser.contextReleased(managedContext.context);
-          const slot = managedContext.reuse();
-          void slot.ready.catch(() => {});
-          recycled = { ...slot, reuse: true, browserContextId: managedContext.browserContextId, client: managedContext.client, remote: managedContext.remote, target, pageOptions };
-          return;
-        }
-        if (!pageOptions.reuseContext && errors.length === 0 && info.status === 'passed' && !shutdown.signal.aborted && managedContext?.canRecycle() && !recycled) {
-          const primary = managedContext.getPrimary();
-          const desc = primary.recycleDescriptor();
-          primary.dispose();
-          fixtureBrowser.contextReleased(managedContext.context);
-          const ready = Page.resetForRecycle(
-            managedContext.client, managedContext.browserContextId,
-            desc.targetId, desc.sessionId, desc.frameId, desc.origins,
-          );
-          void ready.catch(() => {});
-          recycled = {
-            browserContextId: managedContext.browserContextId,
-            client: managedContext.client,
-            remote: managedContext.remote,
-            target,
-            pageOptions,
-            ...desc,
-            ready,
-          };
-          return;
-        }
-        try { await context?.close(); }
-        catch (error) { errors.push(error); }
+        if (closing) await closing.catch(() => {});
+        else if (context) await closeContext().catch(error => errors.push(error));
       },
     };
   }
@@ -1665,7 +1699,8 @@ async function executeWorker(jobs, options, slot, shutdown, report, shared) {
       const info = activeTestInfo();
       const condition = await invokeHook(scope, entry, modifier);
       info.modify(modifier.type, modifier.location, [Boolean(condition), modifier.description]);
-    }), ...group.hooks[kind].map(hook => scope => invokeHook(scope, entry, hook))];
+    }), ...group.hooks[kind].map(hook => scope => asStep(activeTestInfo(), { title: hook.title, category: 'hook', location: hook.location },
+      () => invokeHook(scope, entry, hook)))];
   }
 
   async function allHooks(entry, info, group, kind) {
@@ -1723,6 +1758,7 @@ async function executeWorker(jobs, options, slot, shutdown, report, shared) {
   async function run(entry, info) {
     const { groups, body } = entry;
     const scope = testScope(entry, info);
+    const before = info.steps?.begin({ title: 'Before Hooks', category: 'hook' });
     const isSetUp = await setUpSuites(entry, info, scope);
     if (isSetUp) {
       let phase = '';
@@ -1742,10 +1778,12 @@ async function executeWorker(jobs, options, slot, shutdown, report, shared) {
         }
         phase = '';
         if (failed) throw recorded;
-        await scope.invoke(body);
+        await scope.invoke(body, undefined, before?.end);
       }, info.slot, timeout => testTimeout(phase)(timeout));
     }
+    before?.end(info.failure);
     info.duration = Math.trunc(info.slot.elapsed);
+    const after = info.steps?.begin({ title: 'After Hooks', category: 'hook' });
     const slot = { timeout: timeout && info.timeout && Math.max(timeout, info.timeout), elapsed: 0 };
     if (isSetUp) {
       for (const hook of groups.toReversed().flatMap(group => hooksOf(entry, group, 'afterEach'))) {
@@ -1756,7 +1794,19 @@ async function executeWorker(jobs, options, slot, shutdown, report, shared) {
     const errors = [];
     await scope.close(errors, slot);
     for (const error of errors) info.record(error);
+    if (info.errors.length) await attachErrorContext(info);
     info.duration += Math.trunc(slot.elapsed);
+    return after;
+  }
+  /** Attaches a description of the failure, as Playwright does. */
+  async function attachErrorContext(info) {
+    const { buildErrorContext } = await import('./reporters/error-context.js');
+    const content = buildErrorContext(info);
+    if (!content) return;
+    const path = info.outputPath('error-context.md');
+    await mkdir(info.outputDir, { recursive: true });
+    await writeFile(path, content);
+    info.addAttachment({ name: 'error-context', contentType: 'text/markdown', path }, null);
   }
   /** Ends the suites of `groups` that `isOver` selects, inner ones first. */
   async function endSuites(entry, info, isOver) {
@@ -1774,16 +1824,21 @@ async function executeWorker(jobs, options, slot, shutdown, report, shared) {
       timeout: configuration.timeout ?? timeout }, details);
     for (const group of entry.groups) for (const annotation of started.get(group) ?? []) info.annotate(annotation);
     report.testBegin({ testId: info.testId, startTime: Date.now() });
+    if (options.reportsSteps) {
+      const send = Object.fromEntries(['stepBegin', 'stepEnd', 'attach'].map(type => [type, message => report[type]({ testId: info.testId, ...message })]));
+      info.reportSteps(new StepLog(send, serializeError));
+    }
     const isNext = group => next?.entry.groups.includes(group) ?? false;
     const isSkipped = info.expectedStatus === 'skipped';
     if (isSkipped) info.status = 'skipped';
     if (!isSkipped || !next || entry.groups.some(group => started.has(group) && !isNext(group) && group.hooks.afterAll.length)) {
       activeTest = info;
       setCurrentTestInfo(info);
+      let after;
       try {
         if (!isSkipped) {
           if (existsSync(info.outputDir)) await rm(info.outputDir, { recursive: true, force: true });
-          await run(entry, info);
+          after = await run(entry, info);
           // A rejection that nothing handles surfaces only after pending promises settle.
           await settled();
         }
@@ -1791,17 +1846,21 @@ async function executeWorker(jobs, options, slot, shutdown, report, shared) {
         isStopped ||= info.isFailure() || info.hasStrayError;
         if (isStopped) {
           await endSuites(entry, info, () => true);
+          after?.end();
           const errors = [];
+          const cleanup = info.steps?.begin({ title: 'Worker Cleanup', category: 'hook' });
           await tearDown(workerInstances.splice(0), errors, { timeout, elapsed: 0 }, workerTimeout);
+          cleanup?.end(errors[0]);
           for (const error of errors) info.record(error);
         }
+        after?.end();
       } finally {
         setCurrentTestInfo(undefined);
         activeTest = undefined;
       }
     }
     report.testEnd({ testId: info.testId, duration: info.duration, status: info.status, expectedStatus: info.expectedStatus,
-      errors: info.errors, annotations: info.annotations, attachments: info.attachments, timeout: info.timeout, canRetry: info.canRetry });
+      errors: info.errors, annotations: info.annotations, attachments: info.steps ? [] : info.attachments, timeout: info.timeout, canRetry: info.canRetry });
     const { preserveOutput } = config;
     if (preserveOutput === 'never' || preserveOutput === 'failures-only' && !info.isFailure()) {
       await rm(info.outputDir, { recursive: true, force: true });
@@ -1837,6 +1896,9 @@ async function executeWorker(jobs, options, slot, shutdown, report, shared) {
   }
   return [...(fatalError ? [fatalError] : []), ...errors.map(serializeError)];
 }
+
+const builtInCalls = { browser: 'Launch browser', context: 'Create context', request: 'Create request context' };
+const builtInStep = name => ({ title: 'Fixture "' + name + '"', category: 'fixture' });
 
 const workerFlag = '--bloodwright-test-worker';
 
@@ -1909,6 +1971,30 @@ function workerOptions({ cliHeadless, ...options }, config, projectIndex) {
     expect: { timeout: expect.timeout === undefined ? undefined : operationTimeout(expect.timeout), toPass: expect.toPass } };
 }
 
+const eventTypes = ['stepBegin', 'stepEnd', 'attach', 'stdOut', 'stdErr'];
+const packAttachment = ({ body, ...attachment }) => ({ ...attachment, body: body && Buffer.from(body).toString('base64') });
+const packChunk = chunk => typeof chunk === 'string' ? { text: chunk } : { buffer: Buffer.from(chunk).toString('base64') };
+
+// Node prints these when it loads TypeScript, which Playwright compiles itself.
+const typeScriptWarning = /^\(node:\d+\) ExperimentalWarning: (Type Stripping|stripTypeScriptTypes) /;
+
+/** Sends what tests print to `report`, except what reporters print. Returns a function that stops it. */
+function captureOutput(report) {
+  const restore = [['stdout', 'stdOut'], ['stderr', 'stdErr']].map(([name, type]) => {
+    const stream = process[name];
+    const { write } = stream;
+    stream.write = (chunk, encoding, callback) => {
+      if (isReporting() || typeScriptWarning.test(chunk)) return write.call(stream, chunk, encoding, callback);
+      const isText = typeof chunk === 'string' && !['hex', 'base64', 'base64url', 'latin1', 'binary', 'ucs2', 'utf16le'].includes(encoding);
+      report[type]({ chunk: isText || typeof chunk !== 'string' ? chunk : Buffer.from(chunk, encoding) });
+      (typeof encoding === 'function' ? encoding : callback)?.();
+      return true;
+    };
+    return () => { stream.write = write; };
+  });
+  return () => { for (const undo of restore) undo(); };
+}
+
 /** Runs the first jobs of a single-worker run in this process, which already loaded the test files. */
 class LocalWorker {
   #jobs = new JobQueue();
@@ -1917,6 +2003,7 @@ class LocalWorker {
   #finished;
   #env = { ...process.env };
   #stopping;
+  #release;
 
   constructor({ project, parallelIndex, workerIndex, options, env, shutdown }) {
     Object.assign(this, { project, workerIndex, parallelIndex });
@@ -1925,9 +2012,11 @@ class LocalWorker {
     const report = {
       testBegin: message => this.#listener.testBegin(message),
       testEnd: message => this.#listener.testEnd(message),
+      ...Object.fromEntries(eventTypes.map(type => [type, message => this.#listener[type](message)])),
       done: message => this.#done.resolve(message),
     };
     const { config, ...rest } = options;
+    if (rest.capturesOutput) this.#release = captureOutput(report);
     const own = workerOptions(rest, config, project.index);
     this.#finished = assertions.run(own.expect, () => execute(this.#jobs, own, this, shutdown, report));
     this.#finished.catch(error => this.#done?.reject(error));
@@ -1942,7 +2031,7 @@ class LocalWorker {
     return this.#stopping ??= (async () => {
       this.interrupt();
       this.#jobs.close();
-      const errors = await this.#finished;
+      const errors = await this.#finished.finally(() => this.#release?.());
       const env = changedEnv(this.startEnv);
       applyEnv(changedEnvBack(this.#env));
       return { errors, env };
@@ -1972,7 +2061,12 @@ class ForkedWorker {
     });
     child.on('message', message => {
       switch (message.type) {
-        case 'testBegin': return this.#listener.testBegin(message);
+        case 'testBegin': case 'stepBegin': case 'stepEnd': return this.#listener[message.type](message);
+        case 'stdOut': case 'stdErr':
+          return this.#listener?.[message.type]({ chunk: message.text ?? Buffer.from(message.buffer, 'base64') });
+        case 'attach':
+          if (message.attachment.body !== undefined) message.attachment.body = Buffer.from(message.attachment.body, 'base64');
+          return this.#listener.attach(message);
         case 'testEnd':
           for (const attachment of message.attachments) if (attachment.body !== undefined) attachment.body = Buffer.from(attachment.body, 'base64');
           return this.#listener.testEnd(message);
@@ -2045,10 +2139,15 @@ async function workerMain() {
     const own = workerOptions(options, config, projectIndex);
     const report = {
       testBegin: message => send({ type: 'testBegin', ...message }),
-      testEnd: message => send({ type: 'testEnd', ...message,
-        attachments: message.attachments.map(({ body, ...attachment }) => ({ ...attachment, body: body && Buffer.from(body).toString('base64') })) }),
+      testEnd: message => send({ type: 'testEnd', ...message, attachments: message.attachments.map(packAttachment) }),
+      stepBegin: message => send({ type: 'stepBegin', ...message }),
+      stepEnd: message => send({ type: 'stepEnd', ...message }),
+      attach: message => send({ type: 'attach', ...message, attachment: packAttachment(message.attachment) }),
+      stdOut: ({ chunk }) => send({ type: 'stdOut', ...packChunk(chunk) }),
+      stdErr: ({ chunk }) => send({ type: 'stdErr', ...packChunk(chunk) }),
       done: message => send({ type: 'done', ...message }),
     };
+    if (options.capturesOutput) captureOutput(report);
     const errors = await assertions.run(own.expect, () => execute(loadedJobs(), own, slot, shutdown, report, shared))
       .catch(error => [serializeError(error)]);
     if (shutdown.signal.aborted || !process.connected) return;
@@ -2061,6 +2160,19 @@ async function workerMain() {
 /** Runs tests and reports them. `error` is the first error outside any test, which the report also has. */
 export function runSuite(paths = [], options = {}) {
   return withSignalCleanup(shutdown => run(paths, options, shutdown));
+}
+
+/** Merges the blob reports in `dir` into the reports of `reporter`, as `playwright merge-reports` does. */
+export async function mergeReports(dir = '.', { config: configPath, reporter } = {}) {
+  const folder = resolve(dir);
+  const stats = await stat(folder).catch(() => undefined);
+  if (!stats) throw new Error('Directory does not exist: ' + folder);
+  if (!stats.isDirectory()) throw new Error('"' + folder + '" is not a directory');
+  const loaded = configPath ? await loadConfig(configPath, setLoaderActive) : { config: {}, root: process.cwd() };
+  const resolved = resolveConfig(loaded);
+  const reporters = await createMergeReporters(resolved.configDir, reporter ?? resolved.config.reporter, path => importDefault(path, 'class'));
+  const { createMergedReport } = await import('./reporters/merge.js');
+  return createMergedReport(reporters, folder, resolved.config, configPath && resolved.config.rootDir);
 }
 
 export async function runTests(paths, options) {
@@ -2159,11 +2271,15 @@ async function planTests({ resolved, projects, files, filters, options, reporter
 
 /** Calls the function that a global setup or teardown file exports. */
 async function callScript(path, config) {
+  return (await importDefault(path, 'function'))(config);
+}
+
+async function importDefault(path, kind) {
   await setLoaderActive(true);
-  let script = await import(pathToFileURL(path).href);
-  for (let depth = 0; depth < 2 && script && typeof script === 'object' && 'default' in script; depth++) script = script.default;
-  if (typeof script !== 'function') throw new Error(relative(process.cwd(), path) + ': file must export a single function.');
-  return script(config);
+  let value = await import(pathToFileURL(path).href);
+  for (let depth = 0; depth < 2 && value && typeof value === 'object' && 'default' in value; depth++) value = value.default;
+  if (typeof value !== 'function') throw new Error(relative(process.cwd(), path) + ': file must export a single ' + kind + '.');
+  return value;
 }
 
 async function removeOutput(projects, configDir) {
@@ -2220,7 +2336,7 @@ async function runPhases({ resolved, overrides, known, suites, phases, options, 
   function createWorker({ project }, parallelIndex) {
     const common = { project, parallelIndex, workerIndex: workerIndex++, shutdown };
     const env = envs.get(project);
-    if (config.workers === 1 && common.workerIndex === 0) return new LocalWorker({ ...common, env, options: { ...options, config: resolved } });
+    if (config.workers === 1 && common.workerIndex === 0) return new LocalWorker({ ...common, env, options: { ...options, config: workerConfig(resolved) } });
     const sharing = shareFor(project);
     const { child, env: known_ } = booted.shift() ?? forkWorker();
     return new ForkedWorker({ ...common, child, sharing, start: { config: packed, options, projectIndex: project.index, knownFiles: known,
@@ -2265,19 +2381,21 @@ async function run(paths, { config: configPath, list = false, lastFailed, lastFa
   const { config } = resolved;
   const projects = filterProjects(resolved.projects, selected === undefined ? undefined : [selected].flat());
   config.filteredProjects = projects.map(({ project }) => project);
+  const { reporter, isReported } = await createReporters(resolved, { durations, list, load: path => importDefault(path, 'class'),
+    selection: { project: selected, paths, grep, grepInvert, onlyChanged, testList, testListInvert } });
   const ignored = checkSettings(loaded.config, [...projectClosure(projects).keys()]
-    .map(({ index, project: { use } }) => ({ ...loaded.config.projects?.[index], use })));
+    .map(({ index, project: { use } }) => ({ ...loaded.config.projects?.[index], use })), resolved.hasReporter);
   if (ignored.length) console.warn('bloodwright test ignores these config settings: ' + ignored.join(', '));
 
-  const reporter = createReporter({ durations });
   const state = { reporter, maxFailures: config.maxFailures, failedCount: 0, retryStrategy: resolved.retryStrategy,
     hasMaxFailures: () => config.maxFailures > 0 && state.failedCount >= config.maxFailures,
+    fullConfig: config,
     addError({ message, stack, value }, worker) {
       state.error ??= Object.assign(new Error(message ?? value), stack && { stack });
       reporter.onError({ message, stack, value }, worker);
     } };
   const lastRunFile = resolve(lastFailedFile ?? process.env.PLAYWRIGHT_LAST_RUN_OUTPUT_FILE ?? join(projects[0].project.outputDir, '.last-run.json'));
-  const options = { ...launch, cliHeadless };
+  const options = { ...launch, cliHeadless, reportsSteps: isReported, capturesOutput: isReported || config.quiet };
   const stopped = Promise.withResolvers();
   stopped.promise.catch(() => {});
   const stop = (reason, error) => {
@@ -2348,10 +2466,12 @@ async function run(paths, { config: configPath, list = false, lastFailed, lastFa
   }
   const tests = plan?.root.allTests() ?? [];
   const isFlaky = config.failOnFlakyTests && tests.some(test => test.outcome() === 'flaky');
-  const status = state.stopReason ?? (state.error || state.hasMaxFailures() || isFlaky || tests.some(test => !test.ok())
+  const status = state.stopReason ?? (state.error || reporter.hasErrors() || state.hasMaxFailures() || isFlaky || tests.some(test => !test.ok())
     ? 'failed' : 'passed');
   if (!list && plan) await writeLastRun(lastRunFile, status, tests);
-  return { ...reporter.onEnd({ status }), ...(state.error && { error: state.error }) };
+  const result = await reporter.onEnd({ status });
+  await reporter.onExit();
+  return { ...result, ...(state.error && { error: state.error }) };
 }
 
 if (process.send && process.argv[2] === workerFlag && process.argv[1] === fileURLToPath(import.meta.url)) void workerMain();

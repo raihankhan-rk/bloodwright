@@ -36,7 +36,7 @@ const help = `Usage: bloodwright [global options] <command>
   mcp [--engine auto|blood|chromium] [--headed] [--cdp-url <url>] [--warm] [--native] [--profile <dir>]
   test [paths[:line[:column]]...] [--config|-c PATH] [--project NAME...] [--workers|-j N|PERCENT] [--grep|-g PATTERN] [--grep-invert|-G PATTERN] [--durations]
        [--browser NAME] [--executable-path PATH] [--headless|--headed] [--no-sandbox] [--share-browser] [--timeout MS] [--global-timeout MS]
-       [--retries N] [--repeat-each N] [--max-failures N|-x] [--fail-on-flaky-tests] [--forbid-only] [--pass-with-no-tests] [--list] [--no-deps]
+       [--retries N] [--repeat-each N] [--max-failures N|-x] [--fail-on-flaky-tests] [--forbid-only] [--pass-with-no-tests] [--list] [--no-deps] [--reporter NAME|PATH,...] [--add-reporter NAME|PATH,...]
        [--fully-parallel] [--shard N/TOTAL] [--shuffle [SEED]] [--last-failed] [--last-failed-file PATH] [--test-list PATH] [--test-list-invert PATH]
        [--output DIR] [--quiet] [--update-snapshots|-u [MODE]] [--ignore-snapshots]
 
@@ -301,6 +301,10 @@ async function main() {
   if (argv[testIndex] === 'test') {
     errorContext = { json: false, action: 'test' };
     return testCommand(argv.toSpliced(testIndex, 1));
+  }
+  if (['merge-reports', 'show-report'].includes(argv[testIndex])) {
+    const { reportCommand } = await import('./cli-test.js');
+    process.exit(await reportCommand(argv[testIndex], argv.toSpliced(testIndex, 1)));
   }
   const { values, positionals } = parseArgs({
     allowPositionals: true,

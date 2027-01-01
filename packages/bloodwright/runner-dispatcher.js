@@ -43,6 +43,40 @@ class JobRun {
     this.#state.reporter.onTestBegin(test, result);
   }
 
+  stepBegin({ testId, stepId, parentStepId, title, subtitle, category, location, params, wallTime }) {
+    const running = this.#running.get(testId);
+    if (!running) return;
+    const { test, result, steps } = running;
+    const parent = steps.get(parentStepId);
+    const step = { title, subtitle, titlePath: () => [...parent?.titlePath() ?? [], title], parent, category, params, startTime: new Date(wallTime),
+      duration: -1, steps: [], attachments: [], annotations: [], location };
+    steps.set(stepId, step);
+    (parent ?? result).steps.push(step);
+    this.#state.reporter.onStepBegin(test, result, step);
+  }
+
+  stepEnd({ testId, stepId, wallTime, error, annotations }) {
+    const { test, result, steps } = this.#running.get(testId) ?? {};
+    const step = steps?.get(stepId);
+    if (!step) return;
+    Object.assign(step, { duration: wallTime - step.startTime, annotations }, error && { error });
+    steps.delete(stepId);
+    this.#state.reporter.onStepEnd(test, result, step);
+  }
+
+  attach({ testId, stepId, attachment }) {
+    const running = this.#running.get(testId);
+    running?.result.attachments.push(attachment);
+    running?.steps.get(stepId)?.attachments.push(attachment);
+  }
+
+  /** What a worker printed belongs to the test that runs in it. */
+  print(stream, chunk) {
+    const { test, result } = this.current ?? {};
+    result?.[stream].push(chunk);
+    this.#state.reporter[stream === 'stdout' ? 'onStdOut' : 'onStdErr'](chunk, test, result);
+  }
+
   end({ testId, duration, status, expectedStatus, errors, annotations, timeout, attachments, canRetry }) {
     const running = this.#running.get(testId);
     if (!running) return;
@@ -50,7 +84,8 @@ class JobRun {
     this.#running.delete(testId);
     this.#remaining.delete(testId);
     const { test, result } = running;
-    Object.assign(result, { duration, status, errors, error: errors[0], annotations, attachments });
+    Object.assign(result, { duration, status, errors, error: errors[0], annotations });
+    result.attachments.push(...attachments);
     Object.assign(test, { annotations: [...annotations], expectedStatus, timeout });
     if (status !== 'skipped' && status !== expectedStatus) this.#failed.add(test);
     if (!canRetry) {
@@ -246,6 +281,11 @@ export class Dispatcher {
     return {
       testBegin: message => run.begin(message, worker),
       testEnd: message => run.end(message),
+      stepBegin: message => run.stepBegin(message),
+      stepEnd: message => run.stepEnd(message),
+      attach: message => run.attach(message),
+      stdOut: ({ chunk }) => run.print('stdout', chunk),
+      stdErr: ({ chunk }) => run.print('stderr', chunk),
     };
   }
 
@@ -256,6 +296,7 @@ export class Dispatcher {
     if (slot.worker === worker) slot.worker = undefined;
     else return;
     this.producedEnv.set(worker.project, { ...this.producedEnv.get(worker.project), ...env });
-    for (const error of errors) this.#state.addError(error, worker.info);
+    for (const error of errors) this.#state.addError(error, { config: this.#state.fullConfig, project: worker.project.project,
+      workerIndex: worker.workerIndex, parallelIndex: worker.parallelIndex });
   }
 }

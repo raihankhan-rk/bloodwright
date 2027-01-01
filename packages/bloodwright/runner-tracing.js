@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { disposable } from './runner-bindings.js';
+import { zip } from './runner-zip.js';
 
 const now = () => performance.now();
 const lines = events => events.map(event => JSON.stringify(event) + '\n').join('');
@@ -153,7 +154,6 @@ export class Tracing {
         if (source) files.set('resources/src@' + digest(file) + '.txt', source);
       }));
     }
-    const { zip } = await import('./runner-har.js');
     await mkdir(dirname(path), { recursive: true });
     await writeFile(path, zip(files));
   }

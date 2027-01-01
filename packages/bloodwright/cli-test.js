@@ -1,10 +1,12 @@
 import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { parseArgs } from 'node:util';
+import { resolveReporter } from './runner-config.js';
 
 const traceModes = ['on', 'off', 'on-first-retry', 'on-all-retries', 'retain-on-failure', 'retain-on-first-failure', 'retain-on-failure-and-retries'];
 /** Flags by name. `value` is 'required', 'optional' (with the `preset` used without one) or 'list'; without it the flag is a switch. */
 const flags = {
-  browser: { value: 'required' }, config: { value: 'required', short: 'c' }, durations: {}, 'executable-path': { value: 'required' },
+  'add-reporter': { value: 'required' }, reporter: { value: 'required' }, browser: { value: 'required' }, config: { value: 'required', short: 'c' }, durations: {}, 'executable-path': { value: 'required' },
   'fail-on-flaky-tests': {}, 'forbid-only': {}, 'fully-parallel': {}, 'global-timeout': { value: 'required' }, grep: { value: 'required', short: 'g' },
   'grep-invert': { value: 'required', short: 'G' }, headed: {}, headless: {}, help: { short: 'h' }, 'ignore-snapshots': {}, json: {}, 'last-failed': {},
   'last-failed-file': { value: 'required' }, list: {}, 'max-failures': { value: 'required' }, 'no-deps': {}, 'no-sandbox': {},
@@ -88,6 +90,27 @@ function browserProjects(value) {
   return (browser === 'all' ? names : [browser]).map(browserName => ({ name: browserName, use: { browserName } }));
 }
 
+const reporters = value => value ? value.split(',').map(id => [resolveReporter(id, process.cwd())]) : undefined;
+
+/** Runs `merge-reports` or `show-report`, and returns the exit code. */
+export async function reportCommand(command, args) {
+  const isMerge = command === 'merge-reports';
+  const { values, positionals } = parseArgs({ args, allowPositionals: true, options: isMerge
+    ? { config: { type: 'string', short: 'c' }, reporter: { type: 'string' }, help: { type: 'boolean', short: 'h' } }
+    : { host: { type: 'string', default: 'localhost' }, port: { type: 'string' }, help: { type: 'boolean', short: 'h' } } });
+  if (values.help) {
+    console.log('Usage: bloodwright ' + (isMerge ? 'merge-reports [dir] [-c <config>] [--reporter <names>]' : 'show-report [report] [--host <host>] [--port <port>]'));
+    return 0;
+  }
+  if (positionals.length > 1) throw new Error(command + ' takes at most one argument');
+  if (!isMerge) {
+    const { showHTMLReport } = await import('./reporters/show-report.js');
+    return showHTMLReport(positionals[0], values.host, values.port && Number(values.port));
+  }
+  const { mergeReports } = await import('./runner.js');
+  return await mergeReports(positionals[0], { config: values.config, reporter: reporters(values.reporter) }) === 'failed' ? 1 : 0;
+}
+
 /** The paths and runTests() options that the arguments after `bloodwright test` ask for. */
 export function testArguments(args) {
   const { values, paths } = parse(args);
@@ -98,7 +121,7 @@ export function testArguments(args) {
   const file = name => values[name] && resolve(values[name]);
   if (values.tsconfig && !existsSync(values.tsconfig)) throw new Error('--tsconfig "' + values.tsconfig + '" does not exist');
   const overrides = {
-    argv: process.argv, failOnFlakyTests: values['fail-on-flaky-tests'], forbidOnly: values['forbid-only'], fullyParallel: values['fully-parallel'],
+    reporter: reporters(values.reporter), additionalReporters: reporters(values['add-reporter']), argv: process.argv, failOnFlakyTests: values['fail-on-flaky-tests'], forbidOnly: values['forbid-only'], fullyParallel: values['fully-parallel'],
     globalTimeout: number(values, 'global-timeout'), maxFailures: values.x ? 1 : number(values, 'max-failures'), outputDir: file('output'),
     quiet: values.quiet, repeatEach: number(values, 'repeat-each'), retries: number(values, 'retries'), shard: shard(values.shard),
     shuffle: values.shuffle === '' ? String(Math.floor(Math.random() * 1e9)) : values.shuffle, timeout: number(values, 'timeout'),

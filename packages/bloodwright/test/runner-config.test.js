@@ -59,8 +59,9 @@ test('config settings that could change a result are rejected, and output settin
   assert.throws(() => load({ expect: { toMatchAriaSnapshot: { children: 'equal' } }, webServer: { ...server, ignoreHTTPSErrors: true } }),
     /settings: webServer\.ignoreHTTPSErrors\./);
   assert.deepEqual(load({ repeatEach: 1, maxFailures: 0, shard: null, failOnFlakyTests: false, tag: [], quiet: false, projects: [{ dependencies: [] }] }), []);
-  assert.deepEqual(load({ reporter: 'html', outputDir: 'results', webServer: { ...server, stdout: 'pipe' },
+  assert.deepEqual(load({ reporter: 'coverage', outputDir: 'results', webServer: { ...server, stdout: 'pipe' },
     projects: [{ name: 'a', ignoreSnapshots: true }, { snapshotDir: 'b' }] }), ['reporter', 'webServer.stdout']);
+  assert.deepEqual(load({ reporter: [['./cli.js', { name: 'html' }]] }), []);
 });
 
 test('snapshot CLI overrides preserve the default and distinguish all from changed', async () => {

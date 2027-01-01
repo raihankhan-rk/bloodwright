@@ -59,6 +59,57 @@ const files = {
       });
     }
   `,
+  'popups.spec.mjs': `
+    import { createServer } from 'node:http';
+    import { test, expect } from '@playwright/test';
+    test.describe.configure({ mode: 'parallel' });
+    let site;
+    test.beforeAll(async () => {
+      site = createServer((request, response) => response.writeHead(200, { 'content-type': 'text/html' }).end('<script>window.seen = window.early ?? "late"</script>'));
+      await new Promise(resolve => site.listen(0, resolve));
+    });
+    test.afterAll(() => site.close());
+    for (let n = 0; n < 12; n++) {
+      test('init scripts run first in popups ' + n, async ({ context, page }) => {
+        const add = () => context.addInitScript(() => { window.early = 'early'; });
+        if (n % 3 === 1) await add();
+        await page.goto('http://localhost:' + site.address().port);
+        // The next test can get this context again.
+        if (n % 3 === 0) return;
+        if (n % 3 === 2) expect(await page.evaluate(() => window.seen)).toBe('late');
+        for (const features of ['', 'noopener']) {
+          const [popup] = await Promise.all([context.waitForEvent('page'), page.evaluate(features => void window.open('/', '', features), features)]);
+          expect(await (await popup.waitForFunction(() => window.seen)).jsonValue()).toBe(n % 3 === 1 ? 'early' : 'late');
+        }
+      });
+    }
+  `,
+  'leftovers.spec.mjs': `
+    import { createServer } from 'node:http';
+    import { test, expect } from '@playwright/test';
+    test.use({ reuseContext: true });
+    let site, kept;
+    test.beforeAll(async () => {
+      site = createServer((request, response) => response.writeHead(200, { 'content-type': 'text/html' })
+        .end('<script>window.seen = [window.early ?? "late", navigator.onLine, ' + JSON.stringify(request.headers['x-left'] ?? 'none') + ']</script>'));
+      await new Promise(resolve => site.listen(0, resolve));
+    });
+    test.afterAll(() => site.close());
+    for (let n = 0; n < 6; n++) {
+      test('popups see nothing of the previous test ' + n, async ({ context, page }) => {
+        const session = await context.newCDPSession(page);
+        const { targetId } = (await session.send('Target.getTargetInfo')).targetInfo;
+        expect(targetId).toBe(kept ??= targetId);
+        await page.goto('http://localhost:' + site.address().port);
+        const [popup] = await Promise.all([context.waitForEvent('page'), page.evaluate(() => void window.open('/'))]);
+        expect(await (await popup.waitForFunction(() => window.seen)).jsonValue()).toEqual(['late', true, 'none']);
+        await context.addInitScript(() => { window.early = 'early'; });
+        await context.setExtraHTTPHeaders({ 'x-left': '1' });
+        await context.setGeolocation({ latitude: 1, longitude: 1 });
+        await context.setOffline(true);
+      });
+    }
+  `,
   'describe.spec.mjs': `
     import { test } from '@playwright/test';
     test.describe('group', () => {
@@ -89,6 +140,15 @@ for (const [tool, browserType, cli] of tools) {
     assert.match((await run('config.spec.mjs', { PW_TEST_CONNECT_WS_ENDPOINT: endpoint })).stdout, /2 passed/);
     assert.match((await run('config.spec.mjs', { ENDPOINT: endpoint, PW_TEST_CONNECT_WS_ENDPOINT: 'ws://localhost:1/' })).stdout, /2 passed/);
     assert.match((await run('reuse.spec.mjs', { ENDPOINT: endpoint })).stdout, /3 passed/);
+    const playwrightServer = await stockChromium.launchServer({ executablePath: onPath(chrome), args: ['--user-agent=shared'] });
+    t.after(() => playwrightServer.close());
+    for (const [spec, passed] of [['config', 2], ['reuse', 3], ['popups', 12]]) {
+      assert.match((await run(spec + '.spec.mjs', { ENDPOINT: playwrightServer.wsEndpoint() })).stdout, new RegExp('\\b' + passed + ' passed'));
+    }
+    // Playwright carries the headers and offline mode over.
+    if (tool === 'Bloodwright') {
+      for (const ENDPOINT of [endpoint, playwrightServer.wsEndpoint()]) assert.match((await run('leftovers.spec.mjs', { ENDPOINT })).stdout, /6 passed/);
+    }
     await assert.rejects(run('config.spec.mjs', { ENDPOINT: 'ws://localhost:1/' }), /2 failed/);
     await assert.rejects(run('describe.spec.mjs'), /Cannot use\(\{ connectOptions \}\) in a describe group, because it forces a new worker/);
   });

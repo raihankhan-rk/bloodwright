@@ -20,7 +20,8 @@ import { Worker } from './runner-worker.js';
 import { watchTargets } from './runner-targets.js';
 import { hasFrameSelector, inspectAcrossFrames } from './runner-frames.js';
 import { elementScreenshot } from './runner-screenshot.js';
-import { createHandle, elementHandles, Frame, thrown } from './runner-handles.js';
+import { urlMatcher } from './runner-navigation.js';
+import { createHandle, ElementHandle, elementHandles, Frame, thrown } from './runner-handles.js';
 import { argumentSource, decodeResult, encodeArgument, functionSource, remoteValue, resultSource } from './runner-serialize.js';
 
 function buildMotionTrackerSource(ev) {
@@ -733,6 +734,7 @@ async function inspect({ selectors, operation, value, remaining, previous, motio
     return { count: 1 };
   }
   if (operation === 'selectOption') {
+    el = controlOf(el);
     if (el.localName !== 'select') throw new Error('Locator does not point to a select element');
     const remaining = new Set(value);
     const selected = [];
@@ -1789,6 +1791,12 @@ export class Page extends DirectPage {
 
   createMainFrame() { return new Frame(this); }
   frames() { return [this.mainFrame(), ...this.#childFrames.values()]; }
+  frame(selector) {
+    const { name, url } = typeof selector === 'string' ? { name: selector } : selector;
+    if (!name && !url) throw new Error('Either name or url matcher should be specified');
+    const matches = name ? undefined : urlMatcher(url, this.options.baseURL);
+    return this.frames().find(frame => name ? frame.name() === name : matches(frame.url())) ?? null;
+  }
   evaluateHandle(expression, arg) { return this.mainFrame().evaluateHandle(expression, arg); }
 
   /** Presses a key or a chord and holds the last key for `delay` milliseconds. */
@@ -2819,7 +2827,9 @@ export class Locator {
   uncheck(options) { return this.#check(false, options); }
   selectOption(values, options) {
     return this.#step('selectOption', async step => {
-      const criteria = (Array.isArray(values) ? values : [values]).map(value => {
+      const list = values === null ? [] : Array.isArray(values) ? values : [values];
+      if (list.length && list.every(value => value instanceof ElementHandle)) return this.#selectHandles(list, options, step);
+      const criteria = list.map(value => {
         if (typeof value === 'string') return { valueOrLabel: value };
         if (!value || typeof value !== 'object' || Array.isArray(value)) throw new TypeError('Invalid option selector');
         const { value: optionValue, label, index } = value;
@@ -2833,6 +2843,18 @@ export class Locator {
       });
       return (await this.#find('selectOption', criteria, options, step)).values;
     }, options);
+  }
+  async #selectHandles(handles, { timeout = this.page.options.timeout, force } = {}, step) {
+    return (await this.#retry(async () => {
+      const elements = await this.#elements();
+      let criteria;
+      try {
+        // An option of another select gets index -1, which no option has.
+        criteria = await callElement(this.page, elements, ([el], options) => options.map(option => (
+          { index: [...(el?.control ?? el)?.options ?? []].indexOf(option) })), handles);
+      } finally { await this.page.release(elements.objectId, elements.sessionId); }
+      return this.inspect('selectOption', criteria, { force });
+    }, timeout, step)).values;
   }
   #read(method, key, attribute, options) {
     return this.#step(method, async step => (await this.#find('read', attribute, { ...options, readKey: key }, step))[key], options);

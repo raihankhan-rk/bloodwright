@@ -5,6 +5,7 @@ interface Timed { timeout?: number }
 interface TextOptions { exact?: boolean }
 type Text = string | RegExp;
 type SelectOption = string | { value?: string; label?: string; index?: number };
+type SelectOptions = SelectOption | ElementHandle | readonly SelectOption[] | readonly ElementHandle[] | null;
 interface FilePayload { name: string; mimeType: string; buffer: Buffer }
 
 interface Finders {
@@ -353,6 +354,7 @@ export class Page implements Finders, AsyncDisposable {
   content(): Promise<string>;
   mainFrame(): Frame;
   frames(): Frame[];
+  frame(selector: string | { name?: string; url?: URLMatch }): Frame | null;
   evaluateHandle: Frame['evaluateHandle'];
   addStyleTag(options: { url?: string; path?: string; content?: string }): Promise<ElementHandle<HTMLLinkElement | HTMLStyleElement>>;
   evaluate<Result = unknown>(expression: string): Promise<Result>;
@@ -414,7 +416,7 @@ export class Frame {
   fill(selector: string, value: string, options?: Parameters<Locator['fill']>[1] & { strict?: boolean }): ReturnType<Locator['fill']>;
   type(selector: string, text: string, options?: Parameters<Locator['type']>[1] & { strict?: boolean }): ReturnType<Locator['type']>;
   press(selector: string, key: string, options?: Parameters<Locator['press']>[1] & { strict?: boolean }): ReturnType<Locator['press']>;
-  selectOption(selector: string, values: SelectOption | readonly SelectOption[], options?: Parameters<Locator['selectOption']>[1] & { strict?: boolean }): ReturnType<Locator['selectOption']>;
+  selectOption(selector: string, values: SelectOptions, options?: Parameters<Locator['selectOption']>[1] & { strict?: boolean }): ReturnType<Locator['selectOption']>;
   setInputFiles(selector: string, files: Parameters<Locator['setInputFiles']>[0], options?: Parameters<Locator['setInputFiles']>[1] & { strict?: boolean }): ReturnType<Locator['setInputFiles']>;
   getAttribute(selector: string, name: string, options?: Parameters<Locator['getAttribute']>[1] & { strict?: boolean }): ReturnType<Locator['getAttribute']>;
   dispatchEvent(selector: string, type: string, eventInit?: Record<string, unknown>, options?: Parameters<Locator['dispatchEvent']>[2] & { strict?: boolean }): ReturnType<Locator['dispatchEvent']>;
@@ -532,7 +534,7 @@ export class Locator implements Finders {
   setInputFiles(files: string | readonly string[] | FilePayload | readonly FilePayload[], options?: ActionOptions): Promise<void>;
   check(options?: LocatorPointerOptions): Promise<void>;
   uncheck(options?: LocatorPointerOptions): Promise<void>;
-  selectOption(values: SelectOption | readonly SelectOption[], options?: ActionOptions & { force?: boolean }): Promise<string[]>;
+  selectOption(values: SelectOptions, options?: ActionOptions & { force?: boolean }): Promise<string[]>;
   textContent(options?: ActionOptions): Promise<string | null>;
   innerText(options?: ActionOptions): Promise<string>;
   innerHTML(options?: ActionOptions): Promise<string>;

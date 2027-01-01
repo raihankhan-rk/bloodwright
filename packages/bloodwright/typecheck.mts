@@ -238,6 +238,8 @@ await field.waitForElementState('stable', { timeout: 1 });
 const shot: Buffer = await field.screenshot({ type: 'jpeg', quality: 50, mask: [page.locator('b')] });
 const states: boolean[] = [await field.isChecked(), await page.isEditable('input', { strict: true }), await child.isHidden('input'), shot.length > 0];
 (await field.ownerFrame())?.url();
+await field.selectOption([field]);
+page.frame({ url: /child/ })?.name();
 await field.$eval('b', (node, extra: number) => node.id + extra, states.length);
 const scriptType: string = await (await child.addScriptTag({ content: String(size) })).evaluate(script => script.type);
     await iframe.owner().contentFrame().getByLabel('Name', { exact: true }).fill('Bloodwright');

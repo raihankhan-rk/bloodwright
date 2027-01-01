@@ -54,6 +54,10 @@ test('actions', async ({ page }) => {
   await page.setChecked('#c', true);
   expect(await page.locator('#c').isChecked()).toBe(true);
   expect(await s.selectOption('b')).toEqual(['b']);
+  const [optionA, optionB] = await s.$$('option');
+  expect(await s.selectOption(optionA)).toEqual(['a']);
+  expect(await page.locator('#s').selectOption([optionB])).toEqual(['b']);
+  await expect(s.selectOption(b, { timeout: 100 })).rejects.toThrow(expect.objectContaining({ name: 'TimeoutError' }));
   await f.setInputFiles({ name: 'a.txt', mimeType: 'text/plain', buffer: Buffer.from('a') });
   expect(await f.evaluate(el => el.files[0].name)).toBe('a.txt');
   await p.evaluate(el => el.addEventListener('custom', () => { el.id = 'seen'; }));
@@ -163,11 +167,14 @@ test('elements in same-site and cross-site frames', async ({ page }) => {
   await new Promise(resolve => server.listen(0, resolve));
   try {
     await page.goto(`http://127.0.0.1:${server.address().port}/`);
+    expect(page.frame('none')).toBeNull();
+    expect(page.frame({ url: /localhost/ }).name()).toBe('cross');
     for (const name of ['same', 'cross']) {
       const owner = await page.$(`iframe[name=${name}]`);
       const frame = await owner.contentFrame();
       const b = await frame.waitForSelector('#b');
       expect(await b.ownerFrame()).toBe(frame);
+      expect(page.frame(name)).toBe(frame);
       await b.click();
       expect(await b.innerText()).toBe('clicked');
       expect((await b.boundingBox()).x).toBeGreaterThanOrEqual((await owner.boundingBox()).x);

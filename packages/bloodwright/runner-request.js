@@ -1,6 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import { request as httpRequest } from 'node:http';
 import { request as httpsRequest } from 'node:https';
+import { setTimeout as delay } from 'node:timers/promises';
 import { createBrotliDecompress, createGunzip, createUnzip } from 'node:zlib';
 import { getDomain } from 'tldts';
 import { operationTimeout } from './launcher.js';
@@ -196,11 +197,14 @@ export class APIRequestContext {
     const timeout = operationTimeout(options.timeout ?? this.#options.timeout);
     const maxRedirects = options.maxRedirects ?? this.#options.maxRedirects ?? 20;
     if (!Number.isInteger(maxRedirects) || maxRedirects < 0) throw new TypeError('maxRedirects must be a non-negative integer');
+    const maxRetries = options.maxRetries ?? 0;
+    if (!Number.isInteger(maxRetries) || maxRetries < 0) throw new TypeError('maxRetries must be a non-negative integer');
     const signals = [this.#controller.signal, this.#getSignal?.(), timeout ? AbortSignal.timeout(timeout) : undefined].filter(Boolean);
     const signal = AbortSignal.any(signals);
     signal.throwIfAborted();
     let body = await requestBody(options, headers);
-    for (let count = 0; ; count++) {
+    let count = 0, retries = 0;
+    for (;;) {
       signal.throwIfAborted();
       if (!['http:', 'https:'].includes(url.protocol)) throw new TypeError('Expected an HTTP(S) URL');
       const outgoing = new Headers(headers);
@@ -210,7 +214,12 @@ export class APIRequestContext {
         if (matching.length) outgoing.set('cookie', matching.map(({ name, value }) => name + '=' + value).join('; '));
       }
       const { res, body: bytes } = await send(url, { method, headers: outgoing, body, signal,
-        ignoreHTTPSErrors: options.ignoreHTTPSErrors ?? this.#options.ignoreHTTPSErrors });
+        ignoreHTTPSErrors: options.ignoreHTTPSErrors ?? this.#options.ignoreHTTPSErrors }).catch(async error => {
+        if (error.code !== 'ECONNRESET' || retries >= maxRetries) throw error;
+        await delay(Math.min(250 * 2 ** retries++, 2_147_483_647), undefined, { signal });
+        return {};
+      });
+      if (!res) continue;
       signal.throwIfAborted();
       const cookies = (res.headers['set-cookie'] ?? []).map(line => parseCookie(line, url)).filter(Boolean);
       if (cookies.length) {
@@ -219,7 +228,7 @@ export class APIRequestContext {
       }
       signal.throwIfAborted();
       if (maxRedirects && redirects.has(res.statusCode) && res.headers.location) {
-        if (count >= maxRedirects) throw new Error('Max redirect count exceeded');
+        if (count++ >= maxRedirects) throw new Error('Max redirect count exceeded');
         const destination = new URL(res.headers.location, url);
         if (url.origin !== destination.origin) {
           for (const key of ['authorization', 'cookie', 'proxy-authorization', 'host']) headers.delete(key);

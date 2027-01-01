@@ -173,12 +173,16 @@ export class PageRoutes {
 
   async dispatch({ requestId, request, resourceType }, event) {
     const overrides = {};
-    const postData = () => {
-      if (overrides.postData !== undefined) return Buffer.from(overrides.postData).toString();
+    const rawPostData = () => {
+      if (overrides.postData != null) return overrides.postData;
       if (request.postDataEntries?.length && request.postDataEntries.every(entry => entry.bytes !== undefined)) {
-        return Buffer.concat(request.postDataEntries.map(entry => Buffer.from(entry.bytes, 'base64'))).toString();
+        return Buffer.concat(request.postDataEntries.map(entry => Buffer.from(entry.bytes, 'base64')));
       }
       return request.postData ?? null;
+    };
+    const postData = () => {
+      const data = rawPostData();
+      return typeof data === 'string' || data === null ? data : Buffer.from(data).toString();
     };
     const requestValue = {
       url: () => overrides.url ?? request.url,
@@ -229,14 +233,31 @@ export class PageRoutes {
         };
         await entry.handler({
           request: () => requestValue,
+          fetch: async ({ url = requestValue.url(), method = requestValue.method(), headers: supplied,
+            postData, maxRedirects, maxRetries, timeout } = {}) => {
+            if (action || handled) throw new Error('Route is already handled');
+            const replaceBody = postData != null || overrides.postData != null;
+            const outgoing = Object.fromEntries(headers(supplied ?? requestValue.headers())
+              .filter(({ name }) => !name.startsWith(':')
+                && (supplied != null || (name !== 'cookie' && name !== 'host'))
+                && (!replaceBody || (name !== 'content-length' && name !== 'transfer-encoding')))
+              .map(({ name, value }) => [name, value]));
+            const data = postData ?? rawPostData();
+            return this.page.request.fetch(url, { method, headers: outgoing, maxRedirects, maxRetries, timeout,
+              ...(data == null ? {} : { data: data instanceof Uint8Array ? Buffer.from(data) : data }) });
+          },
           continue: handle(async options => { Object.assign(overrides, options); await next(); }),
           fallback: handle(async options => { Object.assign(overrides, options); await dispatchNext(); }),
           abort: handle(async (code = 'failed') => {
             if (!Object.hasOwn(errorReasons, code)) throw new Error('Unknown route abort code: ' + code);
             await finish('Fetch.failRequest', { errorReason: errorReasons[code] });
           }),
-          fulfill: handle(async ({ status = 200, headers: supplied, contentType, body, json, path } = {}) => {
-            const values = Object.fromEntries(headers(supplied).map(({ name, value }) => [name, value]));
+          fulfill: handle(async ({ response, status = response ? response.status() : 200, headers: supplied,
+            contentType, body, json, path } = {}) => {
+            const base = headers(response?.headers()).filter(({ name }) =>
+              !['content-encoding', 'transfer-encoding', 'content-length'].includes(name));
+            const values = Object.fromEntries([...base, ...headers(supplied)].map(({ name, value }) => [name, value]));
+            if (response && body === undefined && json === undefined && path === undefined) body = await response.body();
             if (path !== undefined) body = await readFile(path);
             if (json !== undefined) {
               body = JSON.stringify(json);
@@ -252,7 +273,9 @@ export class PageRoutes {
               values['access-control-allow-credentials'] = 'true';
               values.vary = values.vary ? values.vary + ', Origin' : 'Origin';
             }
-            await finish('Fetch.fulfillRequest', { responseCode: status, responseHeaders: headers(values),
+            const responseHeaders = headers(values).flatMap(header => response && header.name === 'set-cookie'
+              ? header.value.split('\n').map(value => ({ name: header.name, value })) : [header]);
+            await finish('Fetch.fulfillRequest', { responseCode: status, responseHeaders,
               body: body === undefined ? undefined : encode(body) });
           }),
         }, requestValue);

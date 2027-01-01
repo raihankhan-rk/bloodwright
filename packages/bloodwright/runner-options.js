@@ -5,11 +5,11 @@ const isDefault = (value, fallback) => value === undefined || value === fallback
   || Array.isArray(fallback) && Array.isArray(value) && !value.length;
 
 // Browser context options that have no effect yet, under `use`, `use.contextOptions` and browser.newContext().
-const context = { clientCertificates: [], proxy: undefined };
-const contextOutput = { logger: undefined, recordHar: undefined, recordVideo: undefined };
+const context = {};
+const contextOutput = { recordHar: undefined, recordVideo: undefined };
 const errors = {
   use: { ...context, browserName: 'chromium', connectOptions: undefined, defaultBrowserType: 'chromium' },
-  launch: { proxy: undefined, slowMo: 0 },
+  launch: {},
   config: { build: undefined, tsconfig: undefined },
   project: {},
   expect: { toMatchAriaSnapshot: undefined },
@@ -18,8 +18,7 @@ const errors = {
 const artifacts = { ignoreSnapshots: false };
 const warnings = {
   use: { screenshot: 'off', trace: 'off', video: 'off' },
-  launch: { artifactsDir: undefined, downloadsPath: undefined, handleSIGHUP: undefined, handleSIGINT: undefined, handleSIGTERM: undefined,
-    logger: undefined, tracesDir: undefined },
+  launch: { tracesDir: undefined },
   config: { ...artifacts, quiet: false, reporter: undefined, reportSlowTests: null, updateSnapshots: undefined, updateSourceMethod: undefined },
   project: artifacts,
   expect: { toHaveScreenshot: undefined, toMatchSnapshot: undefined },
@@ -36,6 +35,11 @@ const launchKeys = ['args', 'channel', 'chromiumSandbox', 'env', 'executablePath
 export function launchSettings({ channel, launchOptions = {} } = {}) {
   const picked = Object.fromEntries(launchKeys.filter(key => launchOptions[key] !== undefined).map(key => [key, launchOptions[key]]));
   return channel === undefined ? picked : { ...picked, channel };
+}
+
+/** What `launchOptions` changes in every context of that browser. */
+export function launchContext({ artifactsDir, downloadsPath = artifactsDir, logger, proxy, slowMo } = {}) {
+  return defined({ downloadsPath, logger, proxy, slowMo });
 }
 
 export const defined = (options = {}) => Object.fromEntries(Object.entries(options).filter(([, value]) => value !== undefined));
@@ -76,12 +80,22 @@ export function checkContextOptions(options) {
   checkChoices(options);
 }
 
-const configOnly = { launchOptions: undefined, channel: undefined };
 const warned = new Set();
+
+/** Checks the launchOptions of `test.use()`, and warns for ones that only change output. */
+export function checkFileLaunchOptions(launchOptions) {
+  if (typeof launchOptions !== 'object' || launchOptions === null || Array.isArray(launchOptions)) {
+    throw new TypeError('launchOptions must be an object');
+  }
+  for (const key of unsupported(warnings.launch, launchOptions, '')) {
+    if (!warned.has(key)) console.warn('bloodwright test ignores this test.use() launch option: ' + key);
+    warned.add(key);
+  }
+}
 
 /** Whether `test.use()` can go on without a known option it cannot apply. Undefined when the option is not one of those. */
 export function canIgnoreUse(key, value) {
-  const table = [errors.use, configOnly, warnings.use].find(table => Object.hasOwn(table, key));
+  const table = [errors.use, warnings.use].find(table => Object.hasOwn(table, key));
   if (!table) return;
   if (isDefault(value, table[key])) return true;
   if (table !== warnings.use) return false;

@@ -442,8 +442,13 @@ bash benchmarks/real-suites-setup.sh /path/to/suites
 node benchmarks/real-suites.mjs --root /path/to/suites --browser /path/to/chrome --baseline /path/to/other/bloodwright --json results.json
 ```
 
-`--baseline` is optional and needs its own `npm ci`. These are median wall times (min–max) from runner spawn to
-close over five rounds in rotating order after one discarded warmup, with two workers and no retries, on
+`--baseline` is optional and needs its own `npm ci`. Each round runs every arm once in a new random order, because in a
+fixed order an arm can inherit a bias from the one before it. With a baseline, each round also runs it a second time, as
+`before-again`. A second table compares arms round by round: treat a change as real only when it is clearly larger than
+the one between the two baseline runs. Use more `--runs` for small changes.
+
+These are median wall times (min–max) from runner spawn to close over five rounds after one discarded warmup. They
+predate the random order and used a rotating one, with two workers and no retries, on
 Node `24.22.0`, 4 CPUs, and headless Chrome for Testing `156.0.8078.47`. "Before" is commit
 `af51cc6`; "after" adds the click and web-server changes described below.
 

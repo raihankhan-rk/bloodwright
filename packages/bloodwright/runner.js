@@ -26,9 +26,9 @@ import { currentTestInfo, modifierAnnotation, recorded, serializeError, setCurre
 import { checkContextOptions, launchSettings, canIgnoreUse } from './runner-options.js';
 import { assertions, decodeConfig, encodeConfig, fullConfig, loadConfig, projectOptions, startWebServers, workerCount } from './runner-config.js';
 
-export { ElementHandle, Frame, FrameLocator, Locator, Page } from './runner-page.js';
-export { mergeExpects } from './runner-expect.js';
-export { expect };
+export { ElementHandle, Frame, JSHandle } from './runner-handles.js';
+export { FrameLocator, Locator, Page } from './runner-page.js';
+export { expect, mergeExpects } from './runner-expect.js';
 export { defineConfig } from './runner-config.js';
 export { devices, request };
 

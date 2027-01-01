@@ -1,29 +1,65 @@
 # Playwright API coverage
 
-This measures `bloodwright test`, the standalone runner that works without Playwright, at commit `dfdecc9` against Playwright `1.66.1`. That commit is newer than the `0.7.1` release and has runner APIs the release lacks. It does not measure the `bloodwright-core/compat` and `bloodwright-core/test` adapters, which run on an installed Playwright.
+This measures `bloodwright test`, the standalone runner that works without Playwright, on `main` at commit `aeede1f` against Playwright `1.66.1`. `main` can have runner APIs that the latest npm release lacks. It does not measure the `bloodwright-core/compat` and `bloodwright-core/test` adapters, which run on an installed Playwright.
 
-**Of 1,010 public APIs and behaviors checked, Bloodwright supports 272, partly supports 89, and lacks 649.**
+**Of 1,010 public APIs and behaviors checked, Bloodwright supports 361, partly supports 82, and lacks 567.**
 
-On Playwright's own page tests, 512 of the 2,440 that pass on stock Playwright pass on Bloodwright (21%).
+On Playwright's own page tests, run at commit dfdecc9, 512 of the 2,440 that pass on stock Playwright pass on Bloodwright (21%).
 
 ## Counts by area
+
+<!-- counts:start -->
 
 | Area | Supported | Partial | Missing | Total |
 |---|---:|---:|---:|---:|
 | Locators and selectors | 36 | 24 | 50 | 110 |
-| Page and page objects | 77 | 28 | 96 | 201 |
-| Frames and handles | 0 | 2 | 103 | 105 |
-| Network and API requests | 42 | 10 | 49 | 101 |
-| Context, browser, launch | 20 | 4 | 143 | 167 |
-| Assertions | 33 | 11 | 37 | 81 |
-| Test declarations, testInfo, fixtures | 24 | 7 | 46 | 77 |
-| Config, projects, `use` options, loading | 37 | 2 | 72 | 111 |
+| Page and page objects | 82 | 28 | 91 | 201 |
+| Frames and handles | 5 | 3 | 97 | 105 |
+| Network and API requests | 43 | 10 | 48 | 101 |
+| Context, browser, launch | 53 | 0 | 114 | 167 |
+| Assertions | 58 | 9 | 14 | 81 |
+| Test declarations, testInfo, fixtures | 27 | 6 | 44 | 77 |
+| Config, projects, use options, loading | 54 | 1 | 56 | 111 |
 | CLI and reporters | 3 | 1 | 53 | 57 |
-| **Total** | **272** | **89** | **649** | **1010** |
+| **Total** | **361** | **82** | **567** | **1010** |
 
-Many entries are missing because one parent is missing: `Frame` (60 entries) and `ElementHandle` (37) have no usable entry point, so they weigh more in the count than in real suites.
+<!-- counts:end -->
+
+When a parent such as `Frame` (60 entries) or `ElementHandle` (37) has no usable entry point, all its members count as missing, so they weigh more in the count than in real suites.
+
+## Run the checks
+
+You need Node.js 22.12 or later, `openssl`, and Chrome or Chromium. From the repository root:
+
+```sh
+npm ci --ignore-scripts --prefix packages/bloodwright
+(cd packages/bloodwright && npx playwright install ffmpeg)
+node evals/playwright-api/run.mjs --strict
+```
+
+This runs the same checks on stock Playwright and on Bloodwright, and prints the share of the mapped APIs that Bloodwright fully supports. With `--strict` it exits 1 if an API in [supported.txt](supported.txt) regressed, or if a check fails on stock Playwright and so proves nothing. Failed checks that matter for that decision run up to three times.
+
+- **One API:** `--only Locator.click` runs the checks whose id contains that text and prints each result.
+- **Another commit:** `--ref dfdecc9` checks Bloodwright as it was at that commit. It reproduces the first published counts: 272 supported, 89 partial, 649 missing.
+- **Faster:** `--engine bloodwright` skips stock Playwright.
+
+## Add a newly supported API
+
+1. Implement it, then run its checks with `--only`. All of them must pass.
+2. Add checks for behavior the existing ones miss. Each check must also pass on stock Playwright.
+
+Do not edit the counts or `supported.txt`. After a merge, CI on `main` adds newly supported APIs to `supported.txt` and rewrites the counts in this report, the READMEs and the migration guide, so parallel pull requests do not conflict. If an API should no longer count as supported, remove its line from `supported.txt` in the same pull request.
+
+Checks live in two places. Any new file in either is picked up, so a new file also avoids conflicts:
+
+- [checks](checks): page-level checks, `P('Class.member#aspect', async ({ page, context, browser, S }) => { ... })`, where `S` is the address of the fixture server.
+- [projects](projects): checks that run a small test project through the command line, for test declarations, config, CLI flags and reporters.
+
+The id before `#` must be in [apis.json](apis.json), the list of the mapped APIs.
 
 ## Gaps most likely to break real suites
+
+This section and the next describe commit dfdecc9. Later commits close some of these gaps; the list of [every API](#every-api) is current.
 
 | # | Gap | What happens today |
 |---|---|---|
@@ -81,190 +117,171 @@ The tests in Playwright's `tests/page` were bundled outside its repository. Of 2
 
 ## How each API was checked
 
-- **Supported** means every check passed, **partial** means some did, **missing** means none did. Each of the 1,482 checks passes on stock Playwright 1.66.1 in the same Chrome 156.
-- **Reviewed by hand:** where a failure came from a missing neighbor API, or an option was only accepted, a separate check or a reading of the code corrected the result.
-- **Not run:** 49 of the missing entries follow from a missing parent or from the code never reading the option.
-- **Only `signal`:** 18 partial entries fail on nothing but the `signal` option, or on that and default strictness.
+- **Supported** means every check passes, **partial** means some do, **missing** means none do.
+- **No check yet:** `ConnectOverCDPOptions.isLocal` counts as missing until someone finds an effect that a check can see.
+- **Signature only:** a few checks for interactive or rare APIs, such as `Debugger.next`, only prove that the method exists.
 - **Left out of the counts:** Android and Electron methods, plain data fields and the single device names.
 
-## Evidence
-
-- [probes](probes): one line per check, for stock Playwright (`pw*.ndjson`) and Bloodwright (`bw*.ndjson`), plus Bloodwright's results on Playwright's page tests (`page-tests-bw.ndjson`).
-- [classify.py](classify.py): turns the probe results into the counts above, including the manual corrections. Run `python3 classify.py` in this directory.
-- [lib](lib), [alt](alt), [runner.mjs](runner.mjs) and [page-tests](page-tests): the checks themselves. Their shell scripts use the paths of the original machine.
-
-The stock Playwright output for the page tests was not kept. The 512 passes can be recounted from `page-tests-bw.ndjson`; the 2,440 baseline and the split of the other results cannot.
+The [page-tests](page-tests) directory holds the scripts for the cross-check above, which use the paths of the original machine, and Bloodwright's results. The stock Playwright output was not kept. The 512 passes can be recounted from `results-dfdecc9.ndjson`; the 2,440 baseline and the split of the other results cannot.
 
 ## Every API
 
-### Missing (649)
+<!-- apis:start -->
+
+### Missing (567)
 
 - **Locator:** `tap`, `setChecked`, `isChecked`, `isDisabled`, `isEditable`, `isEnabled`, `isHidden`, `screenshot`, `selectText`, `page`, `allInnerTexts`, `and`, `within`, `visible`, `normalize`, `describe`, `description`, `toString`, `blur`, `clear`, `dragTo`, `drop`, `elementHandle`, `elementHandles`, `evaluateHandle`, `waitForFunction`, `highlight`, `hideHighlight`, `ariaSnapshot`, `ariaSnapshotJSON`, `getByAltText`, `getByTitle`
-- **Page:** `tap`, `setChecked`, `innerHTML`, `isChecked`, `isDisabled`, `isEditable`, `isEnabled`, `isHidden`, `dragAndDrop`, `getByAltText`, `getByTitle`, `getByRef`, `evaluateHandle`, `addScriptTag`, `waitForNavigation`, `waitForSelector`, `$`, `$$`, `$eval`, `$$eval`, `frames`, `frame`, `opener`, `exposeFunction`, `exposeBinding`, `setDefaultTimeout`, `setDefaultNavigationTimeout`, `setExtraHTTPHeaders`, `pdf`, `ariaSnapshot`, `ariaSnapshotJSON`, `consoleMessages`, `clearConsoleMessages`, `pageErrors`, `clearPageErrors`, `requests`, `requestGC`, `workers`, `video`, `addLocatorHandler`, `removeLocatorHandler`, `waitForRequest`, `pause`, `event:frameattached`, `event:framedetached`, `event:popup`, `event:request`, `event:requestfinished`, `event:requestfailed`, `event:worker`, `event:websocket`, `[Symbol.asyncDispose]`, `routeFromHAR`, `routeWebSocket`, `event:dialogclosed`, `cancelPickLocator`, `hideHighlight`, `pickLocator`
-- **Frame:** `click`, `dblclick`, `hover`, `tap`, `check`, `uncheck`, `setChecked`, `fill`, `focus`, `press`, `type`, `selectOption`, `setInputFiles`, `dispatchEvent`, `getAttribute`, `innerHTML`, `innerText`, `textContent`, `inputValue`, `isChecked`, `isDisabled`, `isEditable`, `isEnabled`, `isHidden`, `isVisible`, `dragAndDrop`, `getByAltText`, `getByLabel`, `getByPlaceholder`, `getByTitle`, `getByText`, `getByTestId`, `getByRole`, `frameLocator`, `locator`, `goto`, `setContent`, `content`, `title`, `url`, `evaluate`, `evaluateHandle`, `addScriptTag`, `addStyleTag`, `waitForFunction`, `waitForLoadState`, `waitForURL`, `waitForNavigation`, `waitForSelector`, `waitForTimeout`, `$`, `$$`, `$eval`, `$$eval`, `name`, `parentFrame`, `childFrames`, `page`, `isDetached`, `frameElement`
-- **ElementHandle:** `click`, `dblclick`, `hover`, `tap`, `check`, `uncheck`, `setChecked`, `fill`, `focus`, `press`, `type`, `selectOption`, `setInputFiles`, `dispatchEvent`, `getAttribute`, `innerHTML`, `innerText`, `textContent`, `inputValue`, `isChecked`, `isDisabled`, `isEditable`, `isEnabled`, `isHidden`, `isVisible`, `screenshot`, `boundingBox`, `scrollIntoViewIfNeeded`, `selectText`, `$`, `$$`, `$eval`, `$$eval`, `waitForSelector`, `waitForElementState`, `contentFrame`, `ownerFrame`
 - **FrameLocator:** `getByAltText`, `getByTitle`
 - **SelectorEngine:** `css-visible`, `css-nth-match`, `css-right-of`, `xpath`, `xpath-prefix`, `chained`, `nth=`, `visible=`, `id=`, `data-testid=`, `role=`, `role-pressed`, `star`, `internal-has`
 - **Selectors:** `setTestIdAttribute`, `register`
+- **Page:** `tap`, `setChecked`, `innerHTML`, `isChecked`, `isDisabled`, `isEditable`, `isEnabled`, `isHidden`, `dragAndDrop`, `getByAltText`, `getByTitle`, `getByRef`, `evaluateHandle`, `addScriptTag`, `waitForNavigation`, `waitForSelector`, `$`, `$$`, `$eval`, `$$eval`, `frame`, `opener`, `exposeFunction`, `exposeBinding`, `pdf`, `ariaSnapshot`, `ariaSnapshotJSON`, `consoleMessages`, `clearConsoleMessages`, `pageErrors`, `clearPageErrors`, `requests`, `requestGC`, `workers`, `video`, `addLocatorHandler`, `removeLocatorHandler`, `waitForRequest`, `pause`, `event:frameattached`, `event:framedetached`, `event:popup`, `event:request`, `event:requestfinished`, `event:requestfailed`, `event:worker`, `event:websocket`, `routeFromHAR`, `routeWebSocket`, `event:dialogclosed`, `cancelPickLocator`, `hideHighlight`, `pickLocator`
 - **Touchscreen:** `tap`
-- **JSHandle:** `evaluateHandle`, `jsonValue`, `asElement`, `getProperty`, `getProperties`, `[Symbol.asyncDispose]`
 - **Dialog:** `page`
 - **ConsoleMessage:** `args`, `location`, `timestamp`, `worker`
 - **Download:** `delete`, `createReadStream`, `cancel`
 - **FileChooser:** `element`
 - **Worker:** `evaluate`, `evaluateHandle`, `url`, `event:close`, `event:console`, `waitForEvent`
-- **WebSocket:** `url`, `isClosed`, `event:framereceived`, `event:framesent`, `event:close`, `event:socketerror`, `waitForEvent`
 - **WebStorage:** `getItem`, `setItem`, `items`, `removeItem`, `clear`
 - **Coverage:** `startJSCoverage`, `stopJSCoverage`, `startCSSCoverage`, `stopCSSCoverage`
-- **WebSocketRoute:** `send`, `onMessage`, `close`, `url`, `protocols`, `onClose`, `connectToServer`, `[Symbol.asyncDispose]`
 - **Screencast:** `start`, `stop`, `showActions`, `hideActions`, `showOverlays`, `hideOverlays`, `showChapter`, `showOverlay`
 - **WebMCP:** `tools`, `callTool`
-- **BrowserContext:** `addCookies`, `cookies`, `clearPermissions`, `setGeolocation`, `setExtraHTTPHeaders`, `setHTTPCredentials`, `setDefaultTimeout`, `setDefaultNavigationTimeout`, `exposeFunction`, `exposeBinding`, `pages`, `isClosed`, `newCDPSession`, `serviceWorkers`, `backgroundPages`, `setStorageState`, `waitForEvent`, `[Symbol.asyncDispose]`, `event:page`, `event:console`, `event:dialog`, `event:request`, `event:response`, `event:requestfinished`, `event:requestfailed`, `event:weberror`, `event:serviceworker`, `event:download`, `event:pageclose`, `event:pageload`, `event:framenavigated`, `event:frameattached`, `event:framedetached`, `event:dialogclosed`, `routeFromHAR`, `routeWebSocket`, `removeAllListeners`, `event:backgroundpage`, `event:close`
-- **CDPSession:** `send`, `event:T`, `detach`, `event:close`
-- **WebError:** `error`, `page`, `location`
-- **BrowserContextOptions:** `acceptDownloads`, `bypassCSP`, `contrast`, `forcedColors`, `deviceScaleFactor`, `geolocation`, `hasTouch`, `httpCredentials`, `ignoreHTTPSErrors`, `isMobile`, `javaScriptEnabled`, `locale`, `locateOnlyVisible`, `offline`, `permissions`, `proxy`, `recordHar`, `recordVideo`, `screen`, `serviceWorkers`, `userAgent`, `clientCertificates`, `logger`
 - **Video:** `path`, `saveAs`, `delete`
-- **DeviceDescriptor:** `spread`
-- **Browser:** `contexts`, `isConnected`, `version`, `browserType`, `newBrowserCDPSession`, `event:context`, `startTracing`, `stopTracing`, `close`, `event:disconnected`, `removeAllListeners`, `bind`, `unbind`, `[Symbol.asyncDispose]`
-- **BrowserType:** `launch`, `launchPersistentContext`, `launchServer`, `connect`, `name`, `executablePath`
-- **LaunchOptions:** `args`, `headless`, `timeout`, `slowMo`, `chromiumSandbox`, `env`, `downloadsPath`, `ignoreDefaultArgs`, `channel`, `proxy`, `tracesDir`, `artifactsDir`, `handleSIGINT`, `handleSIGTERM`, `handleSIGHUP`, `logger`
-- **(export):** `firefox`, `webkit`, `_electron`, `_android`, `selectors`, `errors`, `mergeExpects`, `mergeTests`
-- **Tracing:** `start`, `stop`, `startChunk`, `stopChunk`, `group`, `groupEnd`, `startHar`, `stopHar`
-- **Credentials:** `install`, `create`, `get`, `delete`
-- **Debugger:** `pausedDetails`, `requestPause`, `resume`, `next`, `runTo`, `event:pausedstatechanged`
-- **APIRequestContext:** `opt:signal`, `[Symbol.asyncDispose]`, `cookies`, `addCookies`, `clearCookies`, `tracing`, `cookie-sharing`
+- **Frame:** `click`, `dblclick`, `hover`, `tap`, `check`, `uncheck`, `setChecked`, `fill`, `focus`, `press`, `type`, `selectOption`, `setInputFiles`, `dispatchEvent`, `getAttribute`, `innerHTML`, `innerText`, `textContent`, `inputValue`, `isChecked`, `isDisabled`, `isEditable`, `isEnabled`, `isHidden`, `isVisible`, `dragAndDrop`, `getByAltText`, `getByLabel`, `getByPlaceholder`, `getByTitle`, `getByText`, `getByTestId`, `getByRole`, `frameLocator`, `locator`, `goto`, `setContent`, `content`, `title`, `url`, `evaluateHandle`, `addScriptTag`, `addStyleTag`, `waitForFunction`, `waitForLoadState`, `waitForURL`, `waitForNavigation`, `waitForSelector`, `waitForTimeout`, `$`, `$$`, `$eval`, `$$eval`, `frameElement`
+- **ElementHandle:** `click`, `dblclick`, `hover`, `tap`, `check`, `uncheck`, `setChecked`, `fill`, `focus`, `press`, `type`, `selectOption`, `setInputFiles`, `dispatchEvent`, `getAttribute`, `innerHTML`, `innerText`, `textContent`, `inputValue`, `isChecked`, `isDisabled`, `isEditable`, `isEnabled`, `isHidden`, `isVisible`, `screenshot`, `boundingBox`, `scrollIntoViewIfNeeded`, `selectText`, `$`, `$$`, `$eval`, `$$eval`, `waitForSelector`, `waitForElementState`, `contentFrame`, `ownerFrame`
+- **JSHandle:** `evaluateHandle`, `jsonValue`, `asElement`, `getProperty`, `getProperties`, `[Symbol.asyncDispose]`
+- **WebSocket:** `url`, `isClosed`, `event:framereceived`, `event:framesent`, `event:close`, `event:socketerror`, `waitForEvent`
+- **WebSocketRoute:** `send`, `onMessage`, `close`, `url`, `protocols`, `onClose`, `connectToServer`, `[Symbol.asyncDispose]`
+- **APIRequestContext:** `opt:signal`, `[Symbol.asyncDispose]`, `cookies`, `addCookies`, `clearCookies`, `tracing`
 - **APIResponse:** `[Symbol.asyncDispose]`, `serverAddr`, `securityDetails`, `timing`
 - **Request:** `allHeaders`, `headersArray`, `headerValue`, `postDataBuffer`, `frame`, `response`, `existingResponse`, `failure`, `serviceWorker`, `sizes`, `timing`, `redirectedFrom`, `redirectedTo`
 - **Response:** `allHeaders`, `headersArray`, `headerValues`, `finished`, `frame`, `request`, `fromServiceWorker`, `serverAddr`, `securityDetails`, `httpVersion`
-- **GenericAssertions:** `toContainEqual`, `toThrowError`, `resolves`, `rejects`
-- **AsymmetricMatchers:** `any`, `anything`, `arrayOf`, `closeTo`, `objectContaining`, `stringMatching`, `not`
-- **Expect:** `soft`, `message`, `extend`, `configure`
-- **LocatorAssertions:** `toBeInViewport`, `toContainClass`, `toHaveAccessibleDescription`, `toHaveAccessibleErrorMessage`, `toHaveAccessibleName`, `toHaveId`, `toHaveJSProperty`, `toHaveRole`, `toHaveValues`, `failure-message`, `toHaveScreenshot`
+- **BrowserContext:** `exposeFunction`, `exposeBinding`, `newCDPSession`, `serviceWorkers`, `backgroundPages`, `waitForEvent`, `event:page`, `event:console`, `event:dialog`, `event:request`, `event:response`, `event:requestfinished`, `event:requestfailed`, `event:weberror`, `event:serviceworker`, `event:download`, `event:pageclose`, `event:pageload`, `event:framenavigated`, `event:frameattached`, `event:framedetached`, `event:dialogclosed`, `routeFromHAR`, `routeWebSocket`
+- **CDPSession:** `send`, `event:T`, `detach`, `event:close`
+- **WebError:** `error`, `page`, `location`
+- **BrowserContextOptions:** `acceptDownloads`, `bypassCSP`, `contrast`, `forcedColors`, `locateOnlyVisible`, `proxy`, `recordHar`, `recordVideo`, `serviceWorkers`, `clientCertificates`, `logger`
+- **Browser:** `contexts`, `isConnected`, `version`, `browserType`, `newBrowserCDPSession`, `event:context`, `startTracing`, `stopTracing`, `close`, `event:disconnected`, `removeAllListeners`, `bind`, `unbind`, `[Symbol.asyncDispose]`
+- **BrowserType:** `launch`, `launchPersistentContext`, `launchServer`, `connect`, `name`, `executablePath`
+- **LaunchOptions:** `args`, `headless`, `timeout`, `slowMo`, `chromiumSandbox`, `env`, `downloadsPath`, `ignoreDefaultArgs`, `channel`, `proxy`, `tracesDir`, `artifactsDir`, `handleSIGINT`, `handleSIGTERM`, `handleSIGHUP`, `logger`
+- **(export):** `firefox`, `webkit`, `_electron`, `_android`, `selectors`, `errors`, `mergeTests`
+- **Tracing:** `start`, `stop`, `startChunk`, `stopChunk`, `group`, `groupEnd`, `startHar`, `stopHar`
+- **Credentials:** `install`, `create`, `get`, `delete`
+- **Debugger:** `pausedDetails`, `requestPause`, `resume`, `next`, `runTo`, `event:pausedstatechanged`
+- **BrowserServer:** `event:close`, `close`, `kill`, `process`, `wsEndpoint`, `[Symbol.asyncDispose]`
+- **ConnectOverCDPOptions:** `headers`, `slowMo`, `isLocal`, `noDefaults`, `artifactsDir`
+- **LocatorAssertions:** `toContainClass`, `toHaveAccessibleDescription`, `toHaveAccessibleErrorMessage`, `toHaveAccessibleName`, `toHaveId`, `toHaveJSProperty`, `toHaveRole`, `toHaveValues`, `failure-message`, `toHaveScreenshot`
 - **PageAssertions:** `toMatchAriaSnapshot`, `toHaveScreenshot`
 - **APIResponseAssertions:** `toBeOK`
+- **SnapshotAssertions:** `toMatchSnapshot`
 - **TestType:** `fixme`, `fail`, `slow`, `abort`, `info`, `expect`, `describe.fixme`, `describe.serial`, `describe.parallel`
 - **TestInfo:** `line`, `column`, `fn`, `repeatEachIndex`, `status`, `expectedStatus`, `annotations`, `attachments`, `errors`, `tags`, `locks`, `testId`, `duration`, `config`, `project`, `snapshotDir`, `outputDir`, `snapshotSuffix`, `snapshotPath`, `error`, `outputPath`, `attach`, `setTimeout`, `skip`, `fixme`, `fail`, `slow`
 - **TestStepInfo:** `annotations`, `attach`, `skip`, `titlePath`
 - **WorkerInfo:** `project`, `config`
-- **SnapshotAssertions:** `toMatchSnapshot`
 - **Fixture:** `playwright`
-- **UseOption:** `contrast`, `forcedColors`, `deviceScaleFactor`, `locale`, `userAgent`, `permissions`, `hasTouch`, `bypassCSP`, `ignoreHTTPSErrors`, `screen`, `contextOptions`, `acceptDownloads`, `serviceWorkers`, `clientCertificates`, `locateOnlyVisible`, `channel`, `browserName`, `reuseContext`, `launchOptions`, `proxy`, `httpCredentials`, `offline`, `javaScriptEnabled`, `testIdAttribute`, `connectOptions`, `screenshot`, `trace`, `video`, `navigationTimeout`, `geolocation`, `actionTimeout`
+- **Isolation:** `worker-restart-after-failure`
+- **UseOption:** `contrast`, `forcedColors`, `bypassCSP`, `acceptDownloads`, `serviceWorkers`, `clientCertificates`, `locateOnlyVisible`, `browserName`, `reuseContext`, `proxy`, `testIdAttribute`, `connectOptions`, `screenshot`, `trace`, `video`, `actionTimeout`
 - **TestConfig:** `repeatEach`, `maxFailures`, `globalSetup`, `globalTeardown`, `metadata`, `name`, `outputDir`, `preserveOutput`, `quiet`, `reportSlowTests`, `globalTimeout`, `respectGitIgnore`, `retryStrategy`, `snapshotDir`, `snapshotPathTemplate`, `tag`, `updateSnapshots`, `updateSourceMethod`, `ignoreSnapshots`, `failOnFlakyTests`, `captureGitInfo`, `build`, `reporter`, `tsconfig`, `shard`
-- **TestProject:** `dependencies`, `teardown`, `repeatEach`, `metadata`, `outputDir`, `snapshotDir`, `snapshotPathTemplate`, `ignoreSnapshots`, `respectGitIgnore`, `workers`, `webServer`, `default`
+- **TestProject:** `dependencies`, `teardown`, `repeatEach`, `metadata`, `outputDir`, `snapshotDir`, `snapshotPathTemplate`, `ignoreSnapshots`, `respectGitIgnore`, `workers`, `webServer`
+- **Loader:** `cjs-require`, `ts-decorators`, `json-import`, `jsx-type-module-js`
 - **CLI:** `--grep-invert`, `--retries`, `--list`, `--max-failures`, `-x`, `--repeat-each`, `--forbid-only`, `--fully-parallel`, `--pass-with-no-tests`, `--shard`, `--global-timeout`, `--quiet`, `--output`, `--no-deps`, `--update-snapshots`, `--ignore-snapshots`, `--trace`, `--tsconfig`, `--fail-on-flaky-tests`, `--browser`, `--shuffle`, `--test-list`, `--only-changed`, `--last-failed`, `file-filter`, `file:line`, `--reporter`
 - **Reporter:** `onBegin`, `onTestBegin`, `onTestEnd`, `onStepBegin`, `onStepEnd`, `onStdOut`, `onStdErr`, `onEnd`, `onExit`, `printsToStdio`, `preprocess`, `onError`
-- **Loader:** `cjs-require`, `ts-decorators`, `json-import`, `jsx-type-module-js`
-- **Isolation:** `unhandled-rejection`, `exit`, `worker-restart-after-failure`
-- **BrowserServer:** `event:close`, `close`, `kill`, `process`, `wsEndpoint`, `[Symbol.asyncDispose]`
 - **Suite:** `allTests`, `entries`, `project`, `titlePath`
 - **TestCase:** `ok`, `outcome`, `titlePath`
 - **TestRun:** `exclude`, `fail`, `fixme`, `mode`, `skip`, `skipSharding`
 - **TestStep:** `titlePath`
-- **ExpectMatcherUtils:** `matcherHint`, `printDiffOrStringify`, `printExpected`, `printReceived`, `printWithType`, `diff`, `stringify`
-- **ConnectOverCDPOptions:** `headers`, `slowMo`, `isLocal`, `noDefaults`, `artifactsDir`
 
-### Partial (89)
+### Partial (82)
 
-| API | What does not work |
+| API | Failed checks |
 |---|---|
-| `Locator.click` | failed checks: trial, force, scroll, signal |
-| `Locator.dblclick` | failed checks: trial, force, scroll, signal |
-| `Locator.hover` | failed checks: force, scroll, signal |
-| `Locator.check` | failed checks: trial, signal |
-| `Locator.uncheck` | failed checks: trial, signal |
-| `Locator.fill` | failed checks: signal |
-| `Locator.focus` | failed checks: signal |
-| `Locator.press` | failed checks: delay, signal |
-| `Locator.type` | failed checks: delay, signal |
-| `Locator.selectOption` | failed checks: handle, signal |
-| `Locator.setInputFiles` | failed checks: signal |
-| `Locator.dispatchEvent` | failed checks: signal |
-| `Locator.getAttribute` | failed checks: signal |
-| `Locator.innerHTML` | failed checks: signal |
-| `Locator.innerText` | failed checks: signal |
-| `Locator.textContent` | failed checks: signal |
-| `Locator.inputValue` | failed checks: signal |
-| `Locator.filter` | failed checks: has, hasNot, hasNotText, visible |
-| `Locator.locator` | failed checks: locator-arg, has, hasText, options |
-| `Locator.getByTestId` | failed checks: regex |
-| `Locator.getByRole` | failed checks: checked, disabled, expanded, includeHidden, level, pressed, selected, description |
-| `Page.click` | always strict: throws when the selector matches more than one element, where Playwright uses the first. failed checks: trial, force, scroll, signal |
-| `Page.dblclick` | always strict: throws when the selector matches more than one element, where Playwright uses the first. failed checks: trial, force, scroll, signal |
-| `Page.hover` | always strict: throws when the selector matches more than one element, where Playwright uses the first. failed checks: force, scroll, signal |
-| `Page.check` | always strict: throws when the selector matches more than one element, where Playwright uses the first. failed checks: trial, signal |
-| `Page.uncheck` | always strict: throws when the selector matches more than one element, where Playwright uses the first. failed checks: trial, signal |
-| `Page.fill` | always strict: throws when the selector matches more than one element, where Playwright uses the first. failed checks: signal |
-| `Page.focus` | always strict: throws when the selector matches more than one element, where Playwright uses the first. failed checks: signal |
-| `Page.press` | always strict: throws when the selector matches more than one element, where Playwright uses the first. failed checks: delay, signal |
-| `Page.type` | always strict: throws when the selector matches more than one element, where Playwright uses the first. failed checks: delay, signal |
-| `Page.selectOption` | always strict: throws when the selector matches more than one element, where Playwright uses the first. failed checks: signal |
-| `Page.setInputFiles` | always strict: throws when the selector matches more than one element, where Playwright uses the first. failed checks: signal |
-| `Page.dispatchEvent` | always strict: throws when the selector matches more than one element, where Playwright uses the first. failed checks: signal |
-| `Page.getAttribute` | always strict: throws when the selector matches more than one element, where Playwright uses the first. failed checks: signal |
-| `Page.innerText` | always strict: throws when the selector matches more than one element, where Playwright uses the first. failed checks: signal |
-| `Page.textContent` | always strict: throws when the selector matches more than one element, where Playwright uses the first. failed checks: signal |
-| `Page.inputValue` | always strict: throws when the selector matches more than one element, where Playwright uses the first. failed checks: signal |
-| `Page.getByTestId` | failed checks: regex |
-| `Page.getByRole` | failed checks: checked, disabled, expanded, includeHidden, level, pressed, selected, description |
-| `Page.locator` | failed checks: options |
-| `Page.goto` | failed checks: referer |
-| `Page.evaluate` | failed checks: base, handle-arg |
-| `Page.waitForFunction` | failed checks: base |
-| `Page.waitForURL` | RegExp and function work; a string is compared exactly, so globs such as **/b time out |
-| `Page.emulateMedia` | failed checks: forcedColors, contrast |
-| `Page.screenshot` | works with a path and fullPage; throws with no arguments; clip, mask, style, type ignored or broken |
-| `Page.event:download` | page.waitForEvent() works; page.on() never fires |
-| `Page.event:filechooser` | page.waitForEvent() works; page.on() never fires |
-| `FrameLocator.getByTestId` | failed checks: regex |
-| `FrameLocator.getByRole` | failed checks: checked, disabled, expanded, includeHidden, level, pressed, selected, description |
-| `FrameLocator.locator` | failed checks: options |
-| `Keyboard.down` | key names work, physical codes such as KeyA throw |
-| `JSHandle.evaluate` | handle comes only from page.addStyleTag() |
-| `JSHandle.dispose` | handle comes only from page.addStyleTag() |
-| `BrowserContext.clearCookies` | read from source, not run: clears by name, domain and path; probe setup needs addCookies |
-| `BrowserContext.close` | closes its pages; no close event |
-| `BrowserContext.storageState` | cookies and localStorage work; indexedDB is not captured |
-| `BrowserContextOptions.strictSelectors` | always strict, even when the option is off |
-| `APIRequestContext.fetch` | failed checks: request |
-| `APIRequest.newContext` | failed checks: userAgent, httpCredentials, proxy |
-| `Request.url` | works on route.request(); page never emits request events |
-| `Request.method` | works on route.request(); page never emits request events |
-| `Request.headers` | works on route.request(); page never emits request events |
-| `Request.postData` | works on route.request(); page never emits request events |
-| `Request.postDataJSON` | works on route.request(); page never emits request events |
-| `Request.resourceType` | works on route.request(); page never emits request events |
-| `Request.isNavigationRequest` | works on route.request(); page never emits request events |
-| `Route.fulfill` | failed checks: path |
-| `GenericAssertions.toContain` | failed checks: set |
-| `Expect.poll` | failed checks: intervals |
-| `LocatorAssertions.toBeChecked` | failed checks: checked-false, indeterminate |
-| `LocatorAssertions.toBeEnabled` | failed checks: enabled-false |
-| `LocatorAssertions.toBeVisible` | failed checks: visible-false |
-| `LocatorAssertions.toContainText` | failed checks: ignoreCase, useInnerText |
-| `LocatorAssertions.toHaveAttribute` | failed checks: presence, ignoreCase |
-| `LocatorAssertions.toHaveCSS` | failed checks: pseudo |
-| `LocatorAssertions.toHaveText` | failed checks: ignoreCase, useInnerText |
-| `LocatorAssertions.toMatchAriaSnapshot` | failed checks: name-file |
-| `PageAssertions.toHaveURL` | failed checks: predicate, ignoreCase |
-| `TestType.()` | options or tag objects throw |
-| `TestType.skip` | options or tag objects throw |
-| `TestType.step` | failed checks: stepInfo-timeout, skip |
-| `TestType.extend` | failed checks: override-storageState |
-| `TestType.describe` | options or tag objects throw |
-| `Fixture.context` | fixture exists, but most of its methods are missing |
-| `Fixture.browser` | fixture exists, but most of its methods are missing |
-| `UseOption.isMobile` | the fixture value is right; the page is not emulated as mobile |
-| `TestProject.name` | selects projects and labels results; testInfo.project is missing |
-| `CLI.--workers` | failed checks: base |
+| `Locator.click` | force, scroll, signal |
+| `Locator.dblclick` | force, scroll, signal |
+| `Locator.hover` | force, scroll, signal |
+| `Locator.check` | signal |
+| `Locator.uncheck` | signal |
+| `Locator.fill` | signal |
+| `Locator.focus` | signal |
+| `Locator.press` | delay, signal |
+| `Locator.type` | delay, signal |
+| `Locator.selectOption` | handle, signal |
+| `Locator.setInputFiles` | signal |
+| `Locator.dispatchEvent` | signal |
+| `Locator.getAttribute` | signal |
+| `Locator.innerHTML` | signal |
+| `Locator.innerText` | signal |
+| `Locator.textContent` | signal |
+| `Locator.inputValue` | signal |
+| `Locator.filter` | has, hasNot, hasNotText, visible |
+| `Locator.locator` | has, hasText, locator-arg, options |
+| `Locator.getByTestId` | regex |
+| `Locator.getByRole` | checked, description, disabled, expanded, includeHidden, pressed, selected |
+| `FrameLocator.getByTestId` | regex |
+| `FrameLocator.getByRole` | checked, description, disabled, expanded, includeHidden, pressed, selected |
+| `FrameLocator.locator` | options |
+| `Page.click` | force, scroll, signal |
+| `Page.dblclick` | force, scroll, signal |
+| `Page.hover` | force, scroll, signal |
+| `Page.check` | signal |
+| `Page.uncheck` | signal |
+| `Page.fill` | signal |
+| `Page.focus` | signal |
+| `Page.press` | delay, signal |
+| `Page.type` | delay, signal |
+| `Page.selectOption` | signal |
+| `Page.setInputFiles` | signal |
+| `Page.dispatchEvent` | signal |
+| `Page.getAttribute` | signal |
+| `Page.innerText` | signal |
+| `Page.textContent` | signal |
+| `Page.inputValue` | signal |
+| `Page.getByTestId` | regex |
+| `Page.getByRole` | checked, description, disabled, expanded, includeHidden, pressed, selected |
+| `Page.locator` | options |
+| `Page.goto` | referer |
+| `Page.evaluate` | basic use, handle-arg |
+| `Page.waitForFunction` | basic use |
+| `Page.waitForURL` | basic use |
+| `Page.emulateMedia` | contrast, forcedColors |
+| `Page.screenshot` | basic use, animations, clip, mask, omitBackground, path-type, style |
+| `Page.event:download` | basic use |
+| `Page.event:filechooser` | basic use |
+| `Keyboard.down` | basic use |
+| `Frame.evaluate` | basic use, handle-arg |
+| `JSHandle.evaluate` | basic use |
+| `JSHandle.dispose` | basic use |
+| `APIRequestContext.fetch` | request |
+| `APIRequest.newContext` | proxy |
+| `Request.url` | basic use |
+| `Request.method` | basic use |
+| `Request.headers` | basic use |
+| `Request.postData` | basic use |
+| `Request.postDataJSON` | basic use |
+| `Request.resourceType` | basic use |
+| `Request.isNavigationRequest` | basic use |
+| `Route.fulfill` | path |
+| `LocatorAssertions.toBeChecked` | checked-false, indeterminate |
+| `LocatorAssertions.toBeEnabled` | enabled-false |
+| `LocatorAssertions.toBeVisible` | visible-false |
+| `LocatorAssertions.toContainText` | ignoreCase, useInnerText |
+| `LocatorAssertions.toHaveAttribute` | ignoreCase, presence |
+| `LocatorAssertions.toHaveCSS` | pseudo |
+| `LocatorAssertions.toHaveText` | ignoreCase, useInnerText |
+| `LocatorAssertions.toMatchAriaSnapshot` | name-file |
+| `PageAssertions.toHaveURL` | ignoreCase, predicate |
+| `TestType.()` | details |
+| `TestType.skip` | details |
+| `TestType.step` | skip, stepInfo-timeout |
+| `TestType.extend` | override-storageState |
+| `TestType.describe` | anonymous, details |
+| `Fixture.browser` | basic use |
+| `TestProject.name` | basic use |
+| `CLI.--workers` | basic use |
 
-### Supported (272)
-
-- **SelectorEngine (also):** `css-has-text`
+### Supported (361)
 
 - **Locator:** `isVisible`, `boundingBox`, `scrollIntoViewIfNeeded`, `count`, `all`, `allTextContents`, `first`, `last`, `nth`, `or`, `pressSequentially`, `evaluate`, `evaluateAll`, `waitFor`, `contentFrame`, `frameLocator`, `getByLabel`, `getByPlaceholder`, `getByText`
-- **Page:** `isVisible`, `getByLabel`, `getByPlaceholder`, `getByText`, `frameLocator`, `setContent`, `content`, `title`, `url`, `addStyleTag`, `waitForLoadState`, `waitForTimeout`, `goBack`, `goForward`, `reload`, `context`, `mainFrame`, `isClosed`, `close`, `bringToFront`, `viewportSize`, `setViewportSize`, `addInitScript`, `waitForResponse`, `waitForEvent`, `event:close`, `event:console`, `event:crash`, `event:domcontentloaded`, `event:load`, `event:dialog`, `event:framenavigated`, `event:pageerror`, `event:response`, `once`, `off`, `removeListener`, `removeAllListeners`, `request`, `route`, `unroute`, `unrouteAll`
 - **FrameLocator:** `getByLabel`, `getByPlaceholder`, `getByText`, `frameLocator`, `first`, `last`, `nth`, `owner`
-- **SelectorEngine:** `css`, `css-text`, `css-text-is`, `css-has`, `css-is`, `text`, `text-quoted`, `comma`
+- **SelectorEngine:** `css`, `css-has-text`, `css-text`, `css-text-is`, `css-has`, `css-is`, `text`, `text-quoted`, `comma`
+- **Page:** `isVisible`, `getByLabel`, `getByPlaceholder`, `getByText`, `frameLocator`, `setContent`, `content`, `title`, `url`, `addStyleTag`, `waitForLoadState`, `waitForTimeout`, `goBack`, `goForward`, `reload`, `context`, `mainFrame`, `frames`, `isClosed`, `close`, `bringToFront`, `viewportSize`, `setViewportSize`, `addInitScript`, `setDefaultTimeout`, `setDefaultNavigationTimeout`, `setExtraHTTPHeaders`, `waitForResponse`, `waitForEvent`, `event:close`, `event:console`, `event:crash`, `event:domcontentloaded`, `event:load`, `event:dialog`, `event:framenavigated`, `event:pageerror`, `event:response`, `once`, `off`, `removeListener`, `removeAllListeners`, `[Symbol.asyncDispose]`, `request`, `route`, `unroute`, `unrouteAll`
 - **Keyboard:** `press`, `type`, `insertText`, `up`
 - **Mouse:** `click`, `dblclick`, `move`, `down`, `up`, `wheel`
 - **Dialog:** `accept`, `dismiss`, `message`, `type`, `defaultValue`, `auto-dismiss`
@@ -272,28 +289,33 @@ The stock Playwright output for the page tests was not kept. The 512 passes can 
 - **Download:** `path`, `saveAs`, `suggestedFilename`, `url`, `page`, `failure`
 - **FileChooser:** `setFiles`, `isMultiple`, `page`
 - **Clock:** `install`, `fastForward`, `runFor`, `pauseAt`, `resume`, `setFixedTime`, `setSystemTime`
-- **BrowserContext:** `grantPermissions`, `setOffline`, `addInitScript`, `newPage`, `browser`, `route`, `unroute`, `unrouteAll`
-- **BrowserContextOptions:** `baseURL`, `colorScheme`, `reducedMotion`, `extraHTTPHeaders`, `storageState`, `timezoneId`, `viewport`
-- **devices:** `catalog`
-- **Browser:** `newContext`, `newPage`
-- **BrowserType:** `connectOverCDP`
-- **(export):** `request`
-- **APIRequestContext:** `get`, `post`, `put`, `patch`, `delete`, `head`, `opt:data`, `opt:form`, `opt:multipart`, `opt:params`, `opt:headers`, `opt:failOnStatusCode`, `opt:maxRedirects`, `opt:timeout`, `opt:ignoreHTTPSErrors`, `opt:maxRetries`, `storageState`, `dispose`
+- **Frame:** `name`, `parentFrame`, `childFrames`, `page`, `isDetached`
+- **APIRequestContext:** `get`, `post`, `put`, `patch`, `delete`, `head`, `opt:data`, `opt:form`, `opt:multipart`, `opt:params`, `opt:headers`, `opt:failOnStatusCode`, `opt:maxRedirects`, `opt:timeout`, `opt:ignoreHTTPSErrors`, `opt:maxRetries`, `storageState`, `dispose`, `cookie-sharing`
 - **APIResponse:** `json`, `text`, `body`, `headers`, `headersArray`, `ok`, `status`, `statusText`, `url`, `dispose`
 - **Response:** `url`, `status`, `statusText`, `ok`, `headers`, `headerValue`, `body`, `text`, `json`
 - **Route:** `abort`, `continue`, `fallback`, `request`, `fetch`
-- **GenericAssertions:** `toBe`, `toBeCloseTo`, `toBeDefined`, `toBeFalsy`, `toBeGreaterThan`, `toBeGreaterThanOrEqual`, `toBeInstanceOf`, `toBeLessThan`, `toBeLessThanOrEqual`, `toBeNaN`, `toBeNull`, `toBeTruthy`, `toBeUndefined`, `toEqual`, `toHaveLength`, `toHaveProperty`, `toMatch`, `toMatchObject`, `toStrictEqual`, `toThrow`
-- **AsymmetricMatchers:** `arrayContaining`, `stringContaining`
-- **Expect:** `toPass`
-- **LocatorAssertions:** `toBeAttached`, `toBeDisabled`, `toBeEditable`, `toBeEmpty`, `toBeFocused`, `toBeHidden`, `toHaveClass`, `toHaveCount`, `toHaveValue`
+- **BrowserContext:** `addCookies`, `cookies`, `clearCookies`, `grantPermissions`, `clearPermissions`, `setGeolocation`, `setOffline`, `setExtraHTTPHeaders`, `setHTTPCredentials`, `setDefaultTimeout`, `setDefaultNavigationTimeout`, `addInitScript`, `newPage`, `pages`, `browser`, `close`, `isClosed`, `storageState`, `setStorageState`, `[Symbol.asyncDispose]`, `route`, `unroute`, `unrouteAll`, `removeAllListeners`, `event:backgroundpage`, `event:close`
+- **BrowserContextOptions:** `baseURL`, `colorScheme`, `reducedMotion`, `deviceScaleFactor`, `extraHTTPHeaders`, `geolocation`, `hasTouch`, `httpCredentials`, `ignoreHTTPSErrors`, `isMobile`, `javaScriptEnabled`, `locale`, `offline`, `permissions`, `screen`, `storageState`, `strictSelectors`, `timezoneId`, `userAgent`, `viewport`
+- **DeviceDescriptor:** `spread`
+- **devices:** `catalog`
+- **Browser:** `newContext`, `newPage`
+- **BrowserType:** `connectOverCDP`
+- **(export):** `request`, `mergeExpects`
+- **GenericAssertions:** `toBe`, `toBeCloseTo`, `toBeDefined`, `toBeFalsy`, `toBeGreaterThan`, `toBeGreaterThanOrEqual`, `toBeInstanceOf`, `toBeLessThan`, `toBeLessThanOrEqual`, `toBeNaN`, `toBeNull`, `toBeTruthy`, `toBeUndefined`, `toContain`, `toContainEqual`, `toEqual`, `toHaveLength`, `toHaveProperty`, `toMatch`, `toMatchObject`, `toStrictEqual`, `toThrow`, `toThrowError`, `resolves`, `rejects`
+- **AsymmetricMatchers:** `any`, `anything`, `arrayContaining`, `arrayOf`, `closeTo`, `objectContaining`, `stringContaining`, `stringMatching`, `not`
+- **Expect:** `soft`, `message`, `poll`, `extend`, `configure`, `toPass`
+- **LocatorAssertions:** `toBeAttached`, `toBeDisabled`, `toBeEditable`, `toBeEmpty`, `toBeFocused`, `toBeHidden`, `toBeInViewport`, `toHaveClass`, `toHaveCount`, `toHaveValue`
 - **PageAssertions:** `toHaveTitle`
+- **ExpectMatcherUtils:** `matcherHint`, `printDiffOrStringify`, `printExpected`, `printReceived`, `printWithType`, `diff`, `stringify`
 - **TestType:** `only`, `setTimeout`, `beforeAll`, `beforeEach`, `afterEach`, `afterAll`, `use`, `describe.skip`, `describe.only`, `describe.configure`
 - **TestInfo:** `title`, `titlePath`, `file`, `workerIndex`, `retry`, `parallelIndex`, `timeout`
 - **WorkerInfo:** `workerIndex`, `parallelIndex`
-- **Fixture:** `page`, `browserName`, `request`
-- **UseOption:** `viewport`, `reducedMotion`, `colorScheme`, `timezoneId`, `headless`, `defaultBrowserType`, `storageState`, `extraHTTPHeaders`, `baseURL`
+- **Fixture:** `page`, `context`, `browserName`, `request`
+- **Isolation:** `unhandled-rejection`, `exit`, `timeout-pending-action`, `leaked-context`
+- **UseOption:** `viewport`, `reducedMotion`, `colorScheme`, `deviceScaleFactor`, `locale`, `timezoneId`, `userAgent`, `permissions`, `hasTouch`, `ignoreHTTPSErrors`, `screen`, `contextOptions`, `headless`, `channel`, `defaultBrowserType`, `isMobile`, `launchOptions`, `storageState`, `extraHTTPHeaders`, `baseURL`, `httpCredentials`, `offline`, `javaScriptEnabled`, `navigationTimeout`, `geolocation`
 - **TestConfig:** `grep`, `grepInvert`, `timeout`, `retries`, `workers`, `fullyParallel`, `forbidOnly`, `expect`, `testMatch`, `testIgnore`, `testDir`, `webServer`
-- **TestProject:** `use`, `retries`, `timeout`, `fullyParallel`, `testIgnore`, `testMatch`, `testDir`, `expect`, `grep`, `grepInvert`
-- **CLI:** `--grep`, `--timeout`, `--project`
+- **TestProject:** `use`, `retries`, `timeout`, `fullyParallel`, `testIgnore`, `testMatch`, `testDir`, `expect`, `grep`, `grepInvert`, `default`
 - **Loader:** `ts-extensionless`, `ts-index-dir`, `ts-param-props`, `namespace-enum`, `type-import`, `import-playwright`
-- **Isolation:** `timeout-pending-action`, `leaked-context`
+- **CLI:** `--grep`, `--timeout`, `--project`
+
+<!-- apis:end -->

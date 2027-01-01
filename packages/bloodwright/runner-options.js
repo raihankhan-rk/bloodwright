@@ -5,24 +5,22 @@ const isDefault = (value, fallback) => value === undefined || value === fallback
   || Array.isArray(fallback) && Array.isArray(value) && !value.length;
 
 const shared = { repeatEach: 1, respectGitIgnore: false };
-// Browser context options that have no effect yet, under `use`, `use.contextOptions` and browser.newContext().
-const context = { clientCertificates: [], proxy: undefined };
-const contextOutput = { logger: undefined, recordHar: undefined, recordVideo: undefined };
+// Browser context options that have no effect yet, under `use.contextOptions` and browser.newContext().
+const context = { recordVideo: undefined };
 const errors = {
-  use: { ...context, browserName: 'chromium', connectOptions: undefined, defaultBrowserType: 'chromium' },
-  launch: { proxy: undefined, slowMo: 0 },
+  use: { browserName: 'chromium', connectOptions: undefined, defaultBrowserType: 'chromium' },
+  launch: {},
   config: { ...shared, build: undefined, failOnFlakyTests: false, globalSetup: undefined, globalTeardown: undefined, globalTimeout: 0,
     maxFailures: 0, retryStrategy: undefined, shard: null, tag: [], tsconfig: undefined },
   project: { ...shared, dependencies: [], teardown: undefined, webServer: undefined, workers: undefined },
   expect: { toMatchAriaSnapshot: undefined },
   webServer: { ignoreHTTPSErrors: false, wait: undefined },
 };
-const artifacts = { ignoreSnapshots: false, metadata: undefined, outputDir: undefined, snapshotDir: undefined, snapshotPathTemplate: undefined };
+const artifacts = { ignoreSnapshots: false };
 const warnings = {
   use: { screenshot: 'off', trace: 'off', video: 'off' },
-  launch: { artifactsDir: undefined, downloadsPath: undefined, handleSIGHUP: undefined, handleSIGINT: undefined, handleSIGTERM: undefined,
-    logger: undefined, tracesDir: undefined },
-  config: { ...artifacts, captureGitInfo: undefined, name: undefined, preserveOutput: undefined, quiet: false,
+  launch: { tracesDir: undefined },
+  config: { ...artifacts, captureGitInfo: undefined, preserveOutput: undefined, quiet: false,
     reporter: undefined, reportSlowTests: null, updateSnapshots: undefined, updateSourceMethod: undefined },
   project: artifacts,
   expect: { toHaveScreenshot: undefined, toMatchSnapshot: undefined },
@@ -41,7 +39,14 @@ export function launchSettings({ channel, launchOptions = {} } = {}) {
   return channel === undefined ? picked : { ...picked, channel };
 }
 
+/** What `launchOptions` changes in every context of that browser. */
+export function launchContext({ artifactsDir, downloadsPath = artifactsDir, logger, proxy, slowMo } = {}) {
+  return defined({ downloadsPath, logger, proxy, slowMo });
+}
+
 export const defined = (options = {}) => Object.fromEntries(Object.entries(options).filter(([, value]) => value !== undefined));
+
+export const defaultLocale = 'en-US';
 
 /** Merges config `use` with each suite's. As in Playwright, undefined in a suite restores the config value. */
 export function mergeUse(config = {}, suites = []) {
@@ -51,7 +56,7 @@ export function mergeUse(config = {}, suites = []) {
     else if (config[key] !== undefined) merged[key] = config[key];
     else delete merged[key];
   }
-  return { ...merged.contextOptions, ...merged };
+  return { locale: defaultLocale, ...merged.contextOptions, ...merged };
 }
 
 /** The timeouts of a context that a test creates. Actions and navigation have separate ones, as in Playwright Test. */
@@ -74,17 +79,27 @@ export function checkChoices(options = {}) {
 }
 
 export function checkContextOptions(options) {
-  const failed = unsupported({ ...context, ...contextOutput }, options, '');
+  const failed = unsupported(context, options, '');
   if (failed.length) throw new Error('Unsupported browser context options: ' + failed.join(', '));
   checkChoices(options);
 }
 
-const configOnly = { launchOptions: undefined, channel: undefined };
 const warned = new Set();
+
+/** Checks the launchOptions of `test.use()`, and warns for ones that only change output. */
+export function checkFileLaunchOptions(launchOptions) {
+  if (typeof launchOptions !== 'object' || launchOptions === null || Array.isArray(launchOptions)) {
+    throw new TypeError('launchOptions must be an object');
+  }
+  for (const key of unsupported(warnings.launch, launchOptions, '')) {
+    if (!warned.has(key)) console.warn('bloodwright test ignores this test.use() launch option: ' + key);
+    warned.add(key);
+  }
+}
 
 /** Whether `test.use()` can go on without a known option it cannot apply. Undefined when the option is not one of those. */
 export function canIgnoreUse(key, value) {
-  const table = [errors.use, configOnly, warnings.use].find(table => Object.hasOwn(table, key));
+  const table = [errors.use, warnings.use].find(table => Object.hasOwn(table, key));
   if (!table) return;
   if (isDefault(value, table[key])) return true;
   if (table !== warnings.use) return false;
@@ -101,7 +116,7 @@ export function checkSettings(config, projects) {
     ...[config.webServer ?? []].flat().flatMap(server => unsupported(table.webServer, server, 'webServer.')),
     ...projects.flatMap(({ use }) => [
       ...unsupported(table.use, use, 'use.'),
-      ...unsupported({ ...context, ...contextOutput }, table === errors ? use?.contextOptions : undefined, 'use.contextOptions.'),
+      ...unsupported(context, table === errors ? use?.contextOptions : undefined, 'use.contextOptions.'),
       ...unsupported(table.launch, use?.launchOptions, 'use.launchOptions.'),
     ]),
     ...projects.flatMap(project => [

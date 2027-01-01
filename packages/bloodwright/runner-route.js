@@ -116,6 +116,11 @@ export function findCredentials(credentials, url) {
   return [credentials ?? []].flat().find(entry => !entry.origin || entry.origin.toLowerCase() === origin);
 }
 
+const proxyCredentials = ({ proxy }) => proxy?.username ? { username: proxy.username, password: proxy.password ?? '' } : undefined;
+
+/** A route method for HAR files, which route the target of a recorded redirect too. */
+export const redirectNavigation = Symbol('redirectNavigation');
+
 export class PageRoutes {
   #enabled = false;
   #handlesAuth = false;
@@ -126,6 +131,7 @@ export class PageRoutes {
   #waiting = new Map();
   #continued = new Map();
   #preflights = new Set();
+  #rerouted = new Set();
   errors = [];
 
   constructor(page, context, send) {
@@ -140,7 +146,7 @@ export class PageRoutes {
     if (method === 'Fetch.requestPaused') {
       const { requestId, networkId, redirectedRequestId, request } = params;
       const continued = this.#continued.get(networkId);
-      if (redirectedRequestId || continued) return void this.#resume(params, continued);
+      if (!this.#rerouted.delete(networkId) && (redirectedRequestId || continued)) return void this.#resume(params, continued);
       this.#pending.add(requestId);
       if (!networkId || this.#announced(params)) void this.dispatch(params);
       else {
@@ -162,6 +168,7 @@ export class PageRoutes {
     } else if (method === 'Network.loadingFinished' || method === 'Network.loadingFailed') {
       this.#continued.delete(params.requestId);
       this.#preflights.delete(params.requestId);
+      this.#rerouted.delete(params.requestId);
     }
   };
 
@@ -179,7 +186,7 @@ export class PageRoutes {
   }
 
   async #authenticate({ requestId, request, authChallenge }) {
-    const credentials = authChallenge.source === 'Proxy' ? undefined : findCredentials(this.page.options.httpCredentials, request.url);
+    const credentials = authChallenge.source === 'Proxy' ? proxyCredentials(this.page.options) : findCredentials(this.page.options.httpCredentials, request.url);
     const answer = this.#answered.has(requestId) ? { response: 'CancelAuth' }
       : credentials ? { response: 'ProvideCredentials', username: credentials.username, password: credentials.password }
         : { response: 'Default' };
@@ -190,7 +197,7 @@ export class PageRoutes {
   update() {
     const operation = this.#updating.then(async () => {
       if (this.page.isClosed()) return;
-      const handlesAuth = Boolean([this.page.options.httpCredentials ?? []].flat().length);
+      const handlesAuth = Boolean([this.page.options.httpCredentials ?? []].flat().length || proxyCredentials(this.page.options));
       const enabled = handlesAuth
         || Boolean(this.routes.entries.length || this.context?.entries.length || this.#pending.size);
       if (enabled === this.#enabled && handlesAuth === this.#handlesAuth) return;
@@ -300,6 +307,10 @@ export class PageRoutes {
           },
           continue: handle(async options => { proceed(options); await next(); }),
           fallback: handle(async options => { proceed(options); await dispatchNext(); }),
+          [redirectNavigation]: handle(async location => {
+            this.#rerouted.add(networkId);
+            await finish('Fetch.fulfillRequest', { responseCode: 302, responseHeaders: [{ name: 'location', value: location }] });
+          }),
           abort: handle(async (code = 'failed') => {
             if (!Object.hasOwn(errorReasons, code)) throw new Error('Unknown error code: ' + code);
             await finish('Fetch.failRequest', { errorReason: errorReasons[code] });

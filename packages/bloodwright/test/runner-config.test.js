@@ -97,7 +97,7 @@ test('use, context and launch options without an effect are rejected, or warn wh
   for (const [key, value] of Object.entries(rejected)) {
     assert.throws(() => check({ [key]: value }), new RegExp('settings: use\\.' + key + '\\.'));
   }
-  assert.throws(() => check({ contextOptions: { recordHar: { path: 'a.har' } } }), /settings: use\.contextOptions\.recordHar\./);
+  assert.throws(() => check({ contextOptions: { recordVideo: { dir: 'a' } } }), /settings: use\.contextOptions\.recordVideo\./);
   assert.throws(() => checkContextOptions({ recordVideo: { dir: 'a' } }), /Unsupported browser context options: recordVideo/);
   assert.deepEqual(check({ browserName: 'chromium', actionTimeout: 0, trace: 'off', acceptDownloads: true, contextOptions: { bypassCSP: false } }), []);
   assert.deepEqual(check({ trace: 'on', screenshot: 'on', launchOptions: { tracesDir: 'a' } }), ['use.screenshot', 'use.trace', 'use.launchOptions.tracesDir']);

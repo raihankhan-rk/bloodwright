@@ -4,11 +4,10 @@
 const isDefault = (value, fallback) => value === undefined || value === fallback
   || Array.isArray(fallback) && Array.isArray(value) && !value.length;
 
-// Browser context options that have no effect yet, under `use`, `use.contextOptions` and browser.newContext().
-const context = {};
-const contextOutput = { recordHar: undefined, recordVideo: undefined };
+// Browser context options that have no effect yet, under `use.contextOptions` and browser.newContext().
+const context = { recordVideo: undefined };
 const errors = {
-  use: { ...context, browserName: 'chromium', connectOptions: undefined, defaultBrowserType: 'chromium' },
+  use: { browserName: 'chromium', connectOptions: undefined, defaultBrowserType: 'chromium' },
   launch: {},
   config: { build: undefined, tsconfig: undefined },
   project: {},
@@ -44,6 +43,8 @@ export function launchContext({ artifactsDir, downloadsPath = artifactsDir, logg
 
 export const defined = (options = {}) => Object.fromEntries(Object.entries(options).filter(([, value]) => value !== undefined));
 
+export const defaultLocale = 'en-US';
+
 /** Merges config `use` with each suite's. As in Playwright, undefined in a suite restores the config value. */
 export function mergeUse(config = {}, suites = []) {
   const merged = defined(config);
@@ -52,7 +53,7 @@ export function mergeUse(config = {}, suites = []) {
     else if (config[key] !== undefined) merged[key] = config[key];
     else delete merged[key];
   }
-  return { ...merged.contextOptions, ...merged };
+  return { locale: defaultLocale, ...merged.contextOptions, ...merged };
 }
 
 /** The timeouts of a context that a test creates. Actions and navigation have separate ones, as in Playwright Test. */
@@ -75,7 +76,7 @@ export function checkChoices(options = {}) {
 }
 
 export function checkContextOptions(options) {
-  const failed = unsupported({ ...context, ...contextOutput }, options, '');
+  const failed = unsupported(context, options, '');
   if (failed.length) throw new Error('Unsupported browser context options: ' + failed.join(', '));
   checkChoices(options);
 }
@@ -112,7 +113,7 @@ export function checkSettings(config, projects) {
     ...[config.webServer ?? []].flat().flatMap(server => unsupported(table.webServer, server, 'webServer.')),
     ...projects.flatMap(({ use }) => [
       ...unsupported(table.use, use, 'use.'),
-      ...unsupported({ ...context, ...contextOutput }, table === errors ? use?.contextOptions : undefined, 'use.contextOptions.'),
+      ...unsupported(context, table === errors ? use?.contextOptions : undefined, 'use.contextOptions.'),
       ...unsupported(table.launch, use?.launchOptions, 'use.launchOptions.'),
     ]),
     ...projects.flatMap(project => [

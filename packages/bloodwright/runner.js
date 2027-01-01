@@ -656,14 +656,14 @@ function checkGeolocation(value) {
 }
 
 // A recycled page keeps its emulation, so a context with one of these gets a page of its own.
-const ownPageOptions = ['storageState', 'extraHTTPHeaders', 'geolocation', 'permissions', 'locale', 'httpCredentials', 'proxy'];
+const ownPageOptions = ['storageState', 'extraHTTPHeaders', 'geolocation', 'permissions', 'httpCredentials', 'proxy'];
 const canRecycleOptions = options => ownPageOptions.every(key => options[key] === undefined) && options.javaScriptEnabled !== false
-  && !options.clientCertificates?.length && !options.ignoreHTTPSErrors && !options.offline && !options.bypassCSP && options.serviceWorkers !== 'block';
+  && !options.clientCertificates?.length && !options.recordHar && !options.ignoreHTTPSErrors && !options.offline && !options.bypassCSP && options.serviceWorkers !== 'block';
 
 function sameEmulationOptions(a = {}, b = {}) {
   const va = a.viewport, vb = b.viewport;
   const sameVp = (va === vb) || (Boolean(va && vb) && va.width === vb.width && va.height === vb.height);
-  return sameVp && a.colorScheme === b.colorScheme && a.reducedMotion === b.reducedMotion && a.timezoneId === b.timezoneId
+  return sameVp && a.colorScheme === b.colorScheme && a.reducedMotion === b.reducedMotion && a.timezoneId === b.timezoneId && a.locale === b.locale
     && a.contrast === b.contrast && a.forcedColors === b.forcedColors
     && a.userAgent === b.userAgent && Boolean(a.isMobile) === Boolean(b.isMobile) && Boolean(a.hasTouch) === Boolean(b.hasTouch)
     && (a.deviceScaleFactor ?? 1) === (b.deviceScaleFactor ?? 1)
@@ -675,7 +675,9 @@ async function createRunnerContext(client, browserValue, settings, activeDownloa
 } = {}) {
   let geolocation = checkGeolocation(settings.geolocation);
   const { frameId } = slot ? await slot.ready : {};
-  // Loaded on demand, because few suites use certificates and every worker would pay for the import.
+  // Certificates and HAR files load on demand, because few suites use them and every worker would pay for the import.
+  const { checkRecordHar } = settings.recordHar ? await import('./runner-har.js') : {};
+  checkRecordHar?.(settings.recordHar);
   const { certificateProxy, loadCertificates } = settings.clientCertificates ? await import('./runner-certificates.js') : {};
   const certificates = settings.certificates = await loadCertificates?.(settings.clientCertificates);
   const tunnel = certificates && await certificateProxy({ contexts: certificates, ignoreHTTPSErrors: settings.ignoreHTTPSErrors, proxy: settings.proxy });
@@ -686,6 +688,12 @@ async function createRunnerContext(client, browserValue, settings, activeDownloa
   const getScope = () => runtime.getStore();
   const pages = new Set();
   const livePages = () => [...pages].filter(page => !page.isClosed());
+  let recordings;
+  const loadRecordings = async () => {
+    const { HarRecordings } = await import('./runner-har.js');
+    return recordings ??= new HarRecordings(livePages, client, settings.baseURL);
+  };
+  if (settings.recordHar) await (await loadRecordings()).start(settings.recordHar);
   const webSocketRoutes = new WebSocketRoutes(settings.baseURL);
   const routes = new Routes(settings.baseURL, () => Promise.all(livePages().map(page => page.routing.update())));
   const downloads = new DownloadStore(client, browserContextId, livePages, settings);
@@ -724,6 +732,7 @@ async function createRunnerContext(client, browserValue, settings, activeDownloa
     });
   }
   const applySettings = page => Promise.all([
+    ...recordings?.addPage(page) ?? [],
     ...[...scripts].map(script => script.install(page)),
     ...(offline === undefined ? [] : [page.setOffline(offline)]),
     ...(geolocation ? [page.setGeolocation(geolocation)] : []),
@@ -841,6 +850,17 @@ async function createRunnerContext(client, browserValue, settings, activeDownloa
     route: (...args) => { touched = true; return routes.route(...args); },
     unroute: (...args) => { touched = true; return routes.unroute(...args); },
     unrouteAll: () => { touched = true; return routes.unrouteAll(); },
+    async routeFromHAR(path, options = {}) {
+      assertOpen();
+      touched = true;
+      if (options.update) await (await loadRecordings()).update(path, options);
+      else await routes.route(options.url ?? '**/*', await (await import('./runner-har-router.js')).harHandler(path, options));
+    },
+    recordHar: async (path, options, page) => (await loadRecordings()).update(path, options, page),
+    tracing: {
+      startHar: async (path, options) => { assertOpen(); touched = true; return (await loadRecordings()).startHar(path, options); },
+      stopHar: async () => (await loadRecordings()).stopHar(),
+    },
     async clearPermissions() {
       assertOpen();
       const operation = granting.then(async () => {
@@ -901,12 +921,15 @@ async function createRunnerContext(client, browserValue, settings, activeDownloa
       closeReason ??= reason;
       return closing ??= (async () => {
         await requestContext?.dispose();
+        let harError;
+        if (!isDisconnected?.()) await recordings?.saveAll().catch(error => { harError = error; });
         for (const page of pages) {
           page.closeReason ??= reason;
           page.dispose();
         }
         try {
           if (!isDisconnected?.()) await client.send('Target.disposeBrowserContext', { browserContextId });
+          if (harError) throw harError;
         } finally {
           targets.unwatch(browserContextId);
           activeDownloads.delete(downloads);

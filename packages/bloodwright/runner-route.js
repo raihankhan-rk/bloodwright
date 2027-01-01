@@ -118,6 +118,9 @@ export function findCredentials(credentials, url) {
 
 const proxyCredentials = ({ proxy }) => proxy?.username ? { username: proxy.username, password: proxy.password ?? '' } : undefined;
 
+/** A route method for HAR files, which route the target of a recorded redirect too. */
+export const redirectNavigation = Symbol('redirectNavigation');
+
 export class PageRoutes {
   #enabled = false;
   #handlesAuth = false;
@@ -128,6 +131,7 @@ export class PageRoutes {
   #waiting = new Map();
   #continued = new Map();
   #preflights = new Set();
+  #rerouted = new Set();
   errors = [];
 
   constructor(page, context, send) {
@@ -142,7 +146,7 @@ export class PageRoutes {
     if (method === 'Fetch.requestPaused') {
       const { requestId, networkId, redirectedRequestId, request } = params;
       const continued = this.#continued.get(networkId);
-      if (redirectedRequestId || continued) return void this.#resume(params, continued);
+      if (!this.#rerouted.delete(networkId) && (redirectedRequestId || continued)) return void this.#resume(params, continued);
       this.#pending.add(requestId);
       if (!networkId || this.#announced(params)) void this.dispatch(params);
       else {
@@ -164,6 +168,7 @@ export class PageRoutes {
     } else if (method === 'Network.loadingFinished' || method === 'Network.loadingFailed') {
       this.#continued.delete(params.requestId);
       this.#preflights.delete(params.requestId);
+      this.#rerouted.delete(params.requestId);
     }
   };
 
@@ -302,6 +307,10 @@ export class PageRoutes {
           },
           continue: handle(async options => { proceed(options); await next(); }),
           fallback: handle(async options => { proceed(options); await dispatchNext(); }),
+          [redirectNavigation]: handle(async location => {
+            this.#rerouted.add(networkId);
+            await finish('Fetch.fulfillRequest', { responseCode: 302, responseHeaders: [{ name: 'location', value: location }] });
+          }),
           abort: handle(async (code = 'failed') => {
             if (!Object.hasOwn(errorReasons, code)) throw new Error('Unknown error code: ' + code);
             await finish('Fetch.failRequest', { errorReason: errorReasons[code] });

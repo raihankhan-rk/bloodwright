@@ -91,3 +91,28 @@ export function readElement(element, { expression, name, pseudo, useInnerText, c
     }
   }
 }
+
+/** The parts of the role rules that plain HTML controls need. The full rules are slow to install in a page. */
+export function plainRoles(needsRoles) {
+  const checkedInput = node => {
+    if (!node.matches('input[type=checkbox i], input[type=radio i]')) throw needsRoles;
+    return node.checked;
+  };
+  return {
+    getCheckedWithoutMixed: checkedInput,
+    getCheckedAllowMixed: node => node.matches('input') && node.indeterminate ? 'mixed' : checkedInput(node),
+    getReadonly(node) {
+      if (!node.matches('input, textarea, select')) throw needsRoles;
+      return node.hasAttribute('readonly');
+    },
+    getAriaDisabled(node) {
+      for (let item = node; item; item = item.parentElement ?? item.getRootNode().host) {
+        if (item.hasAttribute('aria-disabled')) throw needsRoles;
+      }
+      if (!node.matches('button, input, select, textarea, option, optgroup')) return false;
+      if (node.hasAttribute('disabled') || node.matches('optgroup[disabled] option')) return true;
+      const fieldset = node.closest('fieldset[disabled]');
+      return Boolean(fieldset && !fieldset.querySelector(':scope > legend')?.contains(node));
+    },
+  };
+}

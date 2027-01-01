@@ -10,7 +10,7 @@ import { operationTimeout } from './launcher.js';
 import { closedMessage, manageListeners, TimeoutError, waitForEvent } from './runner-events.js';
 import { globUrlMatcher, PageRoutes } from './runner-route.js';
 import { userAgentMetadata } from './runner-emulation.js';
-import { readElement } from './runner-read-element.js';
+import { plainRoles, readElement } from './runner-read-element.js';
 import { Clock } from './runner-clock.js';
 import { enginesSource, parseSelector, visitAllSelectorParts } from './playwright-selectors.js';
 import { PageMessages } from './runner-messages.js';
@@ -321,7 +321,7 @@ export async function poll(probe, timeout, message, signal, strict = false) {
   throw new TimeoutError(typeof message === 'function' ? message() : message);
 }
 
-async function inspect({ selectors, operation, value, remaining, previous, motionEv, readKey, position, frame, engineCount, roleRules, readElement }) {
+async function inspect({ selectors, operation, value, remaining, previous, motionEv, readKey, position, frame, engineCount, roleRules, readElement, plainRoles }) {
   const normalize = text => String(text ?? '').replace(/\s+/g, ' ').trim();
   const match = (text, query) => {
     text = normalize(text);
@@ -570,7 +570,15 @@ async function inspect({ selectors, operation, value, remaining, previous, motio
     return nodes.map(el => value.useInnerText ? el.innerText : assertionText(el));
   }
   if (operation === 'expect') {
-    return nodes.length ? readElement(nodes.length > 1 ? nodes : nodes[0], value, { roles: roleRules, visible, textOf: assertionText }) : { count: 0 };
+    if (!nodes.length) return { count: 0 };
+    const needsRoles = Symbol('needs roles');
+    try {
+      return readElement(nodes.length > 1 ? nodes : nodes[0], value,
+        { roles: roleRules ?? plainRoles(needsRoles), visible, textOf: assertionText });
+    } catch (error) {
+      if (error !== needsRoles) throw error;
+      return { needsRoles: true };
+    }
   }
   if (operation === 'state') return { count: nodes.length, visible: nodes.length === 1 && visible(nodes[0]) };
   if (operation === 'element') return nodes.length === 1 ? nodes[0] : nodes.length;
@@ -1288,8 +1296,8 @@ export function checkHeaders(headers) {
 
 /** The inspector, with the role rules that only some assertions need. */
 export const inspectorSource = roleRules => `(() => {
-  const inspect = ${inspect}, readElement = ${readElement}, roleRules = ${roleRules};
-  const run = args => inspect({ ...args, roleRules, readElement });
+  const inspect = ${inspect}, readElement = ${readElement}, plainRoles = ${plainRoles}, roleRules = ${roleRules};
+  const run = args => inspect({ ...args, roleRules, readElement, plainRoles });
   return Object.defineProperty(run, 'engines', { set(engines) { inspect.engines = engines; } });
 })()`;
 const inspectSource = inspectorSource();

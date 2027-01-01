@@ -20,10 +20,11 @@ async function emptyElementsObject(page) {
 }
 
 const frameHostMetaFn = `function (parentFrame) {
+  const skipped = el => !Element.prototype.checkVisibility.call(el);
   const visibleRect = el => {
     const style = el.ownerDocument.defaultView.getComputedStyle(el);
     const rect = el.getBoundingClientRect();
-    return style.visibility === 'visible' && rect.width > 0 && rect.height > 0;
+    return style.visibility === 'visible' && rect.width > 0 && rect.height > 0 && !skipped(el);
   };
   const isAriaHidden = el => {
     const view = el.ownerDocument.defaultView;
@@ -31,7 +32,7 @@ const frameHostMetaFn = `function (parentFrame) {
     for (let p = el; p; p = p.parentElement) {
       if (view.getComputedStyle(p).display === 'none') return true;
     }
-    return false;
+    return skipped(el);
   };
   const baseX = parentFrame ? parentFrame.offsetX : 0;
   const baseY = parentFrame ? parentFrame.offsetY : 0;
@@ -88,7 +89,18 @@ const hitTestAncestorFn = `function (x, y) {
       return { blocked: 'element outside the viewport' };
     }
   }
-  const hit = doc.elementFromPoint(px, py);
+  const isShadowRoot = node => node.nodeType === Node.DOCUMENT_FRAGMENT_NODE && node.host;
+  const elementAtPoint = (target, px, py) => {
+    const roots = [];
+    for (let root = target.getRootNode(); isShadowRoot(root); root = root.host.getRootNode()) roots.unshift(root);
+    let hit = doc.elementFromPoint(px, py);
+    for (const root of roots) {
+      if (hit !== root.host) break;
+      hit = root.elementsFromPoint(px, py)[0];
+    }
+    return hit;
+  };
+  const hit = elementAtPoint(this, px, py);
   if (hit !== this) {
     const target = hit ? '<' + hit.localName + '>' : 'no element';
     return { blocked: 'element covered by ' + target + ' at (' + px + ', ' + py + ')' };

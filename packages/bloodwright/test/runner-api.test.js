@@ -211,6 +211,30 @@ test('content that the browser skips is hidden, as in a closed details element',
   assert.match((await run(path, '--executable-path', executablePath)).stdout, /1 passed, 0 failed, 0 skipped/);
 });
 
+test('frames inside skipped containers such as closed details are hidden', live, async t => {
+  const path = await spec(t, `
+    import { expect, test } from '@playwright/test';
+    test('iframe inside closed details and content-visibility hidden', async ({ page }) => {
+      await page.setContent(
+        '<details><summary>More</summary><iframe id="details-frame" srcdoc="<button>FrameBtn</button>"></iframe></details>'
+        + '<div style="content-visibility:hidden"><iframe id="cv-frame" srcdoc="<a href=\\'#x\\'>CVLink</a>"></iframe></div>',
+      );
+      const detailsBtn = page.frameLocator('#details-frame').locator('button');
+      const cvLink = page.frameLocator('#cv-frame').locator('a');
+      await expect(detailsBtn).toBeHidden();
+      await expect(page.frameLocator('#details-frame').getByRole('button')).toHaveCount(0);
+      await expect(page.frameLocator('#details-frame').getByRole('button', { includeHidden: true })).toHaveCount(1);
+      await expect(cvLink).toBeHidden();
+      await expect(page.frameLocator('#cv-frame').getByRole('link')).toHaveCount(0);
+
+      await page.locator('summary').click();
+      await expect(detailsBtn).toBeVisible();
+      await expect(page.frameLocator('#details-frame').getByRole('button', { name: 'FrameBtn' })).toBeVisible();
+    });
+  `);
+  assert.match((await run(path, '--executable-path', executablePath)).stdout, /1 passed, 0 failed, 0 skipped/);
+});
+
 test('role locators use author-provided names for landmarks and dialogs', live, async t => {
   const path = await spec(t, `
     import { expect, test } from '@playwright/test';

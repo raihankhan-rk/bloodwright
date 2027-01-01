@@ -179,6 +179,12 @@ export class Screencast {
     }
   }
 
+  async trace(onFrame) {
+    const client = { onFrame, removed: Promise.withResolvers() };
+    await this.#add(client, {}, 80);
+    return once(() => this.#finish(client));
+  }
+
   async start(options = {}) {
     if (this.#manual) throw new Error('Screencast is already started');
     checkCastOptions(options);
@@ -213,7 +219,8 @@ export class Screencast {
     const client = this.#automatic;
     const automatic = client && this.#finish(client).then(
       () => client.finished.resolve(), error => { client.finished.reject(error); throw error; });
-    return this.#closing = Promise.allSettled([manual, automatic]).then(results => {
+    const traces = [...this.#clients].filter(client => client !== this.#automatic && client !== this.#manual);
+    return this.#closing = Promise.allSettled([manual, automatic, ...traces.map(client => this.#finish(client))]).then(results => {
       this.#page.off('protocol', this.#onProtocol);
       const error = results.find(result => result.status === 'rejected');
       if (error) throw error.reason;

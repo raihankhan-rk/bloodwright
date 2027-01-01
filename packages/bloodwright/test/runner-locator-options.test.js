@@ -53,6 +53,41 @@ test('locator, filter and getByRole options select what Playwright selects', liv
     await li.filter({ hasNotText: 'pie', has: page.getByRole('button') }).getByRole('button').click();
   });
 
+  test('text filters preserve whitespace for regular expressions', async ({ page }) => {
+    await page.setContent('<p id=spaced>  Apple   pie  </p><p id=plain>Apple pie</p><p id=empty></p>');
+    for (const [options, expected] of [
+      [{ hasText: /^  Apple   pie  $/ }, 'spaced'],
+      [{ hasText: /^Apple pie$/ }, 'plain'],
+      [{ hasNotText: /^  Apple   pie  $/ }, 'plain,empty'],
+      [{ hasText: /^$/ }, 'empty'],
+      [{ hasText: 'apple pie' }, 'spaced,plain'],
+      [{ hasNotText: 'apple pie' }, 'empty'],
+    ]) {
+      expect(await ids(page.locator('p').filter(options))).toBe(expected);
+      expect(await ids(page.locator('p', options))).toBe(expected);
+    }
+  });
+
+  test.describe('locateOnlyVisible', () => {
+    test.use({ locateOnlyVisible: true });
+    test('explicit visibility takes precedence over the default', async ({ page }) => {
+      await page.setContent('<ul><li id=a>Apple</li><li id=b hidden>Banana</li><li id=c hidden>Cherry</li></ul>');
+      const li = page.locator('li');
+      expect(await ids(li)).toBe('a');
+      expect(await ids(li.filter({ visible: true }))).toBe('a');
+      for (const hidden of [
+        li.filter({ visible: false }),
+        page.locator('li', { visible: false }),
+        page.locator('ul').locator('li', { visible: false }),
+        page.locator('li >> visible=false'),
+      ]) {
+        expect(await ids(hidden)).toBe('b,c');
+        expect(await ids(hidden.first())).toBe('b');
+        expect(await ids(hidden.nth(2))).toBe('');
+      }
+    });
+  });
+
   test('implicit roles and names', async ({ page }) => {
     await page.setContent('<details open><summary id=sum>More</summary><p id=p>text</p></details><strong id=strong>s</strong><em id=em>e</em>'
       + '<table><thead id=head><tr><th id=th scope=row>h</th></tr></thead></table><input type=password id=pw><input type=image id=img alt=Go>'

@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
+import { gzipSync } from 'node:zlib';
 import { PageRoutes } from '../runner-route.js';
 
 const exec = promisify(execFile);
@@ -151,6 +152,122 @@ test('fulfilled cross-origin fetches get default CORS headers without overriding
     });
   `);
   assert.match(stdout, /1 passed, 0 failed, 0 skipped/);
+});
+
+test('route.fetch replays a request and fulfills with decoded or modified responses', live, async t => {
+  const payload = JSON.stringify({ upstream: true });
+  const compressed = gzipSync(payload);
+  let resetAttempts = 0;
+  const server = createServer(async (req, res) => {
+    if (req.url === '/document') {
+      res.setHeader('set-cookie', 'session=from-browser; Path=/');
+      return res.end('document');
+    }
+    if (req.url === '/echo') {
+      const chunks = [];
+      for await (const chunk of req) chunks.push(chunk);
+      return res.end(JSON.stringify({
+        method: req.method, body: Buffer.concat(chunks).toString('hex'), length: req.headers['content-length'],
+        cookie: req.headers.cookie, context: req.headers['x-context'], custom: req.headers['x-custom'],
+      }));
+    }
+    if (req.url === '/redirect') {
+      res.writeHead(302, { Location: '/upstream' });
+      return res.end();
+    }
+    if (req.url === '/reset' && ++resetAttempts <= 2) {
+      req.socket.destroy();
+      return;
+    }
+    if (req.url === '/stall') return;
+    res.writeHead(202, {
+      'Content-Type': 'application/json', 'Content-Encoding': 'gzip', 'Content-Length': compressed.length,
+      'X-Upstream': 'original', 'X-Preserved': 'yes',
+      'Set-Cookie': ['first=1; Path=/', 'second=2; Path=/'],
+    });
+    return res.end(compressed);
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise(resolve => { server.close(resolve); server.closeAllConnections(); }));
+  const baseURL = 'http://127.0.0.1:' + server.address().port;
+  const { stdout } = await run(t, `
+    import assert from 'node:assert/strict';
+    test.use({ baseURL: ${JSON.stringify(baseURL)}, extraHTTPHeaders: { 'X-Context': 'shared' } });
+    test('response replay', async ({ page, context }) => {
+      await page.goto('/document');
+      assert.equal(page.request, context.request);
+      await page.route('/upstream', async route => {
+        const response = await route.fetch();
+        expect(await response.json()).toEqual({ upstream: true });
+        await route.fulfill({ response });
+        await assert.rejects(route.fetch(), { message: 'Route is already handled' });
+      }, { times: 1 });
+      const fetchResponse = path => page.evaluate(async path => {
+        const response = await fetch(path);
+        return [response.status, response.headers.get('x-upstream'), response.headers.get('x-preserved'),
+          response.headers.get('content-encoding'), response.headers.get('content-length'),
+          response.headers.get('content-type'), await response.text()];
+      }, path);
+      expect(await fetchResponse('/upstream')).toEqual([
+        202, 'original', 'yes', null, '${Buffer.byteLength(payload)}', 'application/json', ${JSON.stringify(payload)},
+      ]);
+      const cookies = await page.evaluate(() => document.cookie);
+      expect(cookies).toContain('first=1');
+      expect(cookies).toContain('second=2');
+      await page.route('/upstream', async route => {
+        const response = await route.fetch();
+        const json = { ...await response.json(), modified: true };
+        await response.dispose();
+        await route.fulfill({ response, status: 201, headers: { 'X-UPSTREAM': 'changed' }, json });
+      }, { times: 1 });
+      expect(await fetchResponse('/upstream')).toEqual([
+        201, 'changed', 'yes', null, '33', 'application/json', '{"upstream":true,"modified":true}',
+      ]);
+      await page.route('/upstream', async route => {
+        const response = await route.fetch();
+        await route.fulfill({ response, status: 203, body: '', contentType: 'text/plain' });
+      }, { times: 1 });
+      expect(await fetchResponse('/upstream')).toEqual([203, 'original', 'yes', null, '0', 'text/plain', '']);
+    });
+    test('request overrides, retries and nonterminal fetch', async ({ page }) => {
+      await page.goto('/document');
+      await page.route('/fetch', async route => {
+        const response = await route.fetch({ url: '/echo', method: 'PUT', headers: {
+          'X-Custom': 'override', 'Content-Length': '999', ':authority': 'ignored',
+        }, postData: new Uint8Array([0, 255, 128]) });
+        const { cookie, ...echo } = await response.json();
+        expect(cookie).toMatch(/(?:^|; )session=from-browser(?:;|$)/);
+        expect(echo).toEqual({
+          method: 'PUT', body: '00ff80', length: '3', context: 'shared', custom: 'override',
+        });
+        await route.fulfill({ response });
+      });
+      expect(await page.evaluate(async () => (await fetch('/fetch')).json().then(body => body.body))).toBe('00ff80');
+      await page.route('/echo', async route => route.fulfill({ response: await route.fetch() }));
+      await page.route('/echo', route => route.fallback({ postData: new Uint8Array([254, 253]) }), { times: 1 });
+      const replay = await page.evaluate(async () => {
+        const send = async () => (await fetch('/echo', { method: 'POST', body: new Uint8Array([255, 0, 128]) })).json();
+        return [await send(), await send()];
+      });
+      expect(replay.map(({ body, method, length }) => [body, method, length])).toEqual([
+        ['fefd', 'POST', '2'], ['ff0080', 'POST', '3'],
+      ]);
+      await page.route('/upstream', async route => {
+        const redirect = await route.fetch({ url: '/redirect', maxRedirects: 0 });
+        expect(redirect.status()).toBe(302);
+        await assert.rejects(route.fetch({ url: '/reset', maxRetries: 0 }), { code: 'ECONNRESET' });
+        await assert.rejects(route.fetch({ url: '/stall', timeout: 50 }), { name: 'AbortError' });
+        await route.continue();
+      });
+      expect(await page.evaluate(async () => (await fetch('/upstream')).json())).toEqual({ upstream: true });
+      await page.route('/retry', async route => {
+        await route.fulfill({ response: await route.fetch({ url: '/reset', maxRetries: 1 }) });
+      });
+      expect(await page.evaluate(async () => (await fetch('/retry')).json())).toEqual({ upstream: true });
+    });
+  `);
+  assert.match(stdout, /2 passed, 0 failed, 0 skipped/);
+  assert.equal(resetAttempts, 3);
 });
 
 test('route validation rejects invalid arguments and reports handler errors during teardown', live, async t => {

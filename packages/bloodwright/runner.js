@@ -15,7 +15,7 @@ import { APIRequestContext, createRequestContext, request } from './runner-reque
 import { applyStorageState, saveStorageState } from './runner-storage.js';
 import { assertions, loadConfig, projectOptions, startWebServers, workerCount } from './runner-config.js';
 
-export { ElementHandle, Locator, Page } from './runner-page.js';
+export { ElementHandle, FrameLocator, Locator, Page } from './runner-page.js';
 export { defineConfig } from './runner-config.js';
 export { devices } from './runner-devices.js';
 export { request };
@@ -126,7 +126,7 @@ function createTest(fixtures = new Map()) {
     for (const [key, value] of Object.entries(options)) {
       const optionKey = fixtures.get(key)?.optionKey;
       const isBuiltIn = ['viewport', 'baseURL', 'colorScheme', 'reducedMotion', 'storageState', 'extraHTTPHeaders',
-        'headless', 'timezoneId', 'isMobile', 'defaultBrowserType'].includes(key);
+        'headless', 'timezoneId', 'isMobile', 'defaultBrowserType', 'ignoreHTTPSErrors'].includes(key);
       if (!isBuiltIn && !optionKey) {
         throw new Error('Unsupported lightweight runner fixture option: ' + key);
       }

@@ -2,6 +2,8 @@ import type { Readable } from 'node:stream';
 import type { LaunchOptions } from './direct.js';
 
 interface Timed { timeout?: number }
+type WaitUntil = 'commit' | 'load' | 'domcontentloaded' | 'networkidle';
+interface NavigationOptions extends Timed { waitUntil?: WaitUntil }
 interface TextOptions { exact?: boolean }
 type Text = string | RegExp;
 type SelectOption = string | { value?: string; label?: string; index?: number };
@@ -19,10 +21,14 @@ interface Finders {
 
 type MouseButton = 'left' | 'right' | 'middle';
 interface MouseOptions { button?: MouseButton; clickCount?: number }
-interface LocatorPointerOptions extends Timed {
+interface ActionOptions extends Timed { signal?: AbortSignal }
+interface LocatorPointerOptions extends ActionOptions {
   modifiers?: readonly ('Alt' | 'Control' | 'ControlOrMeta' | 'Meta' | 'Shift')[];
   position?: { x: number; y: number };
   trial?: boolean;
+  /** Skips the checks that wait for the element to be ready. */
+  force?: boolean;
+  scroll?: 'auto' | 'none';
 }
 interface Mouse {
   move(x: number, y: number, options?: { steps?: number }): Promise<void>;
@@ -247,8 +253,31 @@ export interface Response extends ResponseMetadata {
   finished(): Promise<Error | null>;
 }
 
+/** A call that can be undone. */
+export interface Disposable {
+  dispose(): Promise<void>;
+  [Symbol.asyncDispose](): Promise<void>;
+}
+interface BindingSource { context: BrowserContext; page: Page; frame: Frame }
+interface Bindings {
+  exposeFunction(name: string, callback: Function): Promise<Disposable>;
+  exposeBinding(name: string, callback: (source: BindingSource, ...args: any[]) => any): Promise<Disposable>;
+}
+type ElementFor<Selector extends string> = Selector extends keyof HTMLElementTagNameMap ? HTMLElementTagNameMap[Selector] : HTMLElement | SVGElement;
+
 export interface Page extends EventSource<PageEvents>, ListenerRemoval {}
-export class Page implements Finders, AsyncDisposable {
+export class Page implements Finders, AsyncDisposable, Bindings {
+  exposeFunction: Bindings['exposeFunction'];
+  exposeBinding: Bindings['exposeBinding'];
+  addLocatorHandler(locator: Locator, handler: (locator: Locator) => Promise<any>, options?: { times?: number; noWaitAfter?: boolean }): Promise<void>;
+  removeLocatorHandler(locator: Locator): Promise<void>;
+  addScriptTag(options?: { url?: string; path?: string; content?: string; type?: string }): Promise<ElementHandle<HTMLScriptElement>>;
+  waitForNavigation(options?: NavigationOptions & { url?: string | RegExp | ((url: URL) => boolean); signal?: AbortSignal }): Promise<Response | null>;
+  waitForSelector<Selector extends string>(selector: Selector, options?: Timed & { state?: 'attached' | 'visible'; strict?: boolean }): Promise<ElementHandle<ElementFor<Selector>>>;
+  waitForSelector<Selector extends string>(selector: Selector, options: Timed & { state?: 'attached' | 'detached' | 'visible' | 'hidden'; strict?: boolean }): Promise<ElementHandle<ElementFor<Selector>> | null>;
+  waitForRequest(
+    urlOrPredicate: string | RegExp | ((request: Request) => boolean | Promise<boolean>), options?: Timed & { signal?: AbortSignal }
+  ): Promise<Request>;
   private constructor();
   [Symbol.asyncDispose](): Promise<void>;
   setDefaultTimeout(timeout: number): void;
@@ -277,14 +306,15 @@ export class Page implements Finders, AsyncDisposable {
   unrouteAll: Routing['unrouteAll'];
   emulateMedia(options?: {
     media?: 'screen' | 'print' | null; colorScheme?: ColorScheme; reducedMotion?: ReducedMotion;
+    forcedColors?: 'active' | 'none' | null; contrast?: 'no-preference' | 'more' | null;
   }): Promise<void>;
   viewportSize(): { width: number; height: number } | null;
   setViewportSize(size: { width: number; height: number }): Promise<void>;
-  addInitScript<Arg>(script: InitScript<Arg>, arg?: Arg): Promise<void>;
+  addInitScript<Arg>(script: InitScript<Arg>, arg?: Arg): Promise<Disposable>;
   waitForTimeout(timeout: number): Promise<void>;
   waitForResponse(
     urlOrPredicate: string | RegExp | ((response: Response) => boolean | Promise<boolean>),
-    options?: Timed
+    options?: Timed & { signal?: AbortSignal }
   ): Promise<Response>;
   waitForFunction: Frame['waitForFunction'];
   locator: Finders['locator'];
@@ -312,11 +342,12 @@ export class Page implements Finders, AsyncDisposable {
   getAttribute: SelectorAction<Locator['getAttribute']>;
   isVisible(selector: string, options?: Timed & { strict?: boolean }): Promise<boolean>;
   setContent(html: string, options?: Timed): Promise<void>;
-  goto(url: string, options?: Timed): Promise<Response | null>;
-  reload(options?: Timed): Promise<Response | null>;
+  goto(url: string, options?: NavigationOptions & { referer?: string }): Promise<Response | null>;
+  reload(options?: NavigationOptions): Promise<Response | null>;
+  goBack(options?: NavigationOptions): Promise<Response | null>;
+  goForward(options?: NavigationOptions): Promise<Response | null>;
   waitForLoadState(state?: 'load' | 'domcontentloaded' | 'networkidle', options?: Timed): Promise<void>;
-  waitForURL(url: string | RegExp | ((url: URL) => boolean),
-    options?: Timed & { waitUntil?: 'commit' | 'load' | 'domcontentloaded' | 'networkidle' }): Promise<void>;
+  waitForURL(url: string | RegExp | ((url: URL) => boolean), options?: NavigationOptions): Promise<void>;
   send<Result = Record<string, unknown>>(method: string, params?: Record<string, unknown>): Promise<Result>;
   title(): Promise<string>;
   url(): string;
@@ -420,41 +451,41 @@ export class Locator implements Finders {
   filter(options: { hasText: Text }): Locator;
   click(options?: LocatorPointerOptions & MouseOptions & { delay?: number }): Promise<void>;
   dblclick(options?: LocatorPointerOptions & { button?: MouseButton; delay?: number }): Promise<void>;
-  dispatchEvent(type: string, eventInit?: Record<string, unknown>, options?: Timed): Promise<void>;
+  dispatchEvent(type: string, eventInit?: Record<string, unknown>, options?: ActionOptions): Promise<void>;
   hover(options?: LocatorPointerOptions): Promise<void>;
-  focus(options?: Timed): Promise<void>;
-  boundingBox(options?: Timed): Promise<{ x: number; y: number; width: number; height: number } | null>;
-  scrollIntoViewIfNeeded(options?: Timed): Promise<void>;
+  focus(options?: ActionOptions): Promise<void>;
+  boundingBox(options?: ActionOptions): Promise<{ x: number; y: number; width: number; height: number } | null>;
+  scrollIntoViewIfNeeded(options?: ActionOptions): Promise<void>;
   evaluate<Result, Element = any>(fn: (element: Element) => Result): Promise<Awaited<Result>>;
   evaluate<Result, Arg, Element = any>(
-    fn: (element: Element, arg: Arg) => Result, arg: Arg, options?: Timed
+    fn: (element: Element, arg: Arg) => Result, arg: Arg, options?: ActionOptions
   ): Promise<Awaited<Result>>;
   evaluateHandle<Result, Element = any>(fn: (element: Element) => Result): Promise<HandleFor<Result>>;
   evaluateHandle<Result, Arg, Element = any>(
     fn: (element: Element, arg: Unboxed<Arg>) => Result, arg: Arg, options?: Timed
   ): Promise<HandleFor<Result>>;
-  elementHandle(options?: Timed): Promise<ElementHandle>;
+  elementHandle(options?: ActionOptions): Promise<ElementHandle>;
   elementHandles(): Promise<ElementHandle[]>;
   evaluateAll<Result, Element = any>(fn: (elements: Element[]) => Result): Promise<Awaited<Result>>;
   evaluateAll<Result, Arg, Element = any>(fn: (elements: Element[], arg: Arg) => Result, arg: Arg): Promise<Awaited<Result>>;
-  fill(value: string, options?: Timed): Promise<void>;
-  type(text: string, options?: Timed): Promise<void>;
-  pressSequentially(text: string, options?: Timed & { delay?: number }): Promise<void>;
-  press(key: string, options?: Timed): Promise<void>;
-  setInputFiles(files: string | readonly string[] | FilePayload | readonly FilePayload[], options?: Timed): Promise<void>;
+  fill(value: string, options?: ActionOptions & { force?: boolean }): Promise<void>;
+  type(text: string, options?: ActionOptions & { delay?: number }): Promise<void>;
+  pressSequentially(text: string, options?: ActionOptions & { delay?: number }): Promise<void>;
+  press(key: string, options?: ActionOptions & { delay?: number }): Promise<void>;
+  setInputFiles(files: string | readonly string[] | FilePayload | readonly FilePayload[], options?: ActionOptions): Promise<void>;
   check(options?: LocatorPointerOptions): Promise<void>;
   uncheck(options?: LocatorPointerOptions): Promise<void>;
-  selectOption(values: SelectOption | readonly SelectOption[], options?: Timed): Promise<string[]>;
-  textContent(options?: Timed): Promise<string | null>;
-  innerText(options?: Timed): Promise<string>;
-  innerHTML(options?: Timed): Promise<string>;
-  inputValue(options?: Timed): Promise<string>;
-  getAttribute(name: string, options?: Timed): Promise<string | null>;
+  selectOption(values: SelectOption | readonly SelectOption[], options?: ActionOptions & { force?: boolean }): Promise<string[]>;
+  textContent(options?: ActionOptions): Promise<string | null>;
+  innerText(options?: ActionOptions): Promise<string>;
+  innerHTML(options?: ActionOptions): Promise<string>;
+  inputValue(options?: ActionOptions): Promise<string>;
+  getAttribute(name: string, options?: ActionOptions): Promise<string | null>;
   count(): Promise<number>;
   all(): Promise<Locator[]>;
   allTextContents(): Promise<string[]>;
   isVisible(): Promise<boolean>;
-  waitFor(options?: Timed & { state?: 'attached' | 'detached' | 'hidden' | 'visible' }): Promise<void>;
+  waitFor(options?: ActionOptions & { state?: 'attached' | 'detached' | 'hidden' | 'visible' }): Promise<void>;
 }
 
 export class FrameLocator implements Finders {
@@ -768,7 +799,7 @@ export interface PlaywrightLibrary {
   selectors: typeof selectors;
   errors: { TimeoutError: new (message?: string) => Error };
 }
-export interface BrowserContext extends Routing, AsyncDisposable, EventSource<ContextEvents>, ListenerRemoval {
+export interface BrowserContext extends Bindings, Routing, AsyncDisposable, EventSource<ContextEvents>, ListenerRemoval {
   readonly request: APIRequestContext;
   browser(): Browser;
   newPage(): Promise<Page>;
@@ -785,7 +816,7 @@ export interface BrowserContext extends Routing, AsyncDisposable, EventSource<Co
   setOffline(offline: boolean): Promise<void>;
   setGeolocation(geolocation: Geolocation | null): Promise<void>;
   grantPermissions(permissions: readonly string[], options?: { origin?: string }): Promise<void>;
-  addInitScript<Arg>(script: InitScript<Arg>, arg?: Arg): Promise<void>;
+  addInitScript<Arg>(script: InitScript<Arg>, arg?: Arg): Promise<Disposable>;
   storageState(options?: { path?: string; indexedDB?: boolean; opfs?: boolean }): Promise<StorageState>;
   clearCookies(options?: { name?: Text; domain?: Text; path?: Text }): Promise<void>;
   close(options?: { reason?: string }): Promise<void>;

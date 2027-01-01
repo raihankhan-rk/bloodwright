@@ -11,10 +11,11 @@ import { isDeepStrictEqual } from 'node:util';
 import { MessageChannel } from 'node:worker_threads';
 import { launchDirect } from './direct.js';
 import { shareBrowser, sharedBrowserClient } from './shared-browser.js';
-import { operationTimeout } from './launcher.js';
+import { browserPath, operationTimeout } from './launcher.js';
 import { disposable, installBinding } from './runner-bindings.js';
 import { devices } from './runner-devices.js';
 import { cookieFilter, filterCookies, fromProtocolCookie, toProtocolCookie } from './runner-cookies.js';
+import { listenForClients } from './runner-browser-server.js';
 import { browserBase, connected } from './runner-browser.js';
 import { CDPSession } from './runner-cdp-session.js';
 import { Credentials } from './runner-credentials.js';
@@ -723,7 +724,7 @@ function sameEmulationOptions(a = {}, b = {}) {
 }
 
 async function createRunnerContext(client, browserValue, settings, activeDownloads, {
-  ownsPage, slot, onClosed, isDisconnected,
+  ownsPage, slot, existing, onClosed, isDisconnected,
 } = {}) {
   let geolocation = checkGeolocation(settings.geolocation);
   const { frameId } = slot ? await slot.ready : {};
@@ -733,7 +734,7 @@ async function createRunnerContext(client, browserValue, settings, activeDownloa
   const { certificateProxy, loadCertificates } = settings.clientCertificates ? await import('./runner-certificates.js') : {};
   const certificates = settings.certificates = await loadCertificates?.(settings.clientCertificates);
   const tunnel = certificates && await certificateProxy({ contexts: certificates, ignoreHTTPSErrors: settings.ignoreHTTPSErrors, proxy: settings.proxy });
-  const { browserContextId } = slot ?? await client.send('Target.createBrowserContext',
+  const { browserContextId } = slot ?? existing ?? await client.send('Target.createBrowserContext',
     { disposeOnDetach: true, ...tunnel?.params ?? contextProxyParams(settings.proxy) }).catch(error => { tunnel?.close(); throw error; });
   // The tunnel checks the server's certificate itself.
   const pageSettings = tunnel ? Object.create(settings, { ignoreHTTPSErrors: { value: true, enumerable: true } }) : settings;
@@ -767,6 +768,7 @@ async function createRunnerContext(client, browserValue, settings, activeDownloa
     pages.add(page);
     page.context = () => context;
     page.enableDownloads = () => {
+      if (settings.noDefaults) return;
       activeDownloads.add(downloads);
       return downloads.enable();
     };
@@ -985,6 +987,8 @@ async function createRunnerContext(client, browserValue, settings, activeDownloa
     },
     close({ reason } = {}) {
       closeReason ??= reason;
+      // As in Playwright, the browser's own context closes with the browser.
+      if (existing && !existing.closing) return browserValue.close({ reason });
       return closing ??= (async () => {
         await requestContext?.dispose();
         let harError;
@@ -994,7 +998,7 @@ async function createRunnerContext(client, browserValue, settings, activeDownloa
           page.dispose();
         }
         try {
-          if (!isDisconnected?.()) await client.send('Target.disposeBrowserContext', { browserContextId });
+          if (!existing && !isDisconnected?.()) await client.send('Target.disposeBrowserContext', { browserContextId });
           if (harError) throw harError;
         } finally {
           targets.unwatch(browserContextId);
@@ -1024,11 +1028,22 @@ async function createRunnerContext(client, browserValue, settings, activeDownloa
   });
   if (settings.logger) observeContext(context, settings);
   context.on('newListener', event => {
-    if (event !== 'download') return;
+    if (event !== 'download' || settings.noDefaults) return;
     touched = true;
     activeDownloads.add(downloads);
     void downloads.enable().catch(() => {});
   });
+  if (existing) {
+    await targets.ready;
+    const { targetInfos } = await client.send('Target.getTargets');
+    const open = targetInfos.filter(target => target.type === 'page' && target.browserContextId === browserContextId);
+    await Promise.all(open.map(async ({ targetId }) => {
+      await Page.open(client, { targetId, session: targets.session(targetId) }, pageSettings, getScope, routes, undefined, page => {
+        adopt(page);
+        return applySettings(page);
+      });
+    }));
+  }
   if (settings.storageState !== undefined || settings.permissions?.length) {
     try {
       if (settings.permissions?.length) await context.grantPermissions(settings.permissions);
@@ -1078,50 +1093,77 @@ const launchOptionNames = new Set(['args', 'artifactsDir', 'channel', 'chromiumS
 
 export const chromium = {
   name: () => 'chromium',
+  executablePath: () => browserPath(attachments.getStore()?.launchDefaults?.() ?? {}),
   /** Launches another browser. Options left out come from `use.launchOptions`, as in Playwright Test. */
   async launch(options = {}) {
-    const unknown = Object.keys(options).filter(key => !launchOptionNames.has(key));
-    if (unknown.length) throw new Error('Unsupported browser launch options: ' + unknown.join(', '));
-    const worker = attachments.getStore();
-    const settings = { ...worker?.launchDefaults?.(), ...defined(options) };
-    const signal = AbortSignal.any([runtime.getStore()?.signal, worker?.controller.signal].filter(Boolean));
-    const client = await launchDirect({ ...launchSettings({ launchOptions: settings }), engine: settings.engine, headless: settings.headless }, signal);
-    const baseTimeout = worker?.timeout === undefined ? 30_000 : worker.timeout && Math.max(worker.timeout, 30_000);
-    return attachedBrowser(logProtocol(client, settings.logger), baseTimeout, worker?.browsers, launchContext(settings));
+    if (options.userDataDir) {
+      throw new Error('userDataDir option is not supported in `browserType.launch`. Use `browserType.launchPersistentContext` instead');
+    }
+    if (options.port) throw new Error('Cannot specify a port without launching as a server.');
+    const { client, settings } = await launchClient(options);
+    return attachedBrowser(client, { launched: launchContext(settings) });
+  },
+  async launchPersistentContext(userDataDir, options = {}) {
+    if (options.port) throw new Error('Cannot specify a port without launching as a server.');
+    const entries = Object.entries(options);
+    const contextOptions = Object.fromEntries(entries.filter(([key]) => key === 'proxy' || !launchOptionNames.has(key)));
+    checkContextOptions(contextOptions);
+    const { client, settings } = await launchClient(Object.fromEntries(entries.filter(([key]) => launchOptionNames.has(key))),
+      { profile: userDataDir ? resolve(userDataDir) : undefined, startupPage: true });
+    const { proxy: _, ...launched } = launchContext(settings);
+    const { proxy: __, ...given } = contextOptions;
+    const browser = await attachedBrowser(client, { launched, ownContext: given });
+    return browser.contexts()[0];
+  },
+  async launchServer({ port, host, wsPath, ...options } = {}) {
+    const { client } = await launchClient(options);
+    const server = manageListeners(new EventEmitter());
+    const child = client.process;
+    const exited = new Promise(resolve => { child.once('exit', (code, signal) => { server.emit('close', code, signal); resolve(); }); });
+    const browsers = attachments.getStore()?.browsers;
+    let listening;
+    const close = async () => {
+      browsers?.delete(server);
+      await client.close();
+      await Promise.all([listening?.close(), exited]);
+    };
+    try {
+      listening = await listenForClients(client, { port, host, path: wsPath && (wsPath.startsWith('/') ? wsPath : '/' + wsPath) });
+    } catch (error) {
+      await close();
+      throw error;
+    }
+    browsers?.add(server);
+    return Object.assign(server, {
+      process: () => child,
+      wsEndpoint: () => listening.endpoint,
+      close,
+      async kill() {
+        child.kill('SIGKILL');
+        await close();
+      },
+      [Symbol.asyncDispose]: close,
+    });
+  },
+  /** Connects to a browser that `launchServer()` or `browser.bind()` shares. */
+  async connect(endpoint, options = {}) {
+    if (typeof endpoint !== 'string') ({ wsEndpoint: endpoint, ...options } = endpoint);
+    if (!endpoint) throw new Error('options.wsEndpoint is required');
+    const { headers, slowMo, timeout } = options;
+    const client = await openConnection(endpoint, { headers, timeout },
+      'chromium.connect() can only use a browser shared by bloodwright\'s launchServer() or browser.bind(). Playwright servers are not supported');
+    return attachedBrowser(client, { launched: defined({ slowMo }) });
   },
   async connectOverCDP(endpoint, options = {}) {
+    if (endpoint !== null && typeof endpoint === 'object') ({ wsEndpoint: endpoint = endpoint.endpointURL, ...options } = endpoint);
     if (typeof endpoint !== 'string' || !endpoint.trim()) throw new TypeError('Expected a CDP endpoint URL string');
-    if (options === null || typeof options !== 'object' || Array.isArray(options)
-      || Reflect.ownKeys(options).some(key => key !== 'timeout')) {
-      throw new TypeError('Unsupported CDP connection option. Only timeout is supported');
+    const unknown = options === null || typeof options !== 'object' ? [] : Reflect.ownKeys(options).filter(key => !connectOptionNames.has(key));
+    if (options === null || typeof options !== 'object' || Array.isArray(options) || unknown.length) {
+      throw new TypeError('Unsupported CDP connection option' + (unknown.length ? ': ' + unknown.map(String).join(', ') : ''));
     }
-    const timeout = operationTimeout(options.timeout);
-    if (!timeout) throw new TypeError('CDP connection timeout must be greater than zero');
-    const worker = attachments.getStore();
-    const baseTimeout = worker?.timeout === undefined ? 30_000 : worker.timeout && Math.max(worker.timeout, 30_000);
-    const clientTimeout = baseTimeout && Math.max(baseTimeout, timeout);
-    const deadline = AbortSignal.timeout(timeout);
-    const signal = AbortSignal.any([deadline, runtime.getStore()?.signal, worker?.controller.signal].filter(Boolean));
-    let client;
-    let probing = false;
-    const abort = () => { void client.close(); };
-    try {
-      client = await launchDirect({ cdpUrl: endpoint, timeout: clientTimeout }, signal);
-      signal.throwIfAborted();
-      signal.addEventListener('abort', abort, { once: true });
-      probing = true;
-      await client.send('Target.getBrowserContexts');
-      signal.throwIfAborted();
-    } catch (error) {
-      await client?.close();
-      if (deadline.aborted) throw new Error('CDP connection timed out after ' + timeout + ' ms');
-      signal.throwIfAborted();
-      if (probing) throw new Error('CDP endpoint did not respond as a browser-level connection');
-      throw error;
-    } finally {
-      signal.removeEventListener('abort', abort);
-    }
-    return await attachedBrowser(client, baseTimeout, worker?.browsers);
+    const { headers, slowMo, artifactsDir, isLocal, noDefaults } = options;
+    const client = await openConnection(endpoint, { headers, timeout: options.timeout }, 'CDP endpoint did not respond as a browser-level connection');
+    return attachedBrowser(client, { launched: defined({ slowMo, downloadsPath: artifactsDir, remoteFiles: !isLocal }), ownContext: { viewport: null, noDefaults } });
   },
 };
 
@@ -1132,7 +1174,57 @@ const unavailable = name => ({
 /** The value of the `playwright` fixture. */
 const playwright = { chromium, firefox: unavailable('firefox'), webkit: unavailable('webkit'), devices, request, selectors, errors };
 
-async function attachedBrowser(client, timeout, workerBrowsers, launched) {
+const connectOptionNames = new Set(['artifactsDir', 'headers', 'isLocal', 'noDefaults', 'slowMo', 'timeout']);
+
+function connectionTimeout() {
+  const timeout = attachments.getStore()?.timeout;
+  return timeout === undefined ? 30_000 : timeout && Math.max(timeout, 30_000);
+}
+
+async function launchClient(options, { profile, startupPage } = {}) {
+  const unknown = Object.keys(options).filter(key => !launchOptionNames.has(key));
+  if (unknown.length) throw new Error('Unsupported browser launch options: ' + unknown.join(', '));
+  const worker = attachments.getStore();
+  const settings = { ...worker?.launchDefaults?.(), ...defined(options) };
+  const signal = AbortSignal.any([runtime.getStore()?.signal, worker?.controller.signal].filter(Boolean));
+  const launch = { ...launchSettings({ launchOptions: settings }), engine: settings.engine, headless: settings.headless, ...defined({ profile }) };
+  if (startupPage) launch.args = [...launch.args ?? [], 'about:blank'];
+  return { client: logProtocol(await launchDirect(launch, signal), settings.logger), settings };
+}
+
+async function openConnection(endpoint, options, silent) {
+  const timeout = operationTimeout(options.timeout);
+  if (!timeout) throw new TypeError('CDP connection timeout must be greater than zero');
+  const baseTimeout = connectionTimeout();
+  const deadline = AbortSignal.timeout(timeout);
+  const signal = AbortSignal.any([deadline, runtime.getStore()?.signal, attachments.getStore()?.controller.signal].filter(Boolean));
+  let client;
+  let probing = false;
+  const abort = () => { void client.close(); };
+  try {
+    client = await launchDirect({ cdpUrl: endpoint, timeout: baseTimeout && Math.max(baseTimeout, timeout), headers: options.headers }, signal);
+    signal.throwIfAborted();
+    signal.addEventListener('abort', abort, { once: true });
+    probing = true;
+    await client.send('Target.getBrowserContexts');
+    signal.throwIfAborted();
+  } catch (error) {
+    await client?.close();
+    if (deadline.aborted) throw new Error('CDP connection timed out after ' + timeout + ' ms');
+    signal.throwIfAborted();
+    if (probing) throw new Error(silent);
+    throw error;
+  } finally {
+    signal.removeEventListener('abort', abort);
+  }
+  return client;
+}
+
+/** A browser on its own connection. `ownContext` holds the options of the browser's default context, when that one is used too. */
+async function attachedBrowser(client, { launched, ownContext }) {
+  const timeout = connectionTimeout();
+  const workerBrowsers = attachments.getStore()?.browsers;
+  let existing, bound;
   const contexts = new Set();
   const downloads = new Set();
   const state = {};
@@ -1150,9 +1242,20 @@ async function attachedBrowser(client, timeout, workerBrowsers, launched) {
     contexts.add(context);
     return context;
   }, { getClient: () => client, state });
-  browser.close = () => closing ??= (async () => {
+  browser.bind = async (_title, { host, port, wsPath } = {}) => {
+    if (bound) throw new Error('Browser is already bound');
+    bound = await listenForClients(client, { host, port, path: wsPath && (wsPath.startsWith('/') ? wsPath : '/' + wsPath) });
+    return { endpoint: bound.endpoint };
+  };
+  browser.unbind = async () => {
+    await bound?.close();
+    bound = undefined;
+  };
+  browser.close = options => closing ??= (async () => {
+    if (existing) existing.closing = true;
     try {
-      const results = await Promise.allSettled([...contexts].map(context => context.close()));
+      await browser.unbind();
+      const results = await Promise.allSettled([...contexts].map(context => context.close(options)));
       checkErrors(results.filter(result => result.status === 'rejected').map(result => result.reason));
     } finally {
       await client.close();
@@ -1164,6 +1267,21 @@ async function attachedBrowser(client, timeout, workerBrowsers, launched) {
     void browser.close().catch(() => {});
   });
   workerBrowsers?.add(browser);
+  const own = ownContext && (await client.send('Target.getBrowserContexts')).defaultBrowserContextId;
+  if (own) {
+    existing = { browserContextId: own };
+    const settings = { timeout, ...launched, ...defined({ ...ownContext.noDefaults === undefined && runtime.getStore()?.pageOptions, ...ownContext }) };
+    try {
+      const { context } = await createRunnerContext(client, browser, { ...settings, ...contextTimeouts(settings) }, downloads, {
+        existing, onClosed: context => contexts.delete(context), isDisconnected: () => state.disconnected,
+      });
+      contexts.add(context);
+      browser.contextOpened(context);
+    } catch (error) {
+      await browser.close().catch(() => {});
+      throw error;
+    }
+  }
   return browser;
 }
 

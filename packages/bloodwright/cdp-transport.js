@@ -43,6 +43,19 @@ function writeWsFrame(out, offset, opcode, payloadBuf, mask, maskOffset) {
   return off + len;
 }
 
+/** The frame a server sends: the same as a client's, without a mask. */
+function encodeServerFrame(opcode, payload) {
+  const { length } = payload;
+  const header = Buffer.alloc(length < 126 ? 2 : length <= 65535 ? 4 : 10);
+  header[0] = 0x80 | opcode;
+  header[1] = length < 126 ? length : length <= 65535 ? 126 : 127;
+  if (header.length === 4) header.writeUInt16BE(length, 2);
+  else if (header.length === 10) header.writeBigUInt64BE(BigInt(length), 2);
+  return Buffer.concat([header, payload]);
+}
+
+export const webSocketAccept = key => createHash('sha1').update(key + WS_GUID).digest('base64');
+
 function encodeWsFrame(opcode, payloadBuf) {
   const mask = randomBytes(4);
   const frame = Buffer.allocUnsafe(wsFrameSize(payloadBuf.length));
@@ -68,7 +81,7 @@ function encodeWsTextBatch(payloads) {
   return out;
 }
 
-export async function openRawWebSocketTransport(url, timeout, signal) {
+export async function openRawWebSocketTransport(url, timeout, signal, headers = {}) {
   signal?.throwIfAborted();
   return new Promise((resolve, reject) => {
     const port = Number(url.port) || 80;
@@ -77,7 +90,7 @@ export async function openRawWebSocketTransport(url, timeout, signal) {
     const host = rawHost.startsWith('[') && rawHost.endsWith(']') ? rawHost.slice(1, -1) : rawHost;
     const path = (url.pathname || '/') + (url.search || '');
     const key = randomBytes(16).toString('base64');
-    const expectedAccept = createHash('sha1').update(key + WS_GUID).digest('base64');
+    const expectedAccept = webSocketAccept(key);
     const socket = createConnection({ host, port });
     socket.setNoDelay(true);
     let handshakeBuf = Buffer.alloc(0);
@@ -120,7 +133,8 @@ export async function openRawWebSocketTransport(url, timeout, signal) {
         `Upgrade: websocket\r\n` +
         `Connection: Upgrade\r\n` +
         `Sec-WebSocket-Key: ${key}\r\n` +
-        `Sec-WebSocket-Version: 13\r\n\r\n`,
+        `Sec-WebSocket-Version: 13\r\n` +
+        Object.entries(headers).map(([name, value]) => `${name}: ${value}\r\n`).join('') + '\r\n',
       );
     }
     function onHandshakeData(chunk) {
@@ -179,7 +193,10 @@ export async function openRawWebSocketTransport(url, timeout, signal) {
   });
 }
 
-function rawSocketTransport(socket, initialData) {
+export const serverWebSocketTransport = (socket, head) => rawSocketTransport(socket, head, true);
+
+function rawSocketTransport(socket, initialData, server = false) {
+  const encodeFrame = server ? encodeServerFrame : encodeWsFrame;
   let closed = false;
   let chunks = initialData && initialData.length ? [initialData] : [];
   let headOffset = 0;
@@ -288,8 +305,8 @@ function rawSocketTransport(socket, initialData) {
       const fin = (b0 & 0x80) !== 0;
       const opcode = b0 & 0x0f;
       const masked = (b1 & 0x80) !== 0;
-      if (masked) {
-        terminate('error', 'CDP WebSocket masked server frame');
+      if (masked !== server) {
+        terminate('error', server ? 'CDP WebSocket unmasked client frame' : 'CDP WebSocket masked server frame');
         return;
       }
       const isControl = (opcode & 0x8) !== 0;
@@ -330,9 +347,11 @@ function rawSocketTransport(socket, initialData) {
         terminate('error', 'CDP WebSocket frame too large');
         return;
       }
-      if (totalBytes < headerLen + payloadLen) break;
+      if (totalBytes < headerLen + (server ? 4 : 0) + payloadLen) break;
       consumeBytes(headerLen);
+      const mask = server ? Buffer.from(consumeBytes(4)) : undefined;
       const payload = consumeBytes(payloadLen);
+      if (mask) for (let i = 0; i < payloadLen; i++) payload[i] ^= mask[i & 3];
 
       if (opcode === 0x8) { // Close
         if (payload.length === 1) {
@@ -350,7 +369,7 @@ function rawSocketTransport(socket, initialData) {
           if (payload.length > 2 && decodeText(payload.subarray(2)) === null) return;
         }
         if (!closed && socket.writable) {
-          const closeFrame = encodeWsFrame(0x8, Buffer.alloc(0));
+          const closeFrame = encodeFrame(0x8, Buffer.alloc(0));
           const killTimer = setTimeout(() => socket.destroy(), 250);
           killTimer.unref();
           socket.end(closeFrame, () => { clearTimeout(killTimer); socket.destroy(); });
@@ -359,7 +378,7 @@ function rawSocketTransport(socket, initialData) {
         return;
       }
       if (opcode === 0x9) { // Ping -> Pong
-        if (!closed && socket.writable) socket.write(encodeWsFrame(0xA, payload));
+        if (!closed && socket.writable) socket.write(encodeFrame(0xA, payload));
         continue;
       }
       if (opcode === 0xA) continue; // Pong
@@ -428,16 +447,16 @@ function rawSocketTransport(socket, initialData) {
   return {
     send(payload) {
       if (closed || !socket.writable) throw new Error('CDP WebSocket is closed');
-      socket.write(encodeWsFrame(0x1, Buffer.from(payload, 'utf8')));
+      socket.write(encodeFrame(0x1, Buffer.from(payload, 'utf8')));
     },
     sendBatch(payloads) {
       if (!payloads.length) return;
       if (closed || !socket.writable) throw new Error('CDP WebSocket is closed');
       if (payloads.length === 1) {
-        socket.write(encodeWsFrame(0x1, Buffer.from(payloads[0], 'utf8')));
+        socket.write(encodeFrame(0x1, Buffer.from(payloads[0], 'utf8')));
         return;
       }
-      socket.write(encodeWsTextBatch(payloads));
+      socket.write(server ? Buffer.concat(payloads.map(payload => encodeFrame(0x1, Buffer.from(payload, 'utf8')))) : encodeWsTextBatch(payloads));
     },
     close() {
       if (closed) return;

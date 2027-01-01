@@ -2392,13 +2392,13 @@ export class Page extends DirectPage {
   get hasLocatorHandlers() { return this.#locatorHandlers.size > 0 && !this.#locatorHandlerRunning; }
 
   async runLocatorHandlers(remaining = Infinity) {
+    const started = performance.now();
     for (const entry of this.#locatorHandlers) {
       if (!await entry.locator.isVisible()) continue;
       this.#locatorHandlerRunning = true;
       try {
         if (entry.times !== undefined) entry.times--;
         if (entry.times === 0) this.#locatorHandlers.delete(entry);
-        const started = performance.now();
         // As in Playwright, the action continues and the error fails the test.
         try { await entry.handler(entry.locator); }
         catch (error) { void Promise.reject(error); }

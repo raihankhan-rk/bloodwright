@@ -678,29 +678,45 @@ interface GenericAssertions<R> {
   toThrow(expected?: unknown): R;
   toThrowError(expected?: unknown): R;
 }
+type AssertionOptions = Timed & { signal?: AbortSignal };
+type CaseOptions = AssertionOptions & { ignoreCase?: boolean };
+type TextAssertionOptions = CaseOptions & { useInnerText?: boolean };
 interface LocatorAssertions {
-  toBeAttached(options?: Timed & { attached?: boolean }): Promise<void>;
-  toBeVisible(options?: Timed): Promise<void>;
-  toBeHidden(options?: Timed): Promise<void>;
-  toBeEmpty(options?: Timed): Promise<void>;
-  toHaveClass(value: Text | readonly Text[], options?: Timed): Promise<void>;
-  toMatchAriaSnapshot(expected: string, options?: Timed): Promise<void>;
-  toHaveText(text: Text | readonly Text[], options?: Timed): Promise<void>;
-  toContainText(text: Text | readonly Text[], options?: Timed): Promise<void>;
-  toHaveValue(value: Text, options?: Timed): Promise<void>;
-  toHaveCount(count: number, options?: Timed): Promise<void>;
-  toHaveAttribute(name: string, value?: Text, options?: Timed): Promise<void>;
-  toBeChecked(options?: Timed): Promise<void>;
-  toBeDisabled(options?: Timed): Promise<void>;
-  toBeEnabled(options?: Timed): Promise<void>;
-  toBeEditable(options?: Timed & { editable?: boolean }): Promise<void>;
-  toBeFocused(options?: Timed): Promise<void>;
-  toBeInViewport(options?: Timed & { ratio?: number }): Promise<void>;
-  toHaveCSS(name: string, value: Text, options?: Timed): Promise<void>;
+  toBeAttached(options?: AssertionOptions & { attached?: boolean }): Promise<void>;
+  toBeChecked(options?: AssertionOptions & { checked?: boolean; indeterminate?: boolean }): Promise<void>;
+  toBeDisabled(options?: AssertionOptions): Promise<void>;
+  toBeEditable(options?: AssertionOptions & { editable?: boolean }): Promise<void>;
+  toBeEmpty(options?: AssertionOptions): Promise<void>;
+  toBeEnabled(options?: AssertionOptions & { enabled?: boolean }): Promise<void>;
+  toBeFocused(options?: AssertionOptions): Promise<void>;
+  toBeHidden(options?: AssertionOptions): Promise<void>;
+  toBeInViewport(options?: AssertionOptions & { ratio?: number }): Promise<void>;
+  toBeVisible(options?: AssertionOptions & { visible?: boolean }): Promise<void>;
+  toContainClass(value: string | readonly string[], options?: AssertionOptions): Promise<void>;
+  toContainText(text: Text | readonly Text[], options?: TextAssertionOptions): Promise<void>;
+  toHaveAccessibleDescription(description: Text, options?: CaseOptions): Promise<void>;
+  toHaveAccessibleErrorMessage(message: Text, options?: CaseOptions): Promise<void>;
+  toHaveAccessibleName(name: Text, options?: CaseOptions): Promise<void>;
+  toHaveAttribute(name: string, value: Text, options?: CaseOptions): Promise<void>;
+  toHaveAttribute(name: string, options?: AssertionOptions): Promise<void>;
+  toHaveClass(value: Text | readonly Text[], options?: AssertionOptions): Promise<void>;
+  toHaveCount(count: number, options?: AssertionOptions): Promise<void>;
+  toHaveCSS(name: string, value: Text, options?: AssertionOptions & { pseudo?: 'before' | 'after' }): Promise<void>;
+  toHaveId(id: Text, options?: AssertionOptions): Promise<void>;
+  toHaveJSProperty(name: string, value: unknown, options?: AssertionOptions): Promise<void>;
+  toHaveRole(role: string, options?: AssertionOptions): Promise<void>;
+  toHaveText(text: Text | readonly Text[], options?: TextAssertionOptions): Promise<void>;
+  toHaveValue(value: Text, options?: AssertionOptions): Promise<void>;
+  toHaveValues(values: readonly Text[], options?: AssertionOptions): Promise<void>;
+  toMatchAriaSnapshot(expected: string, options?: AssertionOptions): Promise<void>;
 }
 interface PageAssertions {
-  toHaveTitle(title: Text, options?: Timed): Promise<void>;
-  toHaveURL(url: Text, options?: Timed): Promise<void>;
+  toMatchAriaSnapshot(expected: string, options?: AssertionOptions): Promise<void>;
+  toHaveTitle(title: Text, options?: AssertionOptions): Promise<void>;
+  toHaveURL(url: Text | { test(url: string): boolean } | ((url: URL) => boolean), options?: CaseOptions): Promise<void>;
+}
+interface APIResponseAssertions {
+  toBeOK(): Promise<void>;
 }
 interface FunctionAssertions {
   toPass(options?: Timed & { intervals?: readonly number[] }): Promise<void>;
@@ -708,6 +724,7 @@ interface FunctionAssertions {
 type BasicAssertions<R> = Pick<GenericAssertions<R>, 'toBe' | 'toBeDefined' | 'toBeFalsy' | 'toBeNull' | 'toBeTruthy' | 'toBeUndefined'>;
 type SpecificAssertions<R, T> = T extends Page ? PageAssertions & BasicAssertions<R>
   : T extends Locator ? LocatorAssertions & BasicAssertions<R>
+  : T extends APIResponse ? APIResponseAssertions & BasicAssertions<R>
   : GenericAssertions<R> & (T extends Function ? FunctionAssertions : {});
 type IfAny<T, Yes, No> = 0 extends (1 & T) ? Yes : No;
 type CustomAssertion<F, R> = F extends (first: any, ...args: infer Rest) => infer Result
@@ -719,7 +736,7 @@ type BoundAssertions<R, T, Custom> = {
   readonly not: BoundAssertions<R, T, Custom>;
   readonly resolves: BoundAssertions<Promise<void>, Awaited<T>, Custom>;
   readonly rejects: BoundAssertions<Promise<void>, any, Custom>;
-} & IfAny<T, PageAssertions & LocatorAssertions & FunctionAssertions & GenericAssertions<R> & CustomAssertions<Custom, R, any>,
+} & IfAny<T, PageAssertions & LocatorAssertions & APIResponseAssertions & FunctionAssertions & GenericAssertions<R> & CustomAssertions<Custom, R, any>,
   SpecificAssertions<R, T> & CustomAssertions<Custom, R, T>>;
 type PollAssertions<T, Custom> = { readonly not: PollAssertions<T, Custom> }
   & GenericAssertions<Promise<void>> & CustomAssertions<Custom, Promise<void>, T>;

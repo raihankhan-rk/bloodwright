@@ -6,7 +6,7 @@ import {
   stringMatching, stringNotContaining, stringNotMatching, getUtils, validateMatcherResult,
 } from './runner-expect-library.js';
 import { assertions } from './runner-config.js';
-import { webMatchers } from './runner-page.js';
+import { webMatchers } from './runner-web-expect.js';
 
 const packageDirectory = fileURLToPath(new URL('.', import.meta.url));
 const defaultIntervals = [100, 250, 500, 1_000];
@@ -120,6 +120,7 @@ function invoke(name, info, matcher, actual, args, promise) {
   const context = {
     customTesters: [], isNot, promise: promise ?? '', get utils() { return getUtils(); }, equals: unsupportedEquals,
     timeout: info.timeout ?? assertions.getStore()?.timeout ?? 5_000,
+    title: info.message, isSoft: info.isSoft,
   };
   if (!promise) return matcher.call(context, actual, ...args);
   if (typeof actual === 'function') actual = actual();

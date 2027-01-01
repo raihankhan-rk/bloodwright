@@ -1,8 +1,8 @@
 # Playwright API coverage
 
-This measures `bloodwright test`, the standalone runner that works without Playwright, on `main` at commit `c7da131` against Playwright `1.66.1`. `main` can have runner APIs that the latest npm release lacks. It does not measure the `bloodwright-core/compat` and `bloodwright-core/test` adapters, which run on an installed Playwright.
+This measures `bloodwright test`, the standalone runner that works without Playwright, on `main` at commit `70a75ae` against Playwright `1.66.1`. `main` can have runner APIs that the latest npm release lacks. It does not measure the `bloodwright-core/compat` and `bloodwright-core/test` adapters, which run on an installed Playwright.
 
-**Of 1,010 public APIs and behaviors checked, Bloodwright supports 821, partly supports 11, and lacks 178.**
+**Of 1,010 public APIs and behaviors checked, Bloodwright supports 837, partly supports 12, and lacks 161.**
 
 On Playwright's own page tests, run at commit dfdecc9, 512 of the 2,440 that pass on stock Playwright pass on Bloodwright (21%).
 
@@ -16,12 +16,12 @@ On Playwright's own page tests, run at commit dfdecc9, 512 of the 2,440 that pas
 | Page and page objects | 180 | 1 | 20 | 201 |
 | Frames and handles | 102 | 0 | 3 | 105 |
 | Network and API requests | 100 | 0 | 1 | 101 |
-| Context, browser, launch | 136 | 0 | 31 | 167 |
+| Context, browser, launch | 152 | 1 | 14 | 167 |
 | Assertions | 58 | 9 | 14 | 81 |
 | Test declarations, testInfo, fixtures | 76 | 0 | 1 | 77 |
 | Config, projects, use options, loading | 76 | 0 | 35 | 111 |
 | CLI and reporters | 3 | 1 | 53 | 57 |
-| **Total** | **821** | **11** | **178** | **1010** |
+| **Total** | **837** | **12** | **161** | **1010** |
 
 <!-- counts:end -->
 
@@ -127,7 +127,7 @@ The [page-tests](page-tests) directory holds the scripts for the cross-check abo
 
 <!-- apis:start -->
 
-### Missing (178)
+### Missing (161)
 
 - **Locator:** `page`, `allInnerTexts`, `and`, `within`, `visible`, `normalize`, `describe`, `description`, `toString`, `blur`, `clear`, `dragTo`, `drop`, `waitForFunction`, `ariaSnapshot`, `ariaSnapshotJSON`, `getByAltText`, `getByTitle`
 - **FrameLocator:** `getByAltText`, `getByTitle`
@@ -138,12 +138,9 @@ The [page-tests](page-tests) directory holds the scripts for the cross-check abo
 - **Frame:** `dragAndDrop`, `getByAltText`, `getByTitle`
 - **APIRequestContext:** `tracing`
 - **BrowserContextOptions:** `recordVideo`
-- **Browser:** `startTracing`, `stopTracing`, `bind`, `unbind`
-- **BrowserType:** `launchPersistentContext`, `launchServer`, `connect`, `executablePath`
+- **Browser:** `startTracing`, `stopTracing`
 - **(export):** `firefox`, `webkit`, `_electron`, `_android`, `mergeTests`
 - **Tracing:** `start`, `stop`, `startChunk`, `stopChunk`, `group`, `groupEnd`
-- **BrowserServer:** `event:close`, `close`, `kill`, `process`, `wsEndpoint`, `[Symbol.asyncDispose]`
-- **ConnectOverCDPOptions:** `headers`, `slowMo`, `isLocal`, `noDefaults`, `artifactsDir`
 - **LocatorAssertions:** `toContainClass`, `toHaveAccessibleDescription`, `toHaveAccessibleErrorMessage`, `toHaveAccessibleName`, `toHaveId`, `toHaveJSProperty`, `toHaveRole`, `toHaveValues`, `failure-message`, `toHaveScreenshot`
 - **PageAssertions:** `toMatchAriaSnapshot`, `toHaveScreenshot`
 - **APIResponseAssertions:** `toBeOK`
@@ -160,11 +157,12 @@ The [page-tests](page-tests) directory holds the scripts for the cross-check abo
 - **TestRun:** `exclude`, `fail`, `fixme`, `mode`, `skip`, `skipSharding`
 - **TestStep:** `titlePath`
 
-### Partial (11)
+### Partial (12)
 
 | API | Failed checks |
 |---|---|
 | `Page.screenshot` | animations, clip, mask, omitBackground, path-type, style |
+| `BrowserType.connect` | playwright-server |
 | `LocatorAssertions.toBeChecked` | checked-false, indeterminate |
 | `LocatorAssertions.toBeEnabled` | enabled-false |
 | `LocatorAssertions.toBeVisible` | visible-false |
@@ -176,7 +174,7 @@ The [page-tests](page-tests) directory holds the scripts for the cross-check abo
 | `PageAssertions.toHaveURL` | ignoreCase, predicate |
 | `CLI.--workers` | basic use |
 
-### Supported (821)
+### Supported (837)
 
 - **Locator:** `click`, `dblclick`, `hover`, `tap`, `check`, `uncheck`, `setChecked`, `fill`, `focus`, `press`, `type`, `selectOption`, `setInputFiles`, `dispatchEvent`, `getAttribute`, `innerHTML`, `innerText`, `textContent`, `inputValue`, `isChecked`, `isDisabled`, `isEditable`, `isEnabled`, `isHidden`, `isVisible`, `screenshot`, `boundingBox`, `scrollIntoViewIfNeeded`, `selectText`, `count`, `all`, `allTextContents`, `first`, `last`, `nth`, `or`, `filter`, `locator`, `pressSequentially`, `elementHandle`, `elementHandles`, `evaluate`, `evaluateAll`, `evaluateHandle`, `highlight`, `hideHighlight`, `waitFor`, `contentFrame`, `frameLocator`, `getByLabel`, `getByPlaceholder`, `getByText`, `getByTestId`, `getByRole`
 - **FrameLocator:** `getByLabel`, `getByPlaceholder`, `getByText`, `getByTestId`, `getByRole`, `frameLocator`, `locator`, `first`, `last`, `nth`, `owner`
@@ -211,13 +209,15 @@ The [page-tests](page-tests) directory holds the scripts for the cross-check abo
 - **BrowserContextOptions:** `acceptDownloads`, `baseURL`, `bypassCSP`, `colorScheme`, `contrast`, `forcedColors`, `reducedMotion`, `deviceScaleFactor`, `extraHTTPHeaders`, `geolocation`, `hasTouch`, `httpCredentials`, `ignoreHTTPSErrors`, `isMobile`, `javaScriptEnabled`, `locale`, `locateOnlyVisible`, `offline`, `permissions`, `proxy`, `recordHar`, `screen`, `serviceWorkers`, `storageState`, `strictSelectors`, `timezoneId`, `userAgent`, `viewport`, `clientCertificates`, `logger`
 - **DeviceDescriptor:** `spread`
 - **devices:** `catalog`
-- **Browser:** `newContext`, `newPage`, `contexts`, `isConnected`, `version`, `browserType`, `newBrowserCDPSession`, `event:context`, `close`, `event:disconnected`, `removeAllListeners`, `[Symbol.asyncDispose]`
-- **BrowserType:** `launch`, `connectOverCDP`, `name`
+- **Browser:** `newContext`, `newPage`, `contexts`, `isConnected`, `version`, `browserType`, `newBrowserCDPSession`, `event:context`, `close`, `event:disconnected`, `removeAllListeners`, `bind`, `unbind`, `[Symbol.asyncDispose]`
+- **BrowserType:** `launch`, `launchPersistentContext`, `launchServer`, `connectOverCDP`, `name`, `executablePath`
 - **LaunchOptions:** `args`, `headless`, `timeout`, `slowMo`, `chromiumSandbox`, `env`, `downloadsPath`, `ignoreDefaultArgs`, `channel`, `proxy`, `tracesDir`, `artifactsDir`, `handleSIGINT`, `handleSIGTERM`, `handleSIGHUP`, `logger`
 - **(export):** `request`, `selectors`, `errors`, `mergeExpects`
 - **Tracing:** `startHar`, `stopHar`
 - **Credentials:** `install`, `create`, `get`, `delete`
 - **Debugger:** `pausedDetails`, `requestPause`, `resume`, `next`, `runTo`, `event:pausedstatechanged`
+- **BrowserServer:** `event:close`, `close`, `kill`, `process`, `wsEndpoint`, `[Symbol.asyncDispose]`
+- **ConnectOverCDPOptions:** `headers`, `slowMo`, `isLocal`, `noDefaults`, `artifactsDir`
 - **GenericAssertions:** `toBe`, `toBeCloseTo`, `toBeDefined`, `toBeFalsy`, `toBeGreaterThan`, `toBeGreaterThanOrEqual`, `toBeInstanceOf`, `toBeLessThan`, `toBeLessThanOrEqual`, `toBeNaN`, `toBeNull`, `toBeTruthy`, `toBeUndefined`, `toContain`, `toContainEqual`, `toEqual`, `toHaveLength`, `toHaveProperty`, `toMatch`, `toMatchObject`, `toStrictEqual`, `toThrow`, `toThrowError`, `resolves`, `rejects`
 - **AsymmetricMatchers:** `any`, `anything`, `arrayContaining`, `arrayOf`, `closeTo`, `objectContaining`, `stringContaining`, `stringMatching`, `not`
 - **Expect:** `soft`, `message`, `poll`, `extend`, `configure`, `toPass`

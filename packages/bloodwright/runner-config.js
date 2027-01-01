@@ -9,7 +9,7 @@ import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 import { deserialize, serialize } from 'node:v8';
-import { operationTimeout } from './launcher.js';
+import { operationTimeout, timeoutSignal } from './launcher.js';
 import { devices } from './runner-devices.js';
 import { defined } from './runner-options.js';
 import { normalizeRetries } from './runner-suite.js';
@@ -256,8 +256,8 @@ export async function startWebServers(servers, root, shutdown) {
         const { protocol } = new URL(url);
         if (protocol !== 'http:' && protocol !== 'https:') throw new Error('webServer.url must be HTTP(S)');
       }
-      const deadline = AbortSignal.any([shutdown.signal, AbortSignal.timeout(timeout)]);
-      const probe = () => available(options, AbortSignal.any([deadline, AbortSignal.timeout(500)]));
+      const deadline = AbortSignal.any([shutdown.signal, timeoutSignal(timeout)]);
+      const probe = () => available(options, AbortSignal.any([deadline, timeoutSignal(500)]));
       if (await probe()) {
         if (!reuseExistingServer) throw new Error('webServer is already listening at ' + (url ?? port));
         continue;

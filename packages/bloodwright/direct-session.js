@@ -513,8 +513,8 @@ export class DirectPage extends EventEmitter {
     }
   }
 
-  release(objectId) {
-    return this.send('Runtime.releaseObject', { objectId }).catch(() => {});
+  release(objectId, sessionId) {
+    return this.sendTo(sessionId, 'Runtime.releaseObject', { objectId }).catch(() => {});
   }
 
   get modifiers() { return this.#modifiers; }

@@ -230,6 +230,14 @@ test('a locator handler runs for assertions, and can be limited or removed', asy
   expect(calls).toBe(2);
 });
 
+test('a forced action does not run locator handlers', async ({ page }) => {
+  await page.setContent(overlay);
+  let calls = 0;
+  await page.addLocatorHandler(page.locator('#veil'), async () => { calls++; });
+  await page.locator('button').click({ force: true, timeout: 2_000 });
+  expect(calls).toBe(0);
+});
+
 test('a locator handler waits for its locator to hide unless told not to', async ({ page }) => {
   await page.setContent(overlay);
   let calls = 0;

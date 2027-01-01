@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { createReadStream, mkdirSync, mkdtempSync } from 'node:fs';
 import { copyFile, mkdir, readFile, rm, stat } from 'node:fs/promises';
+import inspector from 'node:inspector';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -8,6 +9,7 @@ import { inspect as formatValue, isDeepStrictEqual } from 'node:util';
 import { DirectPage, modifierMask, navigationWaitUntil } from './direct-session.js';
 import { operationTimeout } from './launcher.js';
 import { matchesAriaSnapshot, parseAriaSnapshot } from './runner-aria.js';
+import { debuggable, subtitle } from './runner-debugger.js';
 import { closedMessage, manageListeners, TimeoutError, waitForEvent } from './runner-events.js';
 import { globUrlMatcher, PageRoutes } from './runner-route.js';
 import { userAgentMetadata } from './runner-emulation.js';
@@ -18,6 +20,9 @@ import { PageMessages } from './runner-messages.js';
 import { PageNetwork } from './runner-network.js';
 import { PageWebSockets } from './runner-websocket.js';
 import { Worker } from './runner-worker.js';
+import { Coverage } from './runner-coverage.js';
+import { WebMCP } from './runner-webmcp.js';
+import { WebStorage } from './runner-web-storage.js';
 import { watchTargets } from './runner-targets.js';
 import { hasFrameSelector, inspectAcrossFrames } from './runner-frames.js';
 import { insertScriptTag } from './runner-navigation.js';
@@ -1428,6 +1433,8 @@ export class Page extends DirectPage {
   #networkIdle = false;
   #extraHeaders;
   #opener;
+  #coverage;
+  #picker;
   #bindings = new Map();
   #documentScripts = new Set();
   #locatorHandlers = new Set();
@@ -1944,6 +1951,32 @@ export class Page extends DirectPage {
 
   setOpener(page) { this.#opener = page; }
   async opener() { return this.#opener && !this.#opener.isClosed() ? this.#opener : null; }
+
+  get coverage() {
+    this.#tainted = true;
+    return this.#coverage ??= new Coverage(this);
+  }
+  get localStorage() { return new WebStorage(this, 'localStorage'); }
+  get sessionStorage() { return new WebStorage(this, 'sessionStorage'); }
+  async pause() {
+    if (inspector.url()) return;
+    // A paused test is not held to its time limit, and keeps running without one.
+    void this.getScope()?.withoutDeadline?.(() => new Promise(() => {}));
+    await this.context().debugger.pauseCall();
+  }
+  get webmcp() { return new WebMCP(this); }
+  /** Playwright's highlight and element picker code is large, so it loads on first use. */
+  async picker() {
+    this.#tainted = true;
+    this.#picker ??= import('./runner-picker.js').then(({ Picker }) => new Picker(this, () => ({
+      testIdAttribute, engines: [...customEngines].map(([name, { source }]) => ({ name, source })),
+    })));
+    return this.#picker;
+  }
+  async pickLocator() { return this.locator(await (await this.picker()).pick()); }
+  async cancelPickLocator() { await (await this.#picker)?.cancel(); }
+  async hideHighlight() { await (await this.#picker)?.clear(); }
+  async requestGC() { await this.send('HeapProfiler.collectGarbage'); }
 
   async clearCache() { await this.send('Network.clearBrowserCache'); }
 
@@ -2815,6 +2848,14 @@ export class Locator {
       await this.page.release(objectId, sessionId);
     }
   }
+  async highlight({ style } = {}) {
+    const css = typeof style !== 'object' ? style : Object.entries(style)
+      .map(([key, value]) => (key.startsWith('--') ? key : key.replace(/[A-Z]/g, letter => '-' + letter.toLowerCase())) + ': ' + value).join('; ');
+    await (await this.page.picker()).highlight(this, css);
+    const dispose = () => this.hideHighlight();
+    return { dispose, [Symbol.asyncDispose]: dispose };
+  }
+  async hideHighlight() { await (await this.page.picker()).unhighlight(this); }
   hover(options) { return this.#step('hover', step => this.#click('hover', undefined, options, step), options); }
   focus(options) {
     return this.#step('focus', async step => { await this.#find('focus', undefined, options, step); }, options);
@@ -3001,13 +3042,14 @@ function bindWebMatchers(actual, negated, defaultTimeout) {
     + ' ' + (negated ? 'not ' : '') + name + (expected === undefined ? '' : ' ' + format(expected));
   function retry(name, expected, timeout, probe) {
     const scope = page.getScope();
-    return page.trackStep('expect(' + (locator ? 'locator' : 'page') + ').' + name + '()', () => poll(async remaining => {
+    const title = () => 'Expect "' + name.replace(/[A-Z]/g, letter => '.' + letter.toLowerCase()) + '"' + (locator ? subtitle(actual) : '');
+    return debuggable(page, title, () => page.trackStep('expect(' + (locator ? 'locator' : 'page') + ').' + name + '()', () => poll(async remaining => {
       if (page.hasLocatorHandlers) await page.runLocatorHandlers(remaining);
       const pass = await unlessNavigated(probe);
       return pass !== undefined && Boolean(pass) !== negated || undefined;
     }, timeout ?? defaultTimeout, message(name, expected), scope?.signal).catch(error => {
       if (!scope?.finished) throw error;
-    }));
+    })));
   }
   const web = (name, probe) => (expected, { timeout } = {}) => retry(name, expected, timeout, () => probe(expected));
   const state = (name, probe) => ({ timeout } = {}) => retry(name, undefined, timeout, probe);

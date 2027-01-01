@@ -2,7 +2,6 @@ import { EventEmitter } from 'node:events';
 import { setTimeout as delay } from 'node:timers/promises';
 import { openRawWebSocketTransport, pipeTransport, webSocketTransport } from './cdp-transport.js';
 import { launchBrowser, launchBrowserPipe, operationTimeout } from './launcher.js';
-import { processAlive } from './profile-reaper.js';
 
 const maxDiscoveryBytes = 65_536;
 
@@ -244,35 +243,34 @@ export class CDPClient extends EventEmitter {
     return combine(promises);
   }
 
-  // Chrome holds localStorage writes for up to 5 seconds and can quit without saving them. It saves a page's writes once
-  // its storage process sees that the page's process is gone, and reports neither that nor the save.
+  // Chrome holds localStorage writes for up to 5 seconds and can quit without saving them. Saving one site's writes
+  // saves every site's, so once the pages are closed this makes a write of its own and has Chrome save that.
   async #savePages() {
     await this.send('Target.setDiscoverTargets', { discover: true });
     const pages = new Set((await this.send('Target.getTargets')).targetInfos
       .filter(({ type }) => type === 'page').map(({ targetId }) => targetId));
     if (!pages.size) return;
-    const renderers = async () => (await this.send('SystemInfo.getProcessInfo')).processInfo
-      .filter(({ type }) => type === 'renderer').map(({ id }) => id);
-    const before = await renderers();
     let forget;
     const closed = new Promise(resolve => {
       forget = targetId => { if (pages.delete(targetId) && !pages.size) resolve(); };
     });
-    this.on('event', ({ method, params }) => { if (method === 'Target.targetDestroyed') forget(params.targetId); });
-    // A headed browser quits with its last page, and storage commands need one.
     const { targetId } = await this.send('Target.createTarget', { url: 'about:blank', background: true });
     const { sessionId } = await this.send('Target.attachToTarget', { targetId, flatten: true });
+    this.on('event', event => {
+      if (event.method === 'Target.targetDestroyed') forget(event.params.targetId);
+      if (event.method === 'Fetch.requestPaused' && event.sessionId === sessionId) {
+        this.send('Fetch.fulfillRequest', { requestId: event.params.requestId, responseCode: 200 }, sessionId).catch(() => {});
+      }
+    });
     await Promise.all([...pages].map(id => this.send('Target.closeTarget', { targetId: id }).catch(() => forget(id))));
     await closed;
-    // Chrome reports a page closed before its process has exited.
-    const kept = new Set(await renderers());
-    const exiting = before.filter(pid => !kept.has(pid));
-    while (!this.#finished && exiting.some(processAlive)) await delay(2);
-    // The first command can overtake the exit notice. The second is only read after it, so its answer follows the save.
-    for (let i = 0; i < 2; i++) {
-      await this.send('Storage.clearDataForOrigin', {
-        origin: 'https://bloodwright.invalid', storageTypes: 'local_storage',
-      }, sessionId);
+    await this.send('Fetch.enable', {}, sessionId);
+    await this.send('Page.navigate', { url: 'https://bloodwright.invalid/' }, sessionId);
+    await this.send('Runtime.evaluate', { expression: 'localStorage.setItem("saved", "")' }, sessionId);
+    // Clearing the site saves at once, but the first command can overtake the write. The last one clears a site with no
+    // data, which Chrome answers only after the save.
+    for (const origin of ['https://bloodwright.invalid', 'https://bloodwright.invalid', 'https://empty.bloodwright.invalid']) {
+      await this.send('Storage.clearDataForOrigin', { origin, storageTypes: 'local_storage' }, sessionId);
     }
   }
 

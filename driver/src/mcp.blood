@@ -765,20 +765,9 @@ priv fn release(mut browser: Browser, object: RemoteObject) needs { std.sys.Cloc
     let _ = call_to(mut browser, object.session_id, "Runtime.releaseObject", "{\"objectId\":$id}")
 }
 
-// Process IDs of the browser's renderers.
-priv fn renderers(mut browser: Browser) -> Result<Vec<u64>, str> needs { std.sys.Clock } {
-    let asked = send_message(mut browser, "SystemInfo.getProcessInfo", "{}", "")?
-    let info = wait_for(mut browser, asked)?
-    let pids: Vec<u64> = Vec.new()
-    for process in elements(at(info, ["processInfo"]) ?? "[]") {
-        if get_str(process, ["type"]) == .Some("renderer") && get_u64(process, ["id"]) is .Some(pid) { pids.push(pid) }
-    }
-    .Ok(move pids)
-}
-
-// Chrome holds localStorage writes for up to 5 seconds and can quit without saving them. It saves a page's writes once
-// its storage process sees that the page's process is gone, and reports neither that nor the save.
-priv fn save_pages(mut browser: Browser) -> Result<(), str> needs { std.sys.Process, std.sys.Clock } {
+// Chrome holds localStorage writes for up to 5 seconds and can quit without saving them. Saving one site's writes saves
+// every site's, so once the pages are closed this makes a write of its own and has Chrome save that.
+priv fn save_pages(mut browser: Browser) -> Result<(), str> needs { std.sys.Clock } {
     let _ = send_message(mut browser, "Target.setDiscoverTargets", "{\"discover\":true}", "")?
     let listed = send_message(mut browser, "Target.getTargets", "{}", "")?
     let targets = wait_for(mut browser, listed)?
@@ -787,8 +776,6 @@ priv fn save_pages(mut browser: Browser) -> Result<(), str> needs { std.sys.Proc
         if get_str(target, ["type"]) == .Some("page") { let _ = pages.insert(get_str(target, ["targetId"]) ?? "") }
     }
     if pages.len() == 0u64 { return .Ok(()) }
-    let before = renderers(mut browser)?
-    // Storage commands need a page.
     let created = send_message(mut browser, "Target.createTarget", "{\"url\":\"about:blank\"}", "")?
     let blank = q(get_str(wait_for(mut browser, created)?, ["targetId"]) ?? "")
     let attaching = send_message(mut browser, "Target.attachToTarget", "{\"targetId\":$blank,\"flatten\":true}", "")?
@@ -804,22 +791,30 @@ priv fn save_pages(mut browser: Browser) -> Result<(), str> needs { std.sys.Proc
             let _ = pages.remove(get_str(message, ["params", "targetId"]) ?? "")
         }
     }
-    // Chrome reports a page closed before its process has exited.
-    let kept = renderers(mut browser)?
-    for pid in before {
-        if kept.contains(pid) { continue }
-        while (try std.sys.Process.kill(pid, 0i32)) is .Ok(_) { let _ = renderers(mut browser)? }
+    let _ = send_message(mut browser, "Fetch.enable", "{}", session)?
+    let opened = send_message(mut browser, "Page.navigate", "{\"url\":\"https://bloodwright.invalid/\"}", session)?
+    loop {
+        let message = next_message(mut browser)?
+        if get_str(message, ["method"]) != .Some("Fetch.requestPaused") || get_str(message, ["sessionId"]) != .Some(session.clone()) { continue }
+        let request = q(get_str(message, ["params", "requestId"]) ?? "")
+        let _ = send_message(mut browser, "Fetch.fulfillRequest", "{\"requestId\":$request,\"responseCode\":200}", session)?
+        break
     }
-    // The first command can overtake the exit notice. The second is only read after it, so its answer follows the save.
-    for _ in 0..2u64 {
-        let saved = send_message(mut browser, "Storage.clearDataForOrigin",
-            "{\"origin\":\"https://bloodwright.invalid\",\"storageTypes\":\"local_storage\"}", session)?
-        let _ = wait_for(mut browser, saved)?
+    let _ = wait_for(mut browser, opened)?
+    let written = send_message(mut browser, "Runtime.evaluate",
+        "{\"expression\":\"localStorage.setItem('saved', '')\"}", session)?
+    let _ = wait_for(mut browser, written)?
+    // Clearing the site saves at once, but the first command can overtake the write. The last one clears a site with no
+    // data, which Chrome answers only after the save.
+    for origin in ["https://bloodwright.invalid", "https://bloodwright.invalid", "https://empty.bloodwright.invalid"] {
+        let cleared = send_message(mut browser, "Storage.clearDataForOrigin",
+            "{\"origin\":\"$origin\",\"storageTypes\":\"local_storage\"}", session)?
+        let _ = wait_for(mut browser, cleared)?
     }
     .Ok(())
 }
 
-priv fn shutdown_profile(mut browser: Browser) needs { std.sys.Process, std.sys.Clock } {
+priv fn shutdown_profile(mut browser: Browser) needs { std.sys.Clock } {
     if !browser.persistent { return }
     browser.deadline = std.sys.Clock.now() + 4000000000u64
     let _ = save_pages(mut browser)

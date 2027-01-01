@@ -257,7 +257,7 @@ test('page.waitForResponse matches by URL, glob, RegExp and predicate and reads 
       const res = await wait;
       const bodyPromise = res.text();
       await page.close();
-      await assert.rejects(bodyPromise, /Response body is unavailable/);
+      await assert.rejects(bodyPromise, /Target page, context or browser has been closed/);
     });
   `);
   assert.match((await run(path, '--executable-path', executablePath)).stdout, /2 passed, 0 failed, 0 skipped/);

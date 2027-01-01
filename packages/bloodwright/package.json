@@ -110,6 +110,7 @@
     "runner-page.js",
     "runner-route.js",
     "runner-messages.js",
+    "runner-mime.js",
     "runner-network.js",
     "runner-targets.js",
     "runner-worker.js",

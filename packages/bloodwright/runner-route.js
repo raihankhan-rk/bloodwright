@@ -1,4 +1,6 @@
 import { readFile } from 'node:fs/promises';
+import { STATUS_CODES } from 'node:http';
+import { headerList, headerObject, Request } from './runner-network.js';
 
 const escape = char => /[\\^$.*+?()[\]{}|]/.test(char) ? '\\' + char : char;
 
@@ -89,8 +91,24 @@ const errorReasons = Object.fromEntries([
   'NameNotResolved', 'TimedOut', 'Failed',
 ].map(reason => [reason.toLowerCase(), reason]));
 
-const headers = values => Object.entries(values ?? {}).filter(([, value]) => value !== undefined)
-  .map(([name, value]) => ({ name: name.toLowerCase(), value: String(value) }));
+// Chrome sets these itself, so an override of one has no effect.
+const forbiddenHeaders = new Set(['accept-charset', 'accept-encoding', 'access-control-request-headers', 'access-control-request-method',
+  'connection', 'content-length', 'cookie', 'date', 'dnt', 'expect', 'host', 'keep-alive', 'origin', 'referer', 'set-cookie', 'te',
+  'trailer', 'transfer-encoding', 'upgrade', 'via']);
+const isForbidden = ({ name, value }) => forbiddenHeaders.has(name.toLowerCase()) || /^(?:proxy|sec)-/i.test(name)
+  || /^x-(?:http-method(?:-override)?|method-override)$/i.test(name) && /^(?:connect|trace|track)$/i.test(value);
+
+/** Applies the headers of a route, without the cookies, which Chrome adds itself. */
+function overrideHeaders(original, overrides) {
+  const merged = new Map();
+  for (const header of [...overrides.filter(header => !isForbidden(header)), ...original.filter(isForbidden)]) {
+    const key = header.name.toLowerCase();
+    merged.set(key, { name: merged.get(key)?.name ?? header.name, value: header.value });
+  }
+  merged.delete('cookie');
+  return [...merged.values()];
+}
+
 const encode = value => Buffer.from(value).toString('base64');
 
 export function findCredentials(credentials, url) {
@@ -107,8 +125,9 @@ export class PageRoutes {
   #networkEnabled = false;
   #updating = Promise.resolve();
   #pending = new Set();
-  #requests = new Map();
   #waiting = new Map();
+  #continued = new Map();
+  #preflights = new Set();
   errors = [];
 
   constructor(page, context, send) {
@@ -121,31 +140,45 @@ export class PageRoutes {
 
   onProtocol = (method, params) => {
     if (method === 'Fetch.requestPaused') {
-      this.#pending.add(params.requestId);
-      const event = this.#requests.get(params.networkId);
-      if (event?.request.url === params.request.url) {
-        this.#requests.delete(params.networkId);
-        void this.dispatch(params, event);
-      } else if (!params.networkId) void this.dispatch(params);
+      const { requestId, networkId, redirectedRequestId, request } = params;
+      const continued = this.#continued.get(networkId);
+      if (redirectedRequestId || continued) return void this.#resume(params, continued);
+      this.#pending.add(requestId);
+      if (!networkId || this.#announced(params)) void this.dispatch(params);
       else {
-        const start = event => {
+        const start = () => {
           clearTimeout(timer);
-          this.#waiting.delete(params.networkId);
-          void this.dispatch(params, event);
+          this.#waiting.delete(networkId);
+          // The page records the request after this listener.
+          queueMicrotask(() => void this.dispatch(params));
         };
         const timer = setTimeout(start, 25).unref();
-        this.#waiting.set(params.networkId, { start, timer, url: params.request.url });
+        this.#waiting.set(networkId, { start, timer, url: request.url });
       }
     } else if (method === 'Fetch.authRequired') {
       void this.#authenticate(params);
-    } else if (this.#enabled && method === 'Network.requestWillBeSent') {
+    } else if (method === 'Network.requestWillBeSent') {
+      if (this.#enabled && params.initiator?.type === 'preflight') this.#preflights.add(params.requestId);
       const wait = this.#waiting.get(params.requestId);
-      if (wait?.url === params.request.url) wait.start(params);
-      else this.#requests.set(params.requestId, params);
+      if (wait?.url === params.request.url) wait.start();
     } else if (method === 'Network.loadingFinished' || method === 'Network.loadingFailed') {
-      this.#requests.delete(params.requestId);
+      this.#continued.delete(params.requestId);
+      this.#preflights.delete(params.requestId);
     }
   };
+
+  #announced({ networkId, request }) {
+    const announced = this.page.networkRequest(networkId);
+    return announced?.event.request.url === request.url ? announced : undefined;
+  }
+
+  /** Playwright routes a request once, so its redirects and retries repeat what the route asked for. */
+  async #resume({ requestId, networkId, redirectedRequestId, request }, continued) {
+    const original = headerList(request.headers);
+    const headers = redirectedRequestId && continued?.headers && overrideHeaders(original, continued.headers);
+    if (redirectedRequestId) this.page.networkRequest(networkId)?.intercept(request, headers || original);
+    await this.send('Fetch.continueRequest', redirectedRequestId ? { requestId, headers } : { ...continued, requestId }).catch(() => {});
+  }
 
   async #authenticate({ requestId, request, authChallenge }) {
     const credentials = authChallenge.source === 'Proxy' ? proxyCredentials(this.page.options) : findCredentials(this.page.options.httpCredentials, request.url);
@@ -183,7 +216,8 @@ export class PageRoutes {
         this.#enabled = false;
         this.#handlesAuth = false;
         this.#answered.clear();
-        this.#requests.clear();
+        this.#continued.clear();
+        this.#preflights.clear();
         await this.send('Network.setCacheDisabled', { cacheDisabled: false });
       }
     });
@@ -195,38 +229,20 @@ export class PageRoutes {
     this.page.off('protocol', this.onProtocol);
     this.routes.entries = [];
     this.#pending.clear();
-    this.#requests.clear();
+    this.#continued.clear();
+    this.#preflights.clear();
     for (const { timer } of this.#waiting.values()) clearTimeout(timer);
     this.#waiting.clear();
   }
 
-  async dispatch({ requestId, request, resourceType }, event) {
-    const overrides = {};
-    const rawPostData = () => {
-      if (overrides.postData != null) return overrides.postData;
-      if (request.postDataEntries?.length && request.postDataEntries.every(entry => entry.bytes !== undefined)) {
-        return Buffer.concat(request.postDataEntries.map(entry => Buffer.from(entry.bytes, 'base64')));
-      }
-      return request.postData ?? null;
-    };
-    const postData = () => {
-      const data = rawPostData();
-      return typeof data === 'string' || data === null ? data : Buffer.from(data).toString();
-    };
-    const requestValue = {
-      url: () => overrides.url ?? request.url,
-      method: () => overrides.method ?? request.method,
-      headers: () => Object.fromEntries(headers(overrides.headers ?? request.headers).map(({ name, value }) => [name, value])),
-      postData,
-      postDataJSON: () => {
-        const data = postData();
-        const type = requestValue.headers()['content-type'];
-        return data === null ? null : /^application\/x-www-form-urlencoded(?:;|$)/i.test(type ?? '')
-          ? Object.fromEntries(new URLSearchParams(data)) : JSON.parse(data);
-      },
-      resourceType: () => (event?.type ?? resourceType)?.toLowerCase() ?? 'other',
-      isNavigationRequest: () => event ? event.type === 'Document' && event.requestId === event.loaderId : resourceType === 'Document',
-    };
+  #hasRoutes() { return Boolean(this.routes.entries.length || this.context?.entries.length); }
+
+  async dispatch(paused) {
+    const { requestId, networkId, resourceType, frameId } = paused;
+    const request = this.#announced(paused)
+      ?? new Request({ ...paused, requestId: networkId, loaderId: resourceType === 'Document' ? networkId : undefined, type: resourceType },
+        this.page.frameById?.(frameId));
+    request.intercept(paused.request);
     let handled = false;
     const finish = async (method, params) => {
       try {
@@ -238,82 +254,78 @@ export class PageRoutes {
       this.#pending.delete(requestId);
       await this.update();
     };
-    const next = async () => finish('Fetch.continueRequest', {
-      ...overrides,
-      headers: overrides.headers === undefined ? undefined : headers(overrides.headers),
-      postData: overrides.postData === undefined ? undefined : encode(overrides.postData),
-    });
+    const next = async () => {
+      const { url, method, headers, postData } = request.overrides;
+      const params = { url, method, headers: headers && overrideHeaders(request.provisionalHeaders, headers),
+        postData: postData && encode(postData) };
+      if (networkId) this.#continued.set(networkId, params);
+      await finish('Fetch.continueRequest', params);
+    };
     const chain = [this.routes, this.context].filter(Boolean)
       .flatMap(table => table.entries.map(entry => ({ table, entry })));
     const dispatchNext = async () => {
       while (chain.length) {
         const { table, entry } = chain.shift();
-        if (!table.entries.includes(entry) || !entry.match(request.url)) continue;
+        if (!table.entries.includes(entry) || !entry.match(request.url())) continue;
         if (--entry.times === 0) {
           table.remove(entry);
           await table.update();
         }
-        let action;
-        const handle = fn => (...args) => {
-          if (action || handled) return Promise.reject(new Error('Route is already handled'));
+        let action, acting = false;
+        const checkNotHandled = () => { if (acting || handled) throw new Error('Route is already handled!'); };
+        const handle = fn => async (...args) => {
+          checkNotHandled();
+          acting = true;
           action = fn(...args);
-          action.catch(() => {});
+          // A call that failed leaves the route open, so the handler can answer another way.
+          action.catch(() => { acting = false; });
           return action;
         };
+        const proceed = options => {
+          if (options?.url && new URL(options.url).protocol !== new URL(request.url()).protocol) {
+            throw new Error('New URL must have same protocol as overridden URL');
+          }
+          request.override(options ?? {});
+        };
         await entry.handler({
-          request: () => requestValue,
-          fetch: async ({ url = requestValue.url(), method = requestValue.method(), headers: supplied,
-            postData, maxRedirects, maxRetries, timeout } = {}) => {
-            if (action || handled) throw new Error('Route is already handled');
-            const replaceBody = postData != null || overrides.postData != null;
-            const outgoing = Object.fromEntries(headers(supplied ?? requestValue.headers())
-              .filter(({ name }) => !name.startsWith(':')
+          request: () => request,
+          fetch: async ({ url = request.url(), method = request.method(), headers: supplied, postData, ...options } = {}) => {
+            checkNotHandled();
+            const replaceBody = postData != null || request.overrides.postData !== undefined;
+            const outgoing = Object.fromEntries(Object.entries(supplied ?? request.headers())
+              .filter(([name, value]) => value !== undefined && !name.startsWith(':')
                 && (supplied != null || (name !== 'cookie' && name !== 'host'))
-                && (!replaceBody || (name !== 'content-length' && name !== 'transfer-encoding')))
-              .map(({ name, value }) => [name, value]));
-            const data = postData ?? rawPostData();
-            return this.page.request.fetch(url, { method, headers: outgoing, maxRedirects, maxRetries, timeout,
+                && (!replaceBody || !['content-length', 'transfer-encoding'].includes(name.toLowerCase()))));
+            const data = postData ?? request.postDataBuffer();
+            return this.page.request.fetch(url, { ...options, method, headers: outgoing,
               ...(data == null ? {} : { data: data instanceof Uint8Array ? Buffer.from(data) : data }) });
           },
-          continue: handle(async options => { Object.assign(overrides, options); await next(); }),
-          fallback: handle(async options => { Object.assign(overrides, options); await dispatchNext(); }),
+          continue: handle(async options => { proceed(options); await next(); }),
+          fallback: handle(async options => { proceed(options); await dispatchNext(); }),
           abort: handle(async (code = 'failed') => {
-            if (!Object.hasOwn(errorReasons, code)) throw new Error('Unknown route abort code: ' + code);
+            if (!Object.hasOwn(errorReasons, code)) throw new Error('Unknown error code: ' + code);
             await finish('Fetch.failRequest', { errorReason: errorReasons[code] });
           }),
-          fulfill: handle(async ({ response, status = response ? response.status() : 200, headers: supplied,
-            contentType, body, json, path } = {}) => {
-            const base = headers(response?.headers()).filter(({ name }) =>
-              !['content-encoding', 'transfer-encoding', 'content-length'].includes(name));
-            const values = Object.fromEntries([...base, ...headers(supplied)].map(({ name, value }) => [name, value]));
-            if (response && body === undefined && json === undefined && path === undefined) body = await response.body();
-            if (path !== undefined) body = await readFile(path);
-            if (json !== undefined) {
-              body = JSON.stringify(json);
-              values['content-type'] ??= 'application/json';
-            }
-            if (contentType !== undefined) values['content-type'] = contentType;
-            if (body !== undefined) values['content-length'] ??= Buffer.byteLength(body).toString();
-            const origin = requestValue.headers().origin;
-            const url = new URL(requestValue.url());
-            if (origin && (url.protocol === 'http:' || url.protocol === 'https:') && url.origin !== origin.trim()
-                && !Object.hasOwn(values, 'access-control-allow-origin')) {
-              values['access-control-allow-origin'] = origin;
-              values['access-control-allow-credentials'] = 'true';
-              values.vary = values.vary ? values.vary + ', Origin' : 'Origin';
-            }
-            const responseHeaders = headers(values).flatMap(header => response && header.name === 'set-cookie'
-              ? header.value.split('\n').map(value => ({ name: header.name, value })) : [header]);
-            await finish('Fetch.fulfillRequest', { responseCode: status, responseHeaders,
-              body: body === undefined ? undefined : encode(body) });
+          fulfill: handle(async options => {
+            const answer = await fulfillment(request, options);
+            if (answer.responseCode < 200 || answer.responseCode >= 400) request.bodyOverride = answer.body;
+            await finish('Fetch.fulfillRequest', { ...answer, body: encode(answer.body) });
           }),
-        }, requestValue);
+        }, request);
         await action;
         return;
       }
       await next();
     };
-    try { await dispatchNext(); }
+    try {
+      if (this.#hasRoutes()) {
+        if (request.isFavicon) return await finish('Fetch.failRequest', { errorReason: 'Aborted' });
+        if (request.method() === 'OPTIONS' && this.#preflights.has(networkId)) {
+          return await finish('Fetch.fulfillRequest', preflight(request.headers()));
+        }
+      }
+      await dispatchNext();
+    }
     catch (error) {
       if (this.page.isClosed()) return;
       this.errors.push(error);
@@ -324,4 +336,41 @@ export class PageRoutes {
       }
     }
   }
+}
+
+const allow = (name, value) => ({ name: 'access-control-allow-' + name, value });
+
+/** With routes on, Chrome would send a CORS preflight for each mocked request. */
+function preflight(headers) {
+  const requested = headers['access-control-request-headers'];
+  return { responseCode: 204, responsePhrase: STATUS_CODES[204], body: '', responseHeaders: [
+    allow('origin', headers.origin || '*'),
+    allow('methods', headers['access-control-request-method'] || 'GET, POST, OPTIONS, DELETE'),
+    allow('credentials', 'true'),
+    ...(requested ? [allow('headers', requested)] : []),
+  ] };
+}
+
+async function fulfillment(request, { response, status, headers, contentType, body, json, path } = {}) {
+  if (json !== undefined) {
+    if (body !== undefined) throw new Error('Can specify either body or json parameters');
+    body = JSON.stringify(json);
+  }
+  const replayed = response && body === undefined && !path;
+  if (path) body = await readFile(path);
+  const bytes = Buffer.from(replayed ? await response.body() : body ?? '');
+  const values = headerObject(headerList(headers ?? response?.headers()));
+  if (contentType) values['content-type'] = String(contentType);
+  else if (json !== undefined) values['content-type'] ??= 'application/json';
+  else if (path) values['content-type'] = (await import('./runner-mime.js')).mimeType(path);
+  if (bytes.length && !replayed) values['content-length'] ??= String(bytes.length);
+  const responseHeaders = Object.entries(values).flatMap(([name, value]) =>
+    (name === 'set-cookie' ? value.split('\n') : [value]).map(value => ({ name, value })));
+  const { origin } = request.headers();
+  const url = new URL(request.url());
+  if (origin && url.protocol.startsWith('http') && url.origin !== origin.trim() && !Object.hasOwn(values, 'access-control-allow-origin')) {
+    responseHeaders.push(allow('origin', origin), allow('credentials', 'true'), { name: 'vary', value: 'Origin' });
+  }
+  const responseCode = status ?? response?.status() ?? 200;
+  return { responseCode, responsePhrase: STATUS_CODES[responseCode], responseHeaders, body: bytes };
 }

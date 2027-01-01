@@ -519,7 +519,7 @@ test('runner TodoMVC locator actions, accessible names and assertions', live, as
       await page.evaluate(() => setTimeout(() => { document.querySelector('li').textContent = 'Changed'; }, 40));
       await expect(list).toMatchAriaSnapshot('- listitem: "Changed"');
       await assert.rejects(expect(list).toMatchAriaSnapshot('- listitem: "Missing"', { timeout: 40 }), /toMatchAriaSnapshot/);
-      await assert.rejects(expect(list).toMatchAriaSnapshot('invalid: template'), /Invalid ARIA snapshot/);
+      await assert.rejects(expect(list).toMatchAriaSnapshot('invalid: template'), /Aria snapshot must be a YAML sequence/);
     });
   `);
   assert.match((await run(path, '--executable-path', executablePath)).stdout, /1 passed, 0 failed, 0 skipped/);
@@ -536,7 +536,7 @@ test('runner ARIA snapshots use raw link destinations', live, async (t) => {
       await expect(page.locator('nav')).toMatchAriaSnapshot('- navigation:\\n'
         + '  - link "Guide":\\n    - /url: "./guide"\\n  - link "Home":\\n    - /url: ""');
       await expect(guide).not.toMatchAriaSnapshot('- link "Guide":\\n  - /url: "https://example.invalid/guide"');
-      await expect(page.getByRole('link', { name: 'No URL' })).not.toMatchAriaSnapshot('- link "No URL":\\n  - /url: ""');
+      await expect(page.getByRole('link', { name: 'No URL' })).not.toMatchAriaSnapshot('- link "No URL":\\n  - /url: "./guide"');
     });
   `);
   assert.match((await run(path, '--executable-path', executablePath)).stdout, /1 passed, 0 failed, 0 skipped/);

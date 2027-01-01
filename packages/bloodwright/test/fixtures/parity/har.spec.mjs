@@ -101,7 +101,7 @@ test('recordHar includes popups', async ({ browser, url }) => {
   const page = await context.newPage();
   await page.goto(url + '/');
   const [popup] = await Promise.all([page.waitForEvent('popup'), page.evaluate(() => { window.open('/style.css?popup'); })]);
-  await popup.waitForURL('**/style.css?popup');
+  await popup.waitForURL(/popup$/);
   await context.close();
   const { pages, entries } = JSON.parse(readFileSync(path)).log;
   assert.equal(pages.length, 2);

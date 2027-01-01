@@ -3,7 +3,7 @@ on: { push: { branches: ['devin/*-profile-diag-4'] } }
 permissions: { contents: read }
 jobs:
   diag:
-    strategy: { fail-fast: false, matrix: { a: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16], b: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16] } }
+    strategy: { fail-fast: false, max-parallel: 10, matrix: { a: [1, 2, 3, 4, 5, 6, 7, 8], b: [1, 2, 3, 4, 5, 6, 7, 8] } }
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env: { BLOODWRIGHT_TEST_CHROME: google-chrome }
@@ -17,8 +17,13 @@ jobs:
       - name: CLI test on a fresh machine
         working-directory: packages/bloodwright
         run: |
-          [ $(( ${{ matrix.b }} % 2 )) = 0 ] && v=new || v=old
-          cp ../../pair/$v.js direct.js
+          cp ../../pair/new.js direct.js
+          v=cold
+          if [ $(( ${{ matrix.b }} % 2 )) = 0 ]; then
+            v=warm; t=$(date +%s%N)
+            cat "$(dirname "$(readlink -f "$(command -v google-chrome)")")"/{chrome,*.so,*.pak,*.bin,*.dat,locales/en-US.pak} > /dev/null
+            echo "WARMUP ms:$(( ($(date +%s%N) - t) / 1000000 ))"
+          fi
           bash ../../pair/sample.sh > /tmp/s.log 2>&1 & sp=$!
           node --test --test-reporter=tap --test-name-pattern='persists a CLI profile' test/daemon-cli.test.js > o.log 2>&1 || true
           kill $sp

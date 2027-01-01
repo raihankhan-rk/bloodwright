@@ -138,6 +138,7 @@ BrowserContextOptions.offline
 BrowserContextOptions.permissions
 BrowserContextOptions.proxy
 BrowserContextOptions.recordHar
+BrowserContextOptions.recordVideo
 BrowserContextOptions.reducedMotion
 BrowserContextOptions.screen
 BrowserContextOptions.serviceWorkers
@@ -169,6 +170,7 @@ CLI.--fully-parallel
 CLI.--global-timeout
 CLI.--grep
 CLI.--grep-invert
+CLI.--ignore-snapshots
 CLI.--last-failed
 CLI.--max-failures
 CLI.--no-deps
@@ -181,6 +183,7 @@ CLI.--shard
 CLI.--shuffle
 CLI.--test-list
 CLI.--timeout
+CLI.--update-snapshots
 CLI.--workers
 CLI.-x
 CLI.file-filter
@@ -523,6 +526,7 @@ LocatorAssertions.toHaveRole
 LocatorAssertions.toHaveText
 LocatorAssertions.toHaveValue
 LocatorAssertions.toHaveValues
+LocatorAssertions.toMatchAriaSnapshot
 Mouse.click
 Mouse.dblclick
 Mouse.down
@@ -640,6 +644,7 @@ Page.uncheck
 Page.unroute
 Page.unrouteAll
 Page.url
+Page.video
 Page.viewportSize
 Page.waitForEvent
 Page.waitForFunction
@@ -651,8 +656,10 @@ Page.waitForSelector
 Page.waitForTimeout
 Page.waitForURL
 Page.workers
+PageAssertions.toHaveScreenshot
 PageAssertions.toHaveTitle
 PageAssertions.toHaveURL
+PageAssertions.toMatchAriaSnapshot
 Request.allHeaders
 Request.existingResponse
 Request.failure
@@ -698,6 +705,14 @@ Route.fallback
 Route.fetch
 Route.fulfill
 Route.request
+Screencast.hideActions
+Screencast.hideOverlays
+Screencast.showActions
+Screencast.showChapter
+Screencast.showOverlay
+Screencast.showOverlays
+Screencast.start
+Screencast.stop
 SelectorEngine.chained
 SelectorEngine.comma
 SelectorEngine.css
@@ -723,6 +738,7 @@ SelectorEngine.xpath
 SelectorEngine.xpath-prefix
 Selectors.register
 Selectors.setTestIdAttribute
+SnapshotAssertions.toMatchSnapshot
 TestConfig.captureGitInfo
 TestConfig.expect
 TestConfig.failOnFlakyTests
@@ -733,6 +749,7 @@ TestConfig.globalTeardown
 TestConfig.globalTimeout
 TestConfig.grep
 TestConfig.grepInvert
+TestConfig.ignoreSnapshots
 TestConfig.maxFailures
 TestConfig.metadata
 TestConfig.name
@@ -750,6 +767,7 @@ TestConfig.testDir
 TestConfig.testIgnore
 TestConfig.testMatch
 TestConfig.timeout
+TestConfig.updateSnapshots
 TestConfig.updateSourceMethod
 TestConfig.webServer
 TestConfig.workers
@@ -793,6 +811,7 @@ TestProject.expect
 TestProject.fullyParallel
 TestProject.grep
 TestProject.grepInvert
+TestProject.ignoreSnapshots
 TestProject.metadata
 TestProject.name
 TestProject.outputDir
@@ -875,6 +894,9 @@ UseOption.testIdAttribute
 UseOption.timezoneId
 UseOption.userAgent
 UseOption.viewport
+Video.delete
+Video.path
+Video.saveAs
 WebError.error
 WebError.location
 WebError.page

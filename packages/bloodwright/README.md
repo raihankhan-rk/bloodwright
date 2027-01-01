@@ -139,9 +139,9 @@ Redaction is on by default. `includeInputValues: true` includes fill, type and e
 
 ## Lightweight runner
 
-`npx bloodwright test ./tests --workers 2 --executable-path /path/to/chrome` runs a subset of Playwright specs without loading Playwright. It redirects ESM imports of `@playwright/test` and `bloodwright-core/test`, runs headlessly by default, and gives every test a fresh context. The default single worker runs in the CLI process. TypeScript specs need Node 22.7 or later.
+`npx bloodwright test ./tests --workers 2 --executable-path /path/to/chrome` runs a subset of Playwright specs without loading Playwright. Of 1,010 Playwright `1.66.1` APIs and behaviors checked at commit `dfdecc9` (newer than `0.7.1`), it supports 272, partly supports 89, and lacks 649. Some unsupported options are ignored without an error, so read the [coverage report](https://github.com/raihankhan-rk/bloodwright/blob/main/evals/playwright-api/README.md) before you move a suite. It redirects ESM imports of `@playwright/test` and `bloodwright-core/test`, runs headlessly by default, and gives every test a fresh context. The default single worker runs in the CLI process. TypeScript specs need Node 22.7 or later.
 
-This runner supports the `page`, `context`, and `browser` fixtures, custom test- and worker-scoped fixtures through `test.extend()`, `testInfo`, CSS and basic DOM role/text locators, and hooks. Use `test.use()` for `viewport`, `baseURL`, `colorScheme`, `reducedMotion`, `headless`, `extraHTTPHeaders`, `storageState`, `geolocation`, `permissions`, `userAgent`, and `javaScriptEnabled`. `userAgent` does not change the client hint headers. Keep using `playwright test` with the adapter for Playwright APIs and config options outside this subset.
+This runner supports the `page`, `context`, and `browser` fixtures, custom test- and worker-scoped fixtures through `test.extend()`, basic `testInfo` fields, CSS and basic DOM role/text locators, and hooks. Use `test.use()` for `viewport`, `baseURL`, `colorScheme`, `reducedMotion`, `headless`, `extraHTTPHeaders`, `storageState`, `geolocation`, `permissions`, `userAgent`, and `javaScriptEnabled`. `userAgent` does not change the client hint headers. Keep using `playwright test` with the adapter for Playwright APIs and config options outside this subset.
 
 With multiple workers and a config file, tests in each spec stay together unless `fullyParallel` is enabled. Without a config, independent tests are assigned to the next available worker and specs with `beforeAll` or `afterAll` stay together. A spec with `test.describe.serial()` always stays on one worker in declaration order. The serial marker controls scheduling only; it does not skip later tests after a failure.
 
@@ -254,7 +254,7 @@ Use `launchDirect()` to start a local browser instead. It uses a private CDP pip
 
 ## Playwright compatibility
 
-Run `npm install bloodwright-core playwright` and use `import { chromium } from 'bloodwright-core/compat'` to keep Playwright's APIs. Full Playwright parity has not been established.
+Run `npm install bloodwright-core playwright` and use `import { chromium } from 'bloodwright-core/compat'` to keep Playwright's APIs. This adapter uses your installed Playwright; the [API counts](#lightweight-runner) cover only the standalone runner. Full Playwright parity has not been established. For speed and memory, including the suites where Bloodwright uses more, see the [benchmarks](https://github.com/raihankhan-rk/bloodwright/blob/main/benchmarks/README.md#playwrights-default-headless-shell-and-full-chrome).
 
 ### Launch options
 

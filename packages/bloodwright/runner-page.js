@@ -1966,7 +1966,7 @@ export class Page extends DirectPage {
     return page;
   }
 
-  static async resetForRecycle(client, browserContextId, targetId, sessionId, frameId, origins = []) {
+  static async resetForRecycle(client, browserContextId, targetId, sessionId, frameId, origins = [], { keepName = false } = {}) {
     let currentFrameId = frameId;
     const { promise: loaded, resolve: onLoaded, reject: onLoadErr } = Promise.withResolvers();
     void loaded.catch(() => {});
@@ -2020,7 +2020,8 @@ export class Page extends DirectPage {
         if (loaderId && !sawLoad && !seenLoaders.has(loaderId)) await loaded;
         if (timedOut) throw new Error('Recycle timed out');
         const clearBatch = [
-          ['Runtime.evaluate', { expression: "window.name = ''" }, sessionId],
+          // Playwright's reuseContext keeps the name.
+          ...keepName ? [] : [['Runtime.evaluate', { expression: "window.name = ''" }, sessionId]],
           ...origins.map(origin => ['Storage.clearDataForOrigin', { origin, storageTypes: 'all' }, sessionId]),
           ['Storage.clearCookies', { browserContextId }],
           ['Network.clearBrowserCache', {}, sessionId],

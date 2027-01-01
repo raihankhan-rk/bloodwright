@@ -74,6 +74,12 @@ test('expect', async ({ page, request, browser }) => {
   await test.step('s', async () => { await page.title(); expect(1).toBe(1); });
   expect.soft(1).toBe(2);
 });
+test('values that are not JSON', async ({ page }) => {
+  const circular: any = {}; circular.self = circular;
+  expect(circular).toBe(circular);
+  expect(10n).toBe(10n);
+  expect({ a: new Date(0), b: /x/, c: () => 1 }).toEqual({ a: new Date(0), b: /x/, c: expect.any(Function) });
+});
 test('fails', async ({ page }) => { await page.setContent(html); await page.locator('#nope').click({ timeout: 50 }); });
 test('library', async () => {
   const browser = await chromium.launch({ executablePath: process.env.BLOODWRIGHT_TEST_EXECUTABLE });

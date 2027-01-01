@@ -151,6 +151,7 @@ export class HarRecorder {
     const respond = (request, response, hasExtraInfo) => {
       const hop = request.hops.at(-1), { entry } = hop;
       hop.response = response;
+      hop.timestamp ??= response.timing?.requestTime;
       hop.extra = hasExtraInfo;
       if (hasExtraInfo) track(new Promise(done => { hop.ready = done; }), this.#extras);
       else {
@@ -378,12 +379,17 @@ export class HarRecordings {
   /** Records one page, or else every page of the context. */
   async start(options, page) {
     const recorder = new HarRecorder(options, this.baseURL);
-    this.#all.add({ recorder, page });
+    this.#all.add({ recorder, page, added: new WeakMap() });
     await Promise.all((page ? [page] : this.pages()).map(page => recorder.addPage(page)));
     return recorder;
   }
-  /** Adds a new page to the recordings of every page. */
-  addPage(page) { return [...this.#all].filter(entry => !entry.page).map(({ recorder }) => recorder.addPage(page)); }
+  /** Adds a new page to the recordings of every page, unless it is already there. */
+  addPage(page) {
+    return [...this.#all].filter(entry => !entry.page).map(({ recorder, added }) => {
+      if (!added.has(page)) added.set(page, recorder.addPage(page));
+      return added.get(page);
+    });
+  }
 
   update(path, { url, updateContent = 'attach', updateMode = 'minimal' }, page) {
     return this.start({ path, content: updateContent, mode: updateMode, urlFilter: url }, page);

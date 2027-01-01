@@ -35,5 +35,7 @@ export function withLocation(callback) {
 /** The stack frames of `stack` that belong to the user's code. */
 export function userFrames(stack = '') {
   return stack.split('\n').filter(line => /^\s+at /.test(line)
-    && !packageFiles.some(prefix => filePath(/\(?((?:file:|node:|internal\/|\/|[A-Z]:\\)[^()]*?)(?::\d+)*\)?$/.exec(line)?.[1]).startsWith(prefix)));
+    && !packageFiles.some(prefix => filePath(/\(?((?:file:|node:|internal\/|\/|[A-Z]:\\)[^()]*?)(?::\d+)*\)?$/.exec(line)?.[1]).startsWith(prefix)))
+    // Node names ES modules by URL. Playwright shows paths.
+    .map(line => line.replace(/file:\/\/[^()]*?(?=(?::\d+)*\)?$)/, filePath));
 }

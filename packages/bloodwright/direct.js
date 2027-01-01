@@ -129,6 +129,9 @@ export class CDPClient extends EventEmitter {
     return this.#local?.pid;
   }
 
+  /** The Playwright server that carries the messages. It attaches to every page too, and lets new ones run when it is done. */
+  get server() { return this.#transport.server; }
+
   /** The browser's process, when this client launched it. */
   get process() { return this.#local?.child; }
 
@@ -298,12 +301,22 @@ export class CDPClient extends EventEmitter {
   }
 }
 
-async function connect(endpoint, timeout, local, signal, headers) {
+async function connect(endpoint, timeout, local, signal, headers, adapt) {
   const url = await discoverWebSocket(endpoint, timeout, signal, headers);
   const transport = url.protocol === 'ws:'
     ? await openRawWebSocketTransport(url, timeout, signal, headers)
-    : await openWebSocket(url, timeout, signal, headers);
-  return new CDPClient(transport, timeout, local);
+    : webSocketTransport(await openWebSocket(url, timeout, signal, headers));
+  if (!adapt) return new CDPClient(transport, timeout, local);
+  const abort = () => transport.close();
+  signal?.addEventListener('abort', abort, { once: true });
+  try {
+    return new CDPClient(await adapt(transport), timeout, local);
+  } catch (error) {
+    transport.close();
+    throw error;
+  } finally {
+    signal?.removeEventListener('abort', abort);
+  }
 }
 
 async function launchWebSocket(options, timeout, signal) {
@@ -347,7 +360,7 @@ export async function launchDirect(options = {}, signal) {
     if (typeof options.profile !== 'string' || !options.profile) throw new TypeError('Profile must be a non-empty directory path');
     if (options.cdpUrl !== undefined) throw new Error('Profile requires a locally launched browser; omit cdpUrl');
   }
-  if (options.cdpUrl !== undefined) return connect(options.cdpUrl, timeout, undefined, signal, options.headers);
+  if (options.cdpUrl !== undefined) return connect(options.cdpUrl, timeout, undefined, signal, options.headers, options.adaptTransport);
   if (options.transport === 'pipe' || (options.transport !== 'websocket' && process.platform !== 'win32')) {
     return launchPipe(options, timeout, signal, options.transport === undefined);
   }

@@ -4,7 +4,7 @@ import { inspect as describe } from 'node:util';
 import { matchesAriaSnapshot, parseAriaSnapshot } from './runner-aria.js';
 import { getUtils } from './runner-expect-library.js';
 import { isTransientFrameError } from './runner-frames.js';
-import { callElement, inspectSource, Locator, Page, within } from './runner-page.js';
+import { callElement, contextLost, inspectSource, Locator, Page, within } from './runner-page.js';
 import { APIResponse } from './runner-request.js';
 import { roleUtils } from './runner-role-utils.js';
 
@@ -232,7 +232,8 @@ async function retry(state, receiver, matcherName, { timeout = state.timeout, si
         if (scope?.finished) return { matches: !isNot };
         scope?.signal?.throwIfAborted();
         if (userSignal?.aborted) return finish({ note: 'operation was aborted' + abortMessage(userSignal) });
-        if (!isTransientFrameError(error) || /Target closed/i.test(error.message)) return finish({ errorMessage: 'Error: ' + error.message.split('\n    at ')[0].replace(/^Error: /, '') });
+        const replaced = contextLost.test(error.message) || isTransientFrameError(error);
+        if (!replaced || page.isClosed()) return finish({ errorMessage: 'Error: ' + error.message.split('\n    at ')[0].replace(/^Error: /, '') });
       }
     }
   });
@@ -499,14 +500,16 @@ export const webMatchers = {
     return expectValue(this, locator, 'toHaveValues', expected, options, () => readOne(locator, { expression: 'values' },
       ({ received }) => received.length === expected.length && expected.every((item, index) => textMatcher(item)(received[index]))));
   },
-  async toMatchAriaSnapshot(locator, expected, options) {
-    checkReceiver(locator, Locator, 'toMatchAriaSnapshot');
+  async toMatchAriaSnapshot(receiver, expected, options) {
+    const isPage = receiver instanceof Page;
+    if (!isPage) checkReceiver(receiver, Locator, 'toMatchAriaSnapshot');
+    const locator = isPage ? receiver.locator('body') : receiver;
     const template = parseAriaSnapshot(expected);
-    const result = await retry(this, locator, 'toMatchAriaSnapshot', options, async () => {
+    const result = await retry(this, receiver, 'toMatchAriaSnapshot', options, async () => {
       const tree = await locator.ariaNodes();
       return tree ? { matches: matchesAriaSnapshot(tree, template), received: [] } : { missing: true };
     });
-    return report(this, locator, 'toMatchAriaSnapshot', expected, 'expected', result, (utils, pass) => ({
+    return report(this, receiver, 'toMatchAriaSnapshot', expected, 'expected', result, (utils, pass) => ({
       expected: `Expected: ${pass ? 'not ' : ''}${utils.EXPECTED_COLOR(expected)}`,
     }));
   },

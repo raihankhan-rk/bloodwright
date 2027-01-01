@@ -57,6 +57,8 @@ test('element states', async ({ page }) => {
   for (const [matcher, cases] of Object.entries(states)) {
     for (const [selector, ...args] of cases) await both([matcher, selector, JSON.stringify(args)].join(' '), page.locator(selector), matcher, ...args);
   }
+  await expect(page).toMatchAriaSnapshot('- heading "Hello World" [level=1]');
+  await expect(page).not.toMatchAriaSnapshot('- heading "Goodbye"');
   await page.locator('#name').focus();
   await expect(page.locator('#name')).toBeFocused();
 });

@@ -21,6 +21,7 @@ interface MouseOptions { button?: MouseButton; clickCount?: number }
 interface LocatorPointerOptions extends Timed {
   modifiers?: readonly ('Alt' | 'Control' | 'ControlOrMeta' | 'Meta' | 'Shift')[];
   position?: { x: number; y: number };
+  trial?: boolean;
 }
 interface Mouse {
   move(x: number, y: number, options?: { steps?: number }): Promise<void>;
@@ -384,6 +385,7 @@ interface LocatorAssertions {
   toMatchAriaSnapshot(expected: string, options?: AssertionOptions): Promise<void>;
 }
 interface PageAssertions {
+  toMatchAriaSnapshot(expected: string, options?: AssertionOptions): Promise<void>;
   toHaveTitle(title: Text, options?: AssertionOptions): Promise<void>;
   toHaveURL(url: Text | { test(url: string): boolean } | ((url: URL) => boolean), options?: CaseOptions): Promise<void>;
 }

@@ -6,6 +6,7 @@ import { operationTimeout } from './launcher.js';
 import { mimeType } from './runner-mime.js';
 import { within } from './runner-page.js';
 import { comparePng, pngSignature } from './runner-png.js';
+import { withoutApiSteps } from './runner-api-steps.js';
 import { snapshotSuffix } from './runner-test-info.js';
 
 export const snapshotResult = (pass, text = '') => ({ pass, message: () => text });
@@ -160,10 +161,10 @@ export async function matchScreenshot(state, receiver, nameOrOptions, options, i
       if (interval) await delay(Math.min(interval, Math.max(0, deadline - performance.now())), undefined, { signal: captureSignal });
       const remaining = Math.ceil(deadline - performance.now());
       if (remaining <= 0) break;
-      const attempt = receiver.screenshot({
+      const attempt = withoutApiSteps(() => receiver.screenshot({
         animations, caret, ...(isLocator ? {} : { clip, fullPage }), mask, maskColor, omitBackground, scale,
         style: styles, type: 'png', timeout: ms ? remaining : 0, signal: captureSignal,
-      });
+      }));
       const current = ms || captureSignal
         ? await within(attempt, Math.min(remaining, 2 ** 31 - 1), captureSignal)
         : await attempt;

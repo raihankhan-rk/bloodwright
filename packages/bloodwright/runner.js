@@ -11,7 +11,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { MessageChannel } from 'node:worker_threads';
 import { launchDirect } from './direct.js';
 import { shareBrowser, sharedBrowserClient } from './shared-browser.js';
-import { browserPath, operationTimeout } from './launcher.js';
+import { browserPath, operationTimeout, timeoutSignal } from './launcher.js';
 import { disposable, installBinding } from './runner-bindings.js';
 import { devices } from './runner-devices.js';
 import { cookieFilter, filterCookies, fromProtocolCookie, toProtocolCookie } from './runner-cookies.js';
@@ -1203,7 +1203,7 @@ async function openConnection(endpoint, options, silent) {
   const timeout = operationTimeout(options.timeout);
   if (!timeout) throw new TypeError('CDP connection timeout must be greater than zero');
   const baseTimeout = connectionTimeout();
-  const deadline = AbortSignal.timeout(timeout);
+  const deadline = timeoutSignal(timeout);
   const signal = AbortSignal.any([deadline, runtime.getStore()?.signal, attachments.getStore()?.controller.signal].filter(Boolean));
   let client;
   let probing = false;
@@ -1815,7 +1815,7 @@ export function legacyTypeScriptArgs() {
 async function workerExitedWithin(child, timeout) {
   if (!child.pid || child.exitCode !== null || child.signalCode !== null) return true;
   try {
-    await once(child, 'exit', { signal: AbortSignal.timeout(timeout) });
+    await once(child, 'exit', { signal: timeoutSignal(timeout) });
     return true;
   } catch (error) {
     if (error.name === 'AbortError') return false;

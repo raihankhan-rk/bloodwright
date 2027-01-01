@@ -7,7 +7,7 @@ import { join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
-import { operationTimeout } from './launcher.js';
+import { operationTimeout, timeoutSignal } from './launcher.js';
 import { BrowserPool } from './pool.js';
 import { deadDirectories, processAlive, reapZombieProfiles, removeDirectories } from './profile-reaper.js';
 import { actionError, isAction, SessionManager } from './session.js';
@@ -258,7 +258,7 @@ export async function startDaemonServer({ daemonDir, idleTimeoutMs, pool } = {})
       if (windows && request.token !== token) throw new Error('Unauthorized daemon request');
       if (shutdown) throw new Error('Daemon is stopping');
       const deadline = timeout === undefined ? 0 : operationTimeout(timeout);
-      const signal = deadline ? AbortSignal.any([disconnected, AbortSignal.timeout(deadline)]) : disconnected;
+      const signal = deadline ? AbortSignal.any([disconnected, timeoutSignal(deadline)]) : disconnected;
       signal.throwIfAborted();
       let result;
       if (method === 'daemonStatus') {

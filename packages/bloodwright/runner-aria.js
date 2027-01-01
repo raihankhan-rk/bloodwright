@@ -1,110 +1,384 @@
-import { parse } from 'yaml';
+// The ARIA snapshot template parser from Playwright 1.66.1 (https://github.com/microsoft/playwright).
+// Copyright (c) Microsoft Corporation. Licensed under the Apache License, Version 2.0.
+// Bundled from packages/isomorphic/ariaSnapshot.ts.
+import * as yaml from 'yaml';
 
-const normalize = value => String(value ?? '').replace(/\s+/g, ' ').trim();
-const pattern = /\/(?:\\.|[^/\\])*\//;
-const quoted = /"(?:\\.|[^"\\])*"/;
-const roleKey = new RegExp('^([\\w-]+)(?:\\s+(' + quoted.source + '|' + pattern.source + '))?((?:\\s*\\[[^\\]]+\\])*)$');
-const propKey = /^([\w-]+)(?:=(true|false|mixed|\d+))?$/;
-const modes = ['contain', 'equal', 'deep-equal'];
-
-function invalid(value) {
-  throw new Error('Invalid ARIA snapshot template: ' + JSON.stringify(value));
+function parseAriaSnapshotUnsafe(yaml, text, options = {}) {
+  const result = parseAriaSnapshot(yaml, text, options);
+  if (result.errors.length)
+    throw new Error(result.errors[0].message);
+  return result.fragment;
 }
-
-function text(value) {
-  if (typeof value !== 'string') invalid(value);
-  return new RegExp('^' + pattern.source + '$').test(value)
-    ? new RegExp(value.slice(1, -1)) : normalize(value);
-}
-
-function role(key) {
-  const parsed = roleKey.exec(key);
-  if (!parsed) invalid(key);
-  const [, name, expected, attributes] = parsed;
-  const node = { role: name, props: {}, children: [] };
-  if (expected) node.name = expected.startsWith('"') ? normalize(JSON.parse(expected)) : text(expected);
-  for (const [, attribute] of attributes.matchAll(/\[([^\]]+)\]/g)) {
-    const property = propKey.exec(attribute);
-    if (!property) invalid(attribute);
-    node.props[property[1]] = property[2] ?? 'true';
-  }
-  return node;
-}
-
-function children(container, sequence) {
-  if (!Array.isArray(sequence)) invalid(sequence);
-  for (const entry of sequence) {
-    if (typeof entry === 'string') {
-      container.children.push(role(entry));
-      continue;
+function parseAriaSnapshot(yaml, text, options = {}) {
+  const lineCounter = new yaml.LineCounter();
+  const parseOptions = {
+    keepSourceTokens: true,
+    lineCounter,
+    ...options
+  };
+  const yamlDoc = yaml.parseDocument(text, parseOptions);
+  const errors = [];
+  const convertRange = (range) => {
+    return [lineCounter.linePos(range[0]), lineCounter.linePos(range[1])];
+  };
+  const addError = (error) => {
+    errors.push({
+      message: error.message,
+      range: [lineCounter.linePos(error.pos[0]), lineCounter.linePos(error.pos[1])]
+    });
+  };
+  const convertSeq = (container, seq) => {
+    for (const item of seq.items) {
+      const itemIsString = item instanceof yaml.Scalar && typeof item.value === "string";
+      if (itemIsString) {
+        const childNode = KeyParser.parse(item, parseOptions, errors);
+        if (childNode) {
+          container.children = container.children || [];
+          container.children.push(childNode);
+        }
+        continue;
+      }
+      const itemIsMap = item instanceof yaml.YAMLMap;
+      if (itemIsMap) {
+        convertMap(container, item);
+        continue;
+      }
+      errors.push({
+        message: "Sequence items should be strings or maps",
+        range: convertRange(item.range || seq.range)
+      });
     }
-    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) invalid(entry);
-    for (const [key, value] of Object.entries(entry)) {
-      if (key === '/children') {
-        if (!modes.includes(value)) invalid(value);
-        container.mode = value;
-      } else if (key.startsWith('/')) {
-        container.props[key.slice(1)] = text(value);
-      } else if (key === 'text') {
-        container.children.push({ role: 'text', name: text(value), props: {}, children: [] });
+  };
+  const convertMap = (container, map) => {
+    for (const entry of map.items) {
+      container.children = container.children || [];
+      const keyIsString = entry.key instanceof yaml.Scalar && typeof entry.key.value === "string";
+      if (!keyIsString) {
+        errors.push({
+          message: "Only string keys are supported",
+          range: convertRange(entry.key.range || map.range)
+        });
+        continue;
+      }
+      const key = entry.key;
+      const value = entry.value;
+      if (key.value === "text") {
+        const valueIsString = value instanceof yaml.Scalar && typeof value.value === "string";
+        if (!valueIsString) {
+          errors.push({
+            message: "Text value should be a string",
+            range: convertRange(entry.value.range || map.range)
+          });
+          continue;
+        }
+        container.children.push({
+          kind: "text",
+          text: textValue(value.value)
+        });
+        continue;
+      }
+      if (key.value === "/children") {
+        const valueIsString = value instanceof yaml.Scalar && typeof value.value === "string";
+        if (!valueIsString || value.value !== "contain" && value.value !== "equal" && value.value !== "deep-equal") {
+          errors.push({
+            message: 'Strict value should be "contain", "equal" or "deep-equal"',
+            range: convertRange(entry.value.range || map.range)
+          });
+          continue;
+        }
+        container.containerMode = value.value;
+        continue;
+      }
+      if (key.value.startsWith("/")) {
+        const valueIsString = value instanceof yaml.Scalar && typeof value.value === "string";
+        if (!valueIsString) {
+          errors.push({
+            message: "Property value should be a string",
+            range: convertRange(entry.value.range || map.range)
+          });
+          continue;
+        }
+        container.props = container.props ?? {};
+        container.props[key.value.slice(1)] = textValue(value.value);
+        continue;
+      }
+      const childNode = KeyParser.parse(key, parseOptions, errors);
+      if (!childNode)
+        continue;
+      const valueIsScalar = value instanceof yaml.Scalar;
+      if (valueIsScalar) {
+        const type = typeof value.value;
+        if (type !== "string" && type !== "number" && type !== "boolean") {
+          errors.push({
+            message: "Node value should be a string or a sequence",
+            range: convertRange(entry.value.range || map.range)
+          });
+          continue;
+        }
+        container.children.push({
+          ...childNode,
+          children: [{
+            kind: "text",
+            text: textValue(String(value.value))
+          }]
+        });
+        continue;
+      }
+      const valueIsSequence = value instanceof yaml.YAMLSeq;
+      if (valueIsSequence) {
+        container.children.push(childNode);
+        convertSeq(childNode, value);
+        continue;
+      }
+      errors.push({
+        message: "Map values should be strings or sequences",
+        range: convertRange(entry.value.range || map.range)
+      });
+    }
+  };
+  const fragment = { kind: "role", role: "fragment" };
+  yamlDoc.errors.forEach(addError);
+  if (errors.length)
+    return { errors, fragment };
+  if (!(yamlDoc.contents instanceof yaml.YAMLSeq)) {
+    errors.push({
+      message: 'Aria snapshot must be a YAML sequence, elements starting with " -"',
+      range: yamlDoc.contents ? convertRange(yamlDoc.contents.range) : [{ line: 0, col: 0 }, { line: 0, col: 0 }]
+    });
+  }
+  if (errors.length)
+    return { errors, fragment };
+  convertSeq(fragment, yamlDoc.contents);
+  if (errors.length)
+    return { errors, fragment: emptyFragment };
+  if (fragment.children?.length === 1 && (!fragment.containerMode || fragment.containerMode === "contain"))
+    return { fragment: fragment.children[0], errors: [] };
+  return { fragment, errors: [] };
+}
+var emptyFragment = { kind: "role", role: "fragment" };
+function normalizeWhitespace(text) {
+  return text.replace(/[\u200b\u00ad]/g, "").replace(/[\r\n\s\t]+/g, " ").trim();
+}
+function textValue(value) {
+  return {
+    raw: value,
+    normalized: normalizeWhitespace(value)
+  };
+}
+var KeyParser = class _KeyParser {
+  _input;
+  _pos;
+  _length;
+  static parse(text, options, errors) {
+    try {
+      return new _KeyParser(text.value)._parse();
+    } catch (e) {
+      if (e instanceof ParserError) {
+        const message = options.prettyErrors === false ? e.message : e.message + ":\n\n" + text.value + "\n" + " ".repeat(e.pos) + "^\n";
+        errors.push({
+          message,
+          range: [options.lineCounter.linePos(text.range[0]), options.lineCounter.linePos(text.range[0] + e.pos)]
+        });
+        return null;
+      }
+      throw e;
+    }
+  }
+  constructor(input) {
+    this._input = input;
+    this._pos = 0;
+    this._length = input.length;
+  }
+  _peek() {
+    return this._input[this._pos] || "";
+  }
+  _next() {
+    if (this._pos < this._length)
+      return this._input[this._pos++];
+    return null;
+  }
+  _eof() {
+    return this._pos >= this._length;
+  }
+  _isWhitespace() {
+    return !this._eof() && /\s/.test(this._peek());
+  }
+  _skipWhitespace() {
+    while (this._isWhitespace())
+      this._pos++;
+  }
+  _readIdentifier(type) {
+    if (this._eof())
+      this._throwError(`Unexpected end of input when expecting ${type}`);
+    const start = this._pos;
+    while (!this._eof() && /[a-zA-Z]/.test(this._peek()))
+      this._pos++;
+    return this._input.slice(start, this._pos);
+  }
+  _readString() {
+    let result = "";
+    let escaped = false;
+    while (!this._eof()) {
+      const ch = this._next();
+      if (escaped) {
+        result += ch;
+        escaped = false;
+      } else if (ch === "\\") {
+        escaped = true;
+      } else if (ch === '"') {
+        return result;
       } else {
-        const node = role(key);
-        if (Array.isArray(value)) children(node, value);
-        else if (value !== null) node.children.push({ role: 'text', name: text(value), props: {}, children: [] });
-        container.children.push(node);
+        result += ch;
+      }
+    }
+    this._throwError("Unterminated string");
+  }
+  _throwError(message, offset = 0) {
+    throw new ParserError(message, offset || this._pos);
+  }
+  _readRegex() {
+    let result = "";
+    let escaped = false;
+    let insideClass = false;
+    while (!this._eof()) {
+      const ch = this._next();
+      if (escaped) {
+        result += ch;
+        escaped = false;
+      } else if (ch === "\\") {
+        escaped = true;
+        result += ch;
+      } else if (ch === "/" && !insideClass) {
+        return { pattern: result };
+      } else if (ch === "[") {
+        insideClass = true;
+        result += ch;
+      } else if (ch === "]" && insideClass) {
+        result += ch;
+        insideClass = false;
+      } else {
+        result += ch;
+      }
+    }
+    this._throwError("Unterminated regex");
+  }
+  _readStringOrRegex() {
+    const ch = this._peek();
+    if (ch === '"') {
+      this._next();
+      return normalizeWhitespace(this._readString());
+    }
+    if (ch === "/") {
+      this._next();
+      return this._readRegex();
+    }
+    return null;
+  }
+  _readAttributes(result) {
+    let errorPos = this._pos;
+    while (true) {
+      this._skipWhitespace();
+      if (this._peek() === "[") {
+        this._next();
+        this._skipWhitespace();
+        errorPos = this._pos;
+        const flagName = this._readIdentifier("attribute");
+        this._skipWhitespace();
+        let flagValue = "";
+        if (this._peek() === "=") {
+          this._next();
+          this._skipWhitespace();
+          errorPos = this._pos;
+          while (this._peek() !== "]" && !this._isWhitespace() && !this._eof())
+            flagValue += this._next();
+        }
+        this._skipWhitespace();
+        if (this._peek() !== "]")
+          this._throwError("Expected ]");
+        this._next();
+        this._applyAttribute(result, flagName, flagValue || "true", errorPos);
+      } else {
+        break;
       }
     }
   }
-}
-
-export function parseAriaSnapshot(source) {
-  const root = { props: {}, children: [] };
-  children(root, parse(source, { maxAliasCount: 0 }) ?? []);
-  return root;
-}
-
-function same(actual, expected) {
-  return expected instanceof RegExp ? expected.test(actual) : actual === expected;
-}
-
-function matchChildren(actual, expected, inherited) {
-  const mode = expected.mode ?? inherited;
-  const next = mode === 'deep-equal' ? mode : undefined;
-  if (mode === 'equal' || mode === 'deep-equal') {
-    return actual.length === expected.children.length
-      && expected.children.every((child, i) => matchNode(actual[i], child, next));
+  _parse() {
+    this._skipWhitespace();
+    const role = this._readIdentifier("role");
+    this._skipWhitespace();
+    const name = this._readStringOrRegex() || "";
+    const result = { kind: "role", role, name };
+    this._readAttributes(result);
+    this._skipWhitespace();
+    if (!this._eof())
+      this._throwError("Unexpected input");
+    return result;
   }
-  let index = 0;
-  for (const child of actual) {
-    if (index < expected.children.length && matchNode(child, expected.children[index], next)) index++;
+  _applyAttribute(node, key, value, errorPos) {
+    if (key === "checked") {
+      this._assert(value === "true" || value === "false" || value === "mixed", 'Value of "checked" attribute must be a boolean or "mixed"', errorPos);
+      node.checked = value === "true" ? true : value === "false" ? false : "mixed";
+      return;
+    }
+    if (key === "disabled") {
+      this._assert(value === "true" || value === "false", 'Value of "disabled" attribute must be a boolean', errorPos);
+      node.disabled = value === "true";
+      return;
+    }
+    if (key === "expanded") {
+      this._assert(value === "true" || value === "false", 'Value of "expanded" attribute must be a boolean', errorPos);
+      node.expanded = value === "true";
+      return;
+    }
+    if (key === "active") {
+      this._assert(value === "true" || value === "false", 'Value of "active" attribute must be a boolean', errorPos);
+      node.active = value === "true";
+      return;
+    }
+    if (key === "invalid") {
+      this._assert(value === "true" || value === "false" || value === "grammar" || value === "spelling", 'Value of "invalid" attribute must be a boolean, "grammar" or "spelling"', errorPos);
+      node.invalid = value === "true" ? true : value === "false" ? false : value;
+      return;
+    }
+    if (key === "level") {
+      this._assert(!isNaN(Number(value)), 'Value of "level" attribute must be a number', errorPos);
+      node.level = Number(value);
+      return;
+    }
+    if (key === "pressed") {
+      this._assert(value === "true" || value === "false" || value === "mixed", 'Value of "pressed" attribute must be a boolean or "mixed"', errorPos);
+      node.pressed = value === "true" ? true : value === "false" ? false : "mixed";
+      return;
+    }
+    if (key === "required") {
+      this._assert(value === "true" || value === "false", 'Value of "required" attribute must be a boolean', errorPos);
+      node.required = value === "true";
+      return;
+    }
+    if (key === "selected") {
+      this._assert(value === "true" || value === "false", 'Value of "selected" attribute must be a boolean', errorPos);
+      node.selected = value === "true";
+      return;
+    }
+    this._assert(false, `Unsupported attribute [${key}]`, errorPos);
   }
-  return index === expected.children.length;
-}
-
-function matchNode(actual, expected, mode) {
-  return actual.role === expected.role && (expected.name === undefined || same(actual.name, expected.name))
-    && Object.entries(expected.props).every(([key, value]) => same(actual.props[key] ?? 'false', value))
-    && matchChildren(actual.children, expected, mode);
-}
-
-export function matchesAriaSnapshot({ nodes, root, hrefs }, template) {
-  const byId = new Map(nodes.map(node => [node.nodeId, node]));
-  function convert(node) {
-    let children = (node.childIds ?? []).flatMap(id => byId.has(id) ? convert(byId.get(id)) : []);
-    const role = { sectionheader: 'banner', sectionfooter: 'contentinfo', StaticText: 'text' }[node.role?.value] ?? node.role?.value;
-    const name = normalize(node.name?.value);
-    if (node.ignored || ['none', 'RootWebArea', 'InlineTextBox', 'LabelText'].includes(role)
-        || !role || role === 'generic' && !name) return children;
-    if (role === 'text' && !name) return [];
-    if (name && children.length === 1 && children[0].role === 'text' && children[0].name === name) children = [];
-    const props = Object.fromEntries((node.properties ?? []).map(({ name, value }) => [name, String(value.value)]));
-    if (hrefs.has(node.backendDOMNodeId)) props.url = hrefs.get(node.backendDOMNodeId);
-    return [{ role, name, props, children }];
+  _assert(value, message, valuePos) {
+    if (!value)
+      this._throwError(message || "Assertion error", valuePos);
   }
-  const rootNode = nodes.find(node => node.backendDOMNodeId === root);
-  if (!rootNode) return false;
-  const tree = convert(rootNode);
-  const search = children => matchChildren(children, template)
-    || children.some(node => search(node.children));
-  return search(tree);
+};
+var ParserError = class extends Error {
+  pos;
+  constructor(message, pos) {
+    super(message);
+    this.pos = pos;
+  }
+};
+
+export class AriaTemplateError extends Error {}
+
+/** Reads a template. The error for one that is not valid has Playwright's message. */
+export function readAriaTemplate(text) {
+  try { return parseAriaSnapshotUnsafe(yaml, text); }
+  catch (error) { throw new AriaTemplateError(error.message); }
 }

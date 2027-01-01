@@ -102,6 +102,32 @@ test('implicit contentinfo and banner roles only apply outside sectioning landma
   assert.match((await run(path, '--executable-path', executablePath)).stdout, /1 passed, 0 failed, 0 skipped/);
 });
 
+test('content that the browser skips is hidden, as in a closed details element', live, async t => {
+  const path = await spec(t, `
+    import assert from 'node:assert/strict';
+    import { expect, test } from '@playwright/test';
+    test('closed and open details', async ({ page }) => {
+      await page.setContent('<details><summary>More</summary><p>Text</p><a href="#a">Link</a></details>'
+        + '<div style="content-visibility:hidden"><button>Skipped</button></div>'
+        + '<select><option>One</option><option>Two</option></select>');
+      const text = page.locator('p');
+      await expect(page.locator('summary')).toBeVisible();
+      await expect(text).toBeHidden();
+      await assert.rejects(expect(text).toBeVisible({ timeout: 200 }));
+      await text.waitFor({ state: 'hidden', timeout: 1000 });
+      await expect(page.getByRole('link')).toHaveCount(0);
+      await expect(page.getByRole('link', { includeHidden: true })).toHaveCount(1);
+      await expect(page.locator('button')).toBeHidden();
+      await expect(page.getByRole('option')).toHaveCount(2);
+
+      await page.locator('summary').click();
+      await expect(text).toBeVisible();
+      await expect(page.getByRole('link', { name: 'Link' })).toBeVisible();
+    });
+  `);
+  assert.match((await run(path, '--executable-path', executablePath)).stdout, /1 passed, 0 failed, 0 skipped/);
+});
+
 test('a locator can act on an earlier page while another tab is open', live, async t => {
   const path = await spec(t, `
     import { expect, test } from '@playwright/test';

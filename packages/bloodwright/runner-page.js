@@ -358,10 +358,12 @@ async function inspect({ selectors, operation, value, remaining, previous, motio
     }
     return roles[el.tagName];
   }
+  // Content that the browser skips, as in a closed details element, can still have a size and visible styles.
+  const skipped = el => !Element.prototype.checkVisibility.call(el);
   function visible(el) {
     const style = getComputedStyle(el);
     const rect = el.getBoundingClientRect();
-    return style.visibility === 'visible' && rect.width > 0 && rect.height > 0;
+    return style.visibility === 'visible' && rect.width > 0 && rect.height > 0 && !skipped(el);
   }
   function ariaHidden(el) {
     if (el.closest('[aria-hidden="true"]')) return true;
@@ -369,7 +371,8 @@ async function inspect({ selectors, operation, value, remaining, previous, motio
     for (let parent = el; parent; parent = parent.parentElement) {
       if (getComputedStyle(parent).display === 'none') return true;
     }
-    return false;
+    // As in Playwright, options count even while their select shows only one. display: contents has no box to check.
+    return !el.matches('select *') && getComputedStyle(el).display !== 'contents' && skipped(el);
   }
   const enabled = el => !el.matches(':disabled') && !el.closest('[aria-disabled="true"]');
   const checked = el => el.matches(':checked') || el.getAttribute('aria-checked') === 'true';

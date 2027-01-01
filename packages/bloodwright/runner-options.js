@@ -1,3 +1,5 @@
+import { checkRecordVideo } from './runner-video.js';
+
 // Playwright settings `bloodwright test` does not implement. A setting that could change which tests run or
 // whether they pass is an error. One that only changes reports or output files is a warning.
 // Each value is the setting's Playwright default, which needs neither.
@@ -5,8 +7,6 @@ const isDefault = (value, fallback) => value === undefined || value === fallback
   || Array.isArray(fallback) && Array.isArray(value) && !value.length;
 
 const shared = { repeatEach: 1, respectGitIgnore: false };
-// Browser context options that have no effect yet, under `use.contextOptions` and browser.newContext().
-const context = { recordVideo: undefined };
 const errors = {
   use: { browserName: 'chromium', defaultBrowserType: 'chromium' },
   launch: {},
@@ -84,8 +84,7 @@ export function checkChoices(options = {}) {
 }
 
 export function checkContextOptions(options) {
-  const failed = unsupported(context, options, '');
-  if (failed.length) throw new Error('Unsupported browser context options: ' + failed.join(', '));
+  checkRecordVideo(options?.recordVideo);
   checkChoices(options);
 }
 
@@ -121,7 +120,6 @@ export function checkSettings(config, projects) {
     ...[config.webServer ?? []].flat().flatMap(server => unsupported(table.webServer, server, 'webServer.')),
     ...projects.flatMap(({ use }) => [
       ...unsupported(table.use, use, 'use.'),
-      ...unsupported(context, table === errors ? use?.contextOptions : undefined, 'use.contextOptions.'),
       ...unsupported(table.launch, use?.launchOptions, 'use.launchOptions.'),
     ]),
     ...projects.flatMap(project => [

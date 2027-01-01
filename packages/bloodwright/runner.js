@@ -713,7 +713,7 @@ function checkGeolocation(value) {
 // A recycled page keeps its emulation, so a context with one of these gets a page of its own.
 const ownPageOptions = ['storageState', 'extraHTTPHeaders', 'geolocation', 'permissions', 'httpCredentials', 'proxy'];
 const canRecycleOptions = options => ownPageOptions.every(key => options[key] === undefined) && options.javaScriptEnabled !== false
-  && !options.clientCertificates?.length && !options.recordHar && !options.ignoreHTTPSErrors && !options.offline && !options.bypassCSP && options.serviceWorkers !== 'block';
+  && !options.clientCertificates?.length && !options.recordHar && !options.recordVideo && !options.ignoreHTTPSErrors && !options.offline && !options.bypassCSP && options.serviceWorkers !== 'block';
 
 function sameEmulationOptions(a = {}, b = {}) {
   const va = a.viewport, vb = b.viewport;
@@ -729,6 +729,7 @@ async function createRunnerContext(client, browserValue, settings, activeDownloa
   ownsPage, slot, existing, onClosed, isDisconnected,
 } = {}) {
   let geolocation = checkGeolocation(settings.geolocation);
+  checkContextOptions(settings);
   const { frameId } = slot ? await slot.ready : {};
   // Certificates and HAR files load on demand, because few suites use them and every worker would pay for the import.
   const { checkRecordHar } = settings.recordHar ? await import('./runner-har.js') : {};
@@ -790,6 +791,7 @@ async function createRunnerContext(client, browserValue, settings, activeDownloa
   }
   const applySettings = page => Promise.all([
     ...recordings?.addPage(page) ?? [],
+    ...(settings.recordVideo ? [page.screencast.startVideo(settings.recordVideo)] : []),
     ...[...scripts].map(script => script.install(page)),
     ...(offline === undefined ? [] : [page.setOffline(offline)]),
     ...(geolocation ? [page.setGeolocation(geolocation)] : []),
@@ -999,6 +1001,7 @@ async function createRunnerContext(client, browserValue, settings, activeDownloa
         await requestContext?.dispose();
         let harError;
         if (!isDisconnected?.()) await recordings?.saveAll().catch(error => { harError = error; });
+        const videoResults = await Promise.allSettled([...pages].map(page => page.closeRecordings()));
         for (const page of pages) {
           page.closeReason ??= reason;
           page.dispose();
@@ -1006,6 +1009,8 @@ async function createRunnerContext(client, browserValue, settings, activeDownloa
         try {
           if (!existing && !isDisconnected?.()) await client.send('Target.disposeBrowserContext', { browserContextId });
           if (harError) throw harError;
+          const videoError = videoResults.find(result => result.status === 'rejected');
+          if (videoError) throw videoError.reason;
         } finally {
           targets.unwatch(browserContextId);
           serviceWorkers.close();

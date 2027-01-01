@@ -43,10 +43,10 @@ async function runProject(t, tool, files, config, args) {
   const path = join(root, 'log.txt');
   await writeFile(path, '');
   const { code, output } = await new Promise(resolve => {
-    execFile(process.execPath, [...tools[tool], ...args], { cwd: root, timeout: 60_000, env: { ...process.env, LOG: path, CI: '1', FORCE_COLOR: '0' } },
+    execFile(process.execPath, [...tools[tool], ...args], { cwd: root, timeout: 60_000, env: { ...process.env, LOG: path, BLOODWRIGHT_TEST_EXECUTABLE: executable, CI: '1', FORCE_COLOR: '0' } },
       (error, stdout, stderr) => resolve({ code: error ? error.code : 0, output: stdout + stderr }));
   });
-  return { code, output, log: (await readFile(path, 'utf8')).replaceAll(root, '<root>').split('\n').slice(0, -1) };
+  return { code, output, log: (await readFile(path, 'utf8')).replaceAll(root, '<root>').replaceAll(/\\u001b\[\d+m|\x1b\[\d+m/g, '').split('\n').slice(0, -1) };
 }
 
 /** Runs `files`, a spec source or sources by name, on both tools and checks the exit code and, when given, the log lines. */
@@ -172,3 +172,66 @@ parity('testInfo describes the test, its project and its paths', {
 }, {
   config: `{ testDir: './e2e', metadata: { a: 1 }, projects: [{ name: 'my project', grep: /short|title/, retries: 2, timeout: 9000 }, { name: 'other', testMatch: /none/ }] }`,
 });
+
+parity('steps nest, skip, time out and attach', `
+  test('a', async ({}, info) => {
+    log(await test.step('outer', step => test.step('inner', async inner => {
+      log(step.titlePath, inner.titlePath, inner.annotations);
+      await inner.attach('from step', { body: 'x' });
+      return 5;
+    })));
+    log(await test.step('skipped', async step => { step.skip(false); step.skip(true, 'why'); log('no'); }));
+    log(await test.step.skip('never', async () => log('no')));
+    try { await test.step('slow', () => new Promise(() => {}), { timeout: 100 }); }
+    catch (error: any) { log(error.name, error.message, error.constructor.name); }
+    try { await test.step('boxed', () => { throw new TypeError('inside'); }, { box: true }); }
+    catch (error: any) { log(error.message, error.stack.split('\\n').length, error.stack.includes('a.spec.ts:17:')); }
+    log(info.attachments);
+  });
+`, {});
+
+parity('testInfo.attach copies files and records bodies', { 'note.PNG': 'hello', 'a.spec.ts': `
+  import { readFileSync } from 'node:fs';
+  test('a', async ({}, info) => {
+    await info.attach('text', { body: 'hi' });
+    await info.attach('bytes', { body: Buffer.from('hi') });
+    await info.attach('typed', { body: '{}', contentType: 'application/json' });
+    await info.attach('a file!', { path: 'note.PNG' });
+    await info.attach('nothing');
+    log(info.attachments);
+    log(readFileSync(info.attachments[3].path!, 'utf8'));
+    await info.attach('both', { body: 'a', path: 'note.PNG' }).catch(error => log(error.message));
+  });
+` }, {});
+
+parity('worker fixtures get workerInfo, and fixtures have their own timeout', `
+  const t = test.extend<any, any>({
+    w: [async ({}, use, info) => { log(Object.keys(info).sort(), info.project.name, typeof info.config.rootDir, info.workerIndex); await use(1); log('w down'); }, { scope: 'worker' }],
+    slow: [async ({}, use) => { await new Promise(done => setTimeout(done, 400)); await use('slow'); await new Promise(done => setTimeout(done, 400)); log('slow down'); }, { timeout: 2000, title: 'my slow', box: true }],
+    stuck: [async ({}, use) => { await new Promise(() => {}); await use(1); }, { timeout: 100, title: 'my stuck' }],
+  });
+  t.afterEach(({}, info) => log(info.title, info.status, info.error?.message));
+  t('a', ({ w, slow }, info) => { info.setTimeout(300); log(w, slow); });
+  t('b', ({ stuck }) => log('no', stuck));
+`, { code: 1, args: ['--timeout', '350'] });
+
+parity('built-in fixtures and options can be overridden and injected', `
+  const t = test.extend<any>({
+    baseURL: 'http://override.test',
+    viewport: async ({ viewport }, use) => use({ width: 400, height: viewport.height }),
+    storageState: async ({}, use) => use({ cookies: [], origins: [{ origin: 'http://storage.test', localStorage: [{ name: 'k', value: 'v' }] }] }),
+  });
+  t('a', async ({ page, baseURL, viewport, context, browser, playwright, colorScheme, headless }) => {
+    log(baseURL, viewport, colorScheme, headless, context.pages().length, context.pages()[0] === page, /^\\d+(\\.\\d+){3}$/.test(browser.version()));
+    await page.route('**/*', route => route.fulfill({ contentType: 'text/html', body: '<p>' }));
+    await page.goto('http://storage.test/');
+    log(await page.evaluate(() => [innerWidth, innerHeight, localStorage.getItem('k')]));
+    log(playwright.chromium.name(), typeof playwright.chromium.launch, playwright.devices['Pixel 5'].isMobile, typeof playwright.request.newContext);
+  });
+  test('launch', async ({ playwright }) => {
+    const browser = await playwright.chromium.launch({ executablePath: process.env.BLOODWRIGHT_TEST_EXECUTABLE });
+    const page = await browser.newPage();
+    log(await page.evaluate(() => 1 + 1), browser.version().split('.').length);
+    await browser.close();
+  });
+`, {});

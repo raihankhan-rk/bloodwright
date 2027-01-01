@@ -95,6 +95,7 @@
     "runner.d.ts",
     "runner-loader.js",
     "runner-location.js",
+    "runner-steps.js",
     "runner-test-info.js",
     "runner-aria.js",
     "runner-clock.js",

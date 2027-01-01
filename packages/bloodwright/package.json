@@ -115,6 +115,7 @@
     "runner-mime.js",
     "runner-network.js",
     "runner-targets.js",
+    "runner-websocket.js",
     "runner-worker.js",
     "runner-request.js",
     "runner-role-utils.js",

@@ -1,4 +1,5 @@
-import { P, assert, seen } from '../lib/probe.mjs';
+import fs from 'node:fs';
+import { P, assert, seen, tmp } from '../lib/probe.mjs';
 
 /** Opens a page with a frame of another site, which Chrome runs in its own process. */
 async function openFrame(page, S) {
@@ -62,4 +63,20 @@ P('BrowserContext.setHTTPCredentials#cross-site-frame', async ({ page, context, 
   const frame = await openFrame(page, S);
   await context.setHTTPCredentials({ username: 'u', password: 'p' });
   assert.match(await frame.evaluate(read, '/auth'), /authed/);
+});
+P('BrowserContextOptions.recordHar#cross-site-frame-and-worker', async ({ browser, S }) => {
+  const path = tmp('targets.har');
+  const context = await browser.newContext({ recordHar: { path } });
+  const page = await context.newPage();
+  const frame = await openFrame(page, S);
+  const worker = await openWorker(page);
+  await frame.evaluate(read, '/echo?har-frame');
+  await worker.evaluate(read, S + '/echo?har-worker');
+  await context.close();
+  const { entries } = JSON.parse(fs.readFileSync(path, 'utf8')).log;
+  for (const name of ['/b', '/echo?har-frame', '/worker.js', '/echo?har-worker']) {
+    const entry = entries.find(({ request }) => request.url.endsWith(name));
+    assert.equal(entry?.response.status, 200, name);
+    assert(entry.response.content.text, name);
+  }
 });

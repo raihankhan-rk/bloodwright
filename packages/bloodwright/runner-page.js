@@ -2771,7 +2771,8 @@ export class Locator {
   }
   tap(options) {
     return this.#step('tap', async step => {
-      if (!this.page.options.hasTouch) {
+      // As in Playwright, only a handle can tap in a context without touch.
+      if (!this.page.options.hasTouch && this.selectors.at(-1)?.kind !== 'element') {
         throw new Error('The page does not support tap. Use hasTouch context option to enable touch support.');
       }
       await this.#click('click', undefined, { ...options, touch: true }, step);

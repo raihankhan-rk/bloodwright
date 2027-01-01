@@ -52,6 +52,7 @@ AsymmetricMatchers.objectContaining
 AsymmetricMatchers.stringContaining
 AsymmetricMatchers.stringMatching
 Browser.[Symbol.asyncDispose]
+Browser.bind
 Browser.browserType
 Browser.close
 Browser.contexts
@@ -62,6 +63,7 @@ Browser.newBrowserCDPSession
 Browser.newContext
 Browser.newPage
 Browser.removeAllListeners
+Browser.unbind
 Browser.version
 BrowserContext.[Symbol.asyncDispose]
 BrowserContext.addCookies
@@ -143,8 +145,17 @@ BrowserContextOptions.strictSelectors
 BrowserContextOptions.timezoneId
 BrowserContextOptions.userAgent
 BrowserContextOptions.viewport
+BrowserServer.[Symbol.asyncDispose]
+BrowserServer.close
+BrowserServer.event:close
+BrowserServer.kill
+BrowserServer.process
+BrowserServer.wsEndpoint
 BrowserType.connectOverCDP
+BrowserType.executablePath
 BrowserType.launch
+BrowserType.launchPersistentContext
+BrowserType.launchServer
 BrowserType.name
 CDPSession.detach
 CDPSession.event:T
@@ -160,6 +171,11 @@ Clock.resume
 Clock.runFor
 Clock.setFixedTime
 Clock.setSystemTime
+ConnectOverCDPOptions.artifactsDir
+ConnectOverCDPOptions.headers
+ConnectOverCDPOptions.isLocal
+ConnectOverCDPOptions.noDefaults
+ConnectOverCDPOptions.slowMo
 ConsoleMessage.args
 ConsoleMessage.location
 ConsoleMessage.page

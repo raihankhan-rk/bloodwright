@@ -716,16 +716,16 @@ async function createRunnerContext(client, browserValue, settings, activeDownloa
   const getScope = () => runtime.getStore();
   const pages = new Set();
   const livePages = () => [...pages].filter(page => !page.isClosed());
-  let recordings;
+  let recordings, serviceWorkers;
   const loadRecordings = async () => {
     const { HarRecordings } = await import('./runner-har.js');
     await watchTargets(client).watchDocuments();
-    return recordings ??= new HarRecordings(livePages, client, settings.baseURL);
+    return recordings ??= new HarRecordings(() => [...livePages(), ...serviceWorkers?.targets() ?? []], client, settings.baseURL);
   };
   if (settings.recordHar) await (await loadRecordings()).start(settings.recordHar);
   const webSocketRoutes = new WebSocketRoutes(settings.baseURL);
   const routes = new Routes(settings.baseURL, () => Promise.all([
-    routes.entries.length && targets.watchDocuments(), ...livePages().map(page => page.routing.update()),
+    routes.entries.length && targets.watchDocuments(), ...livePages().map(page => page.routing.update()), serviceWorkers?.updateRoutes(),
   ]));
   const downloads = new DownloadStore(client, browserContextId, livePages, settings);
   const scripts = new Set();
@@ -862,7 +862,8 @@ async function createRunnerContext(client, browserValue, settings, activeDownloa
     async setOffline(value) {
       assertOpen();
       offline = Boolean(value);
-      await Promise.all([remote?.setOffline(offline), ...livePages().map(page => page.setOffline(offline))]);
+      await Promise.all([remote?.setOffline(offline), ...livePages().map(page => page.setOffline(offline)),
+        serviceWorkers.send('Network.emulateNetworkConditions', { offline, latency: 0, downloadThroughput: -1, uploadThroughput: -1 })]);
     },
     async setGeolocation(value) {
       assertOpen();
@@ -939,13 +940,14 @@ async function createRunnerContext(client, browserValue, settings, activeDownloa
       assertOpen();
       touched = true;
       settings.extraHTTPHeaders = checkHeaders(headers);
-      await Promise.all([remote?.setExtraHTTPHeaders(settings.extraHTTPHeaders), ...livePages().map(page => page.updateExtraHeaders())]);
+      await Promise.all([remote?.setExtraHTTPHeaders(settings.extraHTTPHeaders), ...livePages().map(page => page.updateExtraHeaders()),
+        serviceWorkers.send('Network.setExtraHTTPHeaders', { headers: settings.extraHTTPHeaders })]);
     },
     async setHTTPCredentials(credentials) {
       assertOpen();
       touched = true;
       settings.httpCredentials = credentials ?? undefined;
-      await Promise.all([remote?.setHTTPCredentials(credentials), ...livePages().map(page => page.routing.update())]);
+      await Promise.all([remote?.setHTTPCredentials(credentials), ...livePages().map(page => page.routing.update()), serviceWorkers.updateRoutes()]);
     },
     async storageState(options) {
       assertOpen();
@@ -1011,7 +1013,7 @@ async function createRunnerContext(client, browserValue, settings, activeDownloa
             context.emit('close', context);
           }
         }
-        checkErrors([...pages].flatMap(page => page.routing.errors));
+        checkErrors([...[...pages].flatMap(page => page.routing.errors), ...serviceWorkers.errors]);
       })();
     },
     async [Symbol.asyncDispose]() { await context.close(); },
@@ -1019,11 +1021,12 @@ async function createRunnerContext(client, browserValue, settings, activeDownloa
   context.on('newListener', event => { if (networkEvents.has(event)) void targets.watchDocuments()?.catch(() => {}); });
   const contextDebugger = new Debugger(context);
   const credentials = new Credentials(context);
-  const serviceWorkers = new ServiceWorkers(client, context, {
-    settings, getScope, closeReason: () => closeReason,
+  serviceWorkers = new ServiceWorkers(client, context, {
+    settings, routes, record: target => { for (const recording of recordings?.addPage(target) ?? []) void recording.catch(() => {}); }, getScope, closeReason: () => closeReason,
     emulation: () => [
       ...settings.userAgent || settings.locale ? [['Emulation.setUserAgentOverride', { userAgent: settings.userAgent ?? '', acceptLanguage: settings.locale }]] : [],
       ...settings.timezoneId ? [['Emulation.setTimezoneOverride', { timezoneId: settings.timezoneId }]] : [],
+      ...settings.extraHTTPHeaders ? [['Network.setExtraHTTPHeaders', { headers: settings.extraHTTPHeaders }]] : [],
       ...offline ? [['Network.emulateNetworkConditions', { offline, latency: 0, downloadThroughput: -1, uploadThroughput: -1 }]] : [],
     ],
   });

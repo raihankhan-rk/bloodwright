@@ -40,6 +40,7 @@ function postDataOf(request) {
 export class Request {
   #event;
   #frame;
+  #serviceWorker;
   #untilClosed;
   #headers;
   #rawHeaders = Promise.withResolvers();
@@ -55,9 +56,10 @@ export class Request {
   #timing = { startTime: 0, domainLookupStart: -1, domainLookupEnd: -1, connectStart: -1, secureConnectionStart: -1,
     connectEnd: -1, requestStart: -1, responseStart: -1, responseEnd: -1 };
 
-  constructor(event, frame, redirectedFrom = null, untilClosed = promise => promise) {
+  constructor(event, frame, redirectedFrom = null, untilClosed = promise => promise, serviceWorker = null) {
     this.#event = event;
     this.#frame = frame;
+    this.#serviceWorker = serviceWorker;
     this.#untilClosed = untilClosed;
     this.#headers = headerList(event.request.headers);
     this.#postData = postDataOf(event.request);
@@ -79,7 +81,7 @@ export class Request {
   postData() { return this.postDataBuffer()?.toString('utf8') ?? null; }
   postDataJSON() { return parsePostData(this.postData(), this.headers()['content-type']); }
   isNavigationRequest() { return this.#event.type === 'Document' && this.#event.requestId === this.#event.loaderId; }
-  serviceWorker() { return null; }
+  serviceWorker() { return this.#serviceWorker; }
   redirectedFrom() { return this.#redirectedFrom; }
   redirectedTo() { return this.#redirectedTo; }
   failure() { return this.#failure === null ? null : { errorText: this.#failure }; }
@@ -92,6 +94,7 @@ export class Request {
     return response.measure();
   }
   frame() {
+    if (this.#serviceWorker) throw new Error('Service Worker requests do not have an associated frame.');
     if (!this.#frame) throw new Error('Frame for this navigation request is not available');
     return this.#frame;
   }
@@ -315,6 +318,10 @@ export class PageNetwork {
   #history = [];
   #rawHeaders = new RawHeaders();
   #closed = Promise.withResolvers();
+  #holding = false;
+  /** Requests that have not paused yet. Playwright never reports one that Chrome sends without pausing it. */
+  #held = new Map();
+  #paused = new Map();
 
   constructor(page, emit) {
     this.#page = page;
@@ -325,6 +332,24 @@ export class PageNetwork {
   requests() { return [...this.#history]; }
   request(requestId) { return this.#requests.get(requestId); }
   untilClosed = promise => Promise.race([promise, this.#closed.promise]);
+
+  hold(holding) {
+    this.#holding = holding;
+    this.#paused.clear();
+    if (!holding) for (const key of [...this.#held.keys()]) this.#release(key);
+  }
+
+  paused({ networkId, request: { url } }) {
+    if (!networkId) return;
+    if (this.#held.get(networkId)?.[1].request.url === url) this.#release(networkId);
+    else if (this.#holding) this.#paused.set(networkId, url);
+  }
+
+  #release(key) {
+    const held = this.#held.get(key);
+    this.#held.delete(key);
+    if (held) this.#start(...held);
+  }
 
   #response(request, payload, sessionId, requestId, hasExtraInfo) {
     const response = new Response(request, payload, async () => {
@@ -366,10 +391,12 @@ export class PageNetwork {
       this.#response(redirectedFrom, event.redirectResponse, sessionId, event.requestId, event.redirectHasExtraInfo);
       this.#finish(key, 'requestfinished', { timestamp: event.timestamp });
     }
-    const frame = event.frameId ? this.#page.frameById(event.frameId) : worker ? this.#page.mainFrame() : undefined;
-    if (!frame) return;
-    const request = new Request(event, frame, redirectedFrom, this.untilClosed);
+    const { serviceWorker } = this.#page;
+    const frame = serviceWorker ? undefined : event.frameId ? this.#page.frameById(event.frameId) : worker ? this.#page.mainFrame() : undefined;
+    if (!frame && !serviceWorker) return;
+    const request = new Request(event, frame, redirectedFrom, this.untilClosed, serviceWorker);
     this.#requests.set(key, request);
+    if (event.requestId === event.loaderId) this.#page.emit('documentrequest', request);
     if (request.isFavicon) return;
     this.#history.push(request);
     if (this.#history.length > historyLimit) this.#history.splice(0, this.#history.length - historyLimit);
@@ -394,7 +421,13 @@ export class PageNetwork {
     if (!method.startsWith('Network.')) return;
     // A navigation can start in one process and end in another, so its id alone identifies it.
     const key = params.requestId;
-    if (method === 'Network.requestWillBeSent') return this.#start(key, params, sessionId, worker);
+    if (method === 'Network.requestWillBeSent') {
+      const pausedURL = this.#paused.get(key);
+      this.#paused.delete(key);
+      if (!this.#holding || pausedURL === params.request.url) return this.#start(key, params, sessionId, worker);
+      return void this.#held.set(key, [key, params, sessionId, worker]);
+    }
+    if (this.#held.has(key) && (method === 'Network.loadingFailed' || method === 'Network.responseReceived' && params.response.fromServiceWorker)) this.#release(key);
     if (method === 'Network.requestWillBeSentExtraInfo') return this.#rawHeaders.sent(params);
     if (method === 'Network.responseReceivedExtraInfo') return this.#rawHeaders.received(params);
     if (method === 'Network.requestServedFromCache') return this.#rawHeaders.cached(key);
@@ -410,7 +443,11 @@ export class PageNetwork {
         else this.#finish(key, 'requestfailed', { timestamp, errorText: params.errorText || params.blockedReason || '' });
       }
     }
-    if (ended) this.#rawHeaders.done(key);
+    if (ended) {
+      this.#rawHeaders.done(key);
+      this.#held.delete(key);
+      this.#paused.delete(key);
+    }
     if (request) return;
     if (method === 'Network.webSocketCreated') return void this.#sockets.set(key, new WebSocket(this.#page, params.url));
     const socket = this.#sockets.get(key);
@@ -432,6 +469,8 @@ export class PageNetwork {
   dispose() {
     this.#closed.reject(new Error(closedMessage(this.#page.closeReason)));
     this.#requests.clear();
+    this.#held.clear();
+    this.#paused.clear();
     this.#sockets.clear();
     this.#rawHeaders.clear();
   }

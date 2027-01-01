@@ -189,6 +189,7 @@ export function modifierMask(modifiers) {
 export class DirectPage extends EventEmitter {
   #session;
   #sessionIdValue;
+  #held;
   #childSessions = new Map();
   #workerSessions = new Set();
   #colorScheme;
@@ -347,7 +348,20 @@ export class DirectPage extends EventEmitter {
       }, sessionId],
       ...commands.map(([method, params]) => [method, params, sessionId]),
     ];
-    const results = await this.#clientSendBatch(batch, { settled: true });
+    const held = this.#held;
+    const url = this.#url;
+    const ready = this.#clientSendBatch(batch, { settled: true }).then(results => {
+      const { frame } = this.#checkAttached(batch, results);
+      this.#frameId = frame.id;
+      // A held page can navigate before all replies are in.
+      if (!held || this.#url === url) this.#url = (frame.url || url) + (frame.urlFragment ?? '');
+    });
+    if (held) this.#hold(ready);
+    else await ready;
+    return sessionId;
+  }
+
+  #checkAttached(batch, results) {
     for (let i = 0; i < results.length; i++) {
       const outcome = results[i];
       if (outcome.status === 'rejected') {
@@ -357,10 +371,27 @@ export class DirectPage extends EventEmitter {
         throw outcome.reason;
       }
     }
-    const { frameTree: { frame } } = results[2].value;
-    this.#frameId = frame.id;
-    this.#url = frame.url + (frame.urlFragment ?? '');
-    return sessionId;
+    return results[2].value.frameTree;
+  }
+
+  #hold(reply) {
+    this.#held.push(reply);
+    void reply.catch(() => {});
+  }
+
+  /**
+   * Sends the commands of `setup` and then lets a paused page run. Chrome can keep the replies of a paused page until it
+   * runs, so until then `send()` does not wait for them. Any failure rejects here.
+   */
+  async setUpPaused(setup) {
+    this.#held = [];
+    const done = setup();
+    void done.catch(() => {});
+    // By now `setup` has sent all it can without a reply.
+    await new Promise(resolve => setImmediate(resolve));
+    const held = this.#held;
+    this.#held = undefined;
+    await Promise.all([this.client.send('Runtime.runIfWaitingForDebugger', {}, this.#sessionIdValue), done, ...held]);
   }
 
   attachExisting(sessionId, frameId, url = 'about:blank') {
@@ -387,7 +418,22 @@ export class DirectPage extends EventEmitter {
   }
 
   async send(method, params, onDispatch) {
-    return this.client.send(method, params, await this.attach(), onDispatch);
+    const sessionId = await this.attach();
+    const reply = this.client.send(method, params, sessionId, onDispatch);
+    // The caller needs the identifier in this reply.
+    if (!this.#held || method === 'Page.addScriptToEvaluateOnNewDocument') return reply;
+    this.#hold(reply);
+    return {};
+  }
+
+  async overrideTimezone(timezoneId) {
+    const sessionId = await this.attach();
+    const reply = this.client.send('Emulation.setTimezoneOverride', { timezoneId }, sessionId).catch(error => {
+      if (error.message.includes('Invalid timezone')) throw new Error('Invalid timezone ID: ' + timezoneId, { cause: error });
+      if (!error.message.includes('Timezone override is already in effect')) throw error;
+    });
+    if (this.#held) this.#hold(reply);
+    else await reply;
   }
 
   async sendBatch(commands) {

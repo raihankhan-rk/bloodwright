@@ -20,6 +20,7 @@ export class CDPSession extends EventEmitter {
   #sessionId;
   #parentId;
   #closed = false;
+  #pending = new Set();
   #onEvent = ({ method, params, sessionId }) => {
     if (sessionId === this.#sessionId) {
       this.emit(method, params);
@@ -28,9 +29,7 @@ export class CDPSession extends EventEmitter {
   };
   #close = () => {
     if (this.#closed) return;
-    this.#closed = true;
-    this.#client.off('event', this.#onEvent);
-    this.#client.off('disconnect', this.#close);
+    this.release();
     this.emit('close', this);
   };
 
@@ -52,6 +51,14 @@ export class CDPSession extends EventEmitter {
     return new CDPSession(client, sessionId, parentId);
   }
 
+  /** Ends this object without a `close` event. The browser keeps the session, and so what it changed. */
+  release() {
+    this.#closed = true;
+    this.#client.off('event', this.#onEvent);
+    this.#client.off('disconnect', this.#close);
+    for (const stop of this.#pending) stop();
+  }
+
   async send(method, params, { timeout = 0, signal } = {}) {
     if (this.#closed) throw new Error('cdpSession.send: ' + closedMessage());
     signal?.throwIfAborted();
@@ -60,7 +67,7 @@ export class CDPSession extends EventEmitter {
     const closed = () => reject(new Error('cdpSession.send: ' + closedMessage()));
     const abort = () => reject(new AbortError('The operation was aborted', { cause: signal.reason }));
     const timer = ms ? setTimeout(() => reject(new TimeoutError('cdpSession.send: Timeout ' + ms + 'ms exceeded.')), ms) : undefined;
-    this.prependOnceListener('close', closed);
+    this.#pending.add(closed);
     signal?.addEventListener('abort', abort, { once: true });
     const sent = this.#client.send(method, params, this.#sessionId).catch(error => {
       throw new Error('cdpSession.send: ' + (this.#closed ? closedMessage() : 'Protocol error (' + method + '): ' + error.message));
@@ -68,7 +75,7 @@ export class CDPSession extends EventEmitter {
     try { return await Promise.race([sent, stopped]); }
     finally {
       clearTimeout(timer);
-      this.off('close', closed);
+      this.#pending.delete(closed);
       signal?.removeEventListener('abort', abort);
     }
   }

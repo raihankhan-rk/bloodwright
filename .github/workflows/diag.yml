@@ -3,7 +3,7 @@ on: { push: { branches: ['devin/*-profile-diag-4'] } }
 permissions: { contents: read }
 jobs:
   diag:
-    strategy: { fail-fast: false, matrix: { a: [1, 2, 3, 4, 5, 6, 7, 8], b: [1, 2, 3, 4, 5, 6, 7] } }
+    strategy: { fail-fast: false, matrix: { a: [1, 2, 3, 4, 5, 6, 7, 8], b: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16] } }
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env: { BLOODWRIGHT_TEST_CHROME: google-chrome }
@@ -17,22 +17,12 @@ jobs:
       - name: CLI test on a fresh machine
         working-directory: packages/bloodwright
         run: |
-          [ $(( ${{ matrix.a }} % 2 )) = 0 ] && v=second || v=main
-          [ $v = main ] && cp ../../main193/packages/bloodwright/direct.js direct.js
-          [ $v = second ] && cp ../../second.js direct.js
-          for k in first 2 3 4 5 6 7 8; do
+          [ ${{ matrix.a }} -le 2 ] && v=main || v=second
+          cp ../../timed/$v.js direct.js
+          for k in first 2; do
+            rm -f /tmp/steps.log
             node --test --test-reporter=tap --test-name-pattern='persists a CLI profile' test/daemon-cli.test.js > o.log 2>&1 || true
-            if grep -qE "^ *ok .*persists a CLI" o.log; then echo "CLI $v $k pass"; else echo "CLI $v $k FAIL"; grep -A25 "not ok.*persists" o.log || tail -20 o.log; fi
+            if grep -qE "^ *ok .*persists a CLI" o.log; then r=pass; else r=FAIL; fi
+            echo "CLI $v $k $r $(grep -m1 duration_ms o.log | tr -d ' ') $(cat /tmp/steps.log)"
+            [ $r = pass ] || grep -A25 "not ok.*persists" o.log || tail -20 o.log
           done
-      - name: script
-        if: always()
-        run: |
-          git checkout packages/bloodwright/direct.js
-          ln -s $PWD/packages/bloodwright/node_modules main193/packages/bloodwright/node_modules
-          mkdir -p second/packages; cp -r packages/bloodwright second/packages/; cp second.js second/packages/bloodwright/direct.js
-          google-chrome --version
-          for k in 1 2; do
-            BW_VAR=base node reopen.mjs $PWD/main193 0 40; BW_VAR=noclose node reopen.mjs $PWD/main193 0 10
-            BW_VAR=second node reopen.mjs $PWD/second 0 40; BW_VAR=second400 node reopen.mjs $PWD/second 400 15
-            BW_VAR=flushfirst node reopen.mjs $PWD 0 25
-          done 2>&1 | tee h.log

@@ -25,7 +25,7 @@ async function run(t, source) {
 }
 
 test('a stale interception retires the route without hiding other failures', async () => {
-  const page = Object.assign(new EventEmitter(), { options: {}, isClosed: () => false, networkRequest: () => undefined });
+  const page = Object.assign(new EventEmitter(), { options: {}, isClosed: () => false, networkRequest: () => undefined, holdRequests() {} });
   const actions = [];
   const stale = new Error('Invalid InterceptionId.');
   const rejection = new Error('Unexpected protocol error');

@@ -14,7 +14,7 @@ import { operationTimeout } from './launcher.js';
 import { filterCookies, fromProtocolCookie, toProtocolCookie } from './runner-cookies.js';
 import { closedMessage, manageListeners, waitForEvent } from './runner-events.js';
 import { setExpectScope } from './runner-expect.js';
-import { checkHeaders, DownloadStore, initScriptSource, Page } from './runner-page.js';
+import { checkHeaders, DownloadStore, initScriptSource, Page, selectors } from './runner-page.js';
 import { Routes } from './runner-route.js';
 import { APIRequestContext, createRequestContext, request } from './runner-request.js';
 import { applyStorageState, saveStorageState } from './runner-storage.js';
@@ -23,7 +23,7 @@ import { watchTargets } from './runner-targets.js';
 import { assertions, loadConfig, projectOptions, startWebServers, workerCount } from './runner-config.js';
 
 export { ElementHandle, Frame, JSHandle } from './runner-handles.js';
-export { FrameLocator, Locator, Page } from './runner-page.js';
+export { FrameLocator, Locator, Page, selectors } from './runner-page.js';
 export { expect, mergeExpects } from './runner-expect.js';
 export { defineConfig } from './runner-config.js';
 export { devices } from './runner-devices.js';
@@ -154,7 +154,7 @@ function createTest(fixtures = new Map()) {
         'headless', 'timezoneId', 'isMobile', 'javaScriptEnabled', 'defaultBrowserType', 'ignoreHTTPSErrors',
         'geolocation', 'permissions', 'userAgent', 'locale', 'offline', 'deviceScaleFactor', 'hasTouch', 'screen',
         'httpCredentials', 'navigationTimeout', 'actionTimeout', 'acceptDownloads', 'bypassCSP', 'contrast', 'forcedColors',
-        'locateOnlyVisible', 'serviceWorkers', 'reuseContext', 'contextOptions'].includes(key);
+        'locateOnlyVisible', 'serviceWorkers', 'reuseContext', 'contextOptions', 'testIdAttribute'].includes(key);
       const ignorable = optionKey ? undefined : canIgnoreUse(key, value);
       if (ignorable && !isBuiltIn) continue;
       if (ignorable === false || !isBuiltIn && !optionKey) {
@@ -969,6 +969,7 @@ async function executeWorker(units, options, workerIndex, shutdown, report, shar
 
     const pageOptions = { timeout: info.timeout, ...mergeUse(options.use, entry.groups.map(group => group.options)) };
     const fixtureOptions = new Map(entry.groups.flatMap(group => [...group.fixtureOptions]));
+    selectors.setTestIdAttribute(pageOptions.testIdAttribute || 'data-testid');
     const headless = options.cliHeadless ?? pageOptions.headless ?? options.headless ?? true;
     const defaultBrowser = browserFor(headless);
     function getContext(browserFixture) {

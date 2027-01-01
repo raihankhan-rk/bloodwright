@@ -112,7 +112,7 @@ test('use, context and launch options without an effect are rejected, or warn wh
   const proxy = { server: 'http://proxy.example' };
   const context = { clientCertificates: [{ origin: 'https://a.example' }], proxy };
   const rejected = { ...context, browserName: 'firefox', connectOptions: { wsEndpoint: 'ws://a.example' },
-    defaultBrowserType: 'webkit', testIdAttribute: 'data-id' };
+    defaultBrowserType: 'webkit' };
   for (const [key, value] of Object.entries(rejected)) {
     assert.throws(() => load({ [key]: value }), new RegExp('settings: use\\.' + key + '\\.'));
   }

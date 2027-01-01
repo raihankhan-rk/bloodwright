@@ -243,10 +243,14 @@ test('a forced action does not run locator handlers', async ({ page }) => {
 test('a locator handler waits for its locator to hide unless told not to', async ({ page }) => {
   await page.setContent(overlay);
   let calls = 0;
-  await page.addLocatorHandler(page.locator('#veil'), async () => { calls++; });
-  expect(await message(page.locator('button').click({ timeout: 300 }))).toContain('TimeoutError');
+  await page.addLocatorHandler(page.locator('#veil'), async () => {
+    calls++;
+    await page.evaluate(() => { setTimeout(() => { document.querySelector('#veil').style.display = 'none'; }, 300); });
+  });
+  await page.locator('button').click();
   expect(calls).toBe(1);
   await page.removeLocatorHandler(page.locator('#veil'));
+  await page.evaluate(() => { document.querySelector('#veil').style.display = ''; });
   await page.addLocatorHandler(page.locator('#veil'), async () => { calls++; }, { noWaitAfter: true, times: 1 });
   await expect(page.locator('button')).toBeVisible();
   expect(calls).toBe(2);

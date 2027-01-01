@@ -14,7 +14,8 @@ import { shareBrowser, sharedBrowserClient } from './shared-browser.js';
 import { operationTimeout } from './launcher.js';
 import { filterCookies, fromProtocolCookie, toProtocolCookie } from './runner-cookies.js';
 import { closedMessage, waitForEvent } from './runner-events.js';
-import { checkHeaders, DownloadStore, expect as pageExpect, initScriptSource, Page } from './runner-page.js';
+import { expect, setExpectScope } from './runner-expect.js';
+import { checkHeaders, DownloadStore, initScriptSource, Page } from './runner-page.js';
 import { Routes } from './runner-route.js';
 import { APIRequestContext, createRequestContext, request } from './runner-request.js';
 import { applyStorageState, saveStorageState } from './runner-storage.js';
@@ -24,6 +25,8 @@ import { checkContextOptions, launchSettings, canIgnoreUse } from './runner-opti
 import { assertions, decodeConfig, encodeConfig, fullConfig, loadConfig, projectOptions, startWebServers, workerCount } from './runner-config.js';
 
 export { ElementHandle, Frame, FrameLocator, Locator, Page } from './runner-page.js';
+export { mergeExpects } from './runner-expect.js';
+export { expect };
 export { defineConfig } from './runner-config.js';
 export { devices } from './runner-devices.js';
 export { request };
@@ -38,11 +41,7 @@ const permissionTypes = new Map([
   ['local-network-access', 'localNetworkAccess'], ['screen-wake-lock', 'wakeLockScreen'],
 ]);
 const runtime = new AsyncLocalStorage();
-export const expect = Object.assign(actual => pageExpect(actual, false, runtime.getStore()?.signal), {
-  poll: pageExpect.poll,
-  stringContaining: pageExpect.stringContaining,
-  arrayContaining: pageExpect.arrayContaining,
-});
+setExpectScope(() => runtime.getStore());
 const timerHook = createHook({
   init(id, type, _trigger, timer) {
     if (type !== 'Timeout') return;
@@ -418,7 +417,8 @@ const testsIn = group => group.entries.flatMap(entry => entry.entries ? testsIn(
 /** Runs `fn` within what remains of the time budget `slot`. `message` describes the timeout. */
 async function withTimeout(fn, slot, message, info) {
   const controller = new AbortController();
-  const scope = { signal: controller.signal, timers: new Set(), timedOut: false, pendingSteps: new Set(), info, test: activeTest };
+  const scope = { signal: controller.signal, timers: new Set(), timedOut: false, pendingSteps: new Set(), info, test: activeTest,
+    softErrors: info ? { push: error => info.record(error) } : [] };
   let paused = 0;
   let timer, startedAt = performance.now();
   const spend = () => {
@@ -435,6 +435,7 @@ async function withTimeout(fn, slot, message, info) {
     const pending = [...scope.pendingSteps].map(step => step.label + (step.reason ? ': ' + step.reason : ''));
     fail(new TestTimeout(message(slot.timeout) + (pending.length ? ' Waiting for ' + pending.join('; ') : '')));
   }
+  scope.deadline = () => slot.timeout && !paused ? { timeout: slot.timeout, deadline: startedAt + slot.timeout - slot.elapsed } : undefined;
   function arm() {
     clearTimeout(timer);
     if (slot.timeout && !paused) timer = setTimeout(expire, Math.max(0, slot.timeout - slot.elapsed - (performance.now() - startedAt)));
@@ -461,8 +462,13 @@ async function withTimeout(fn, slot, message, info) {
   });
   const outerPhase = failPhase;
   failPhase = fail;
-  try { return await Promise.race([canceled, runtime.run(scope, fn, controller.signal)]); }
-  finally {
+  const errors = [];
+  let result;
+  try { result = await Promise.race([canceled, runtime.run(scope, fn, controller.signal)]); }
+  catch (error) {
+    if (info) throw error;
+    errors.push(error);
+  } finally {
     failPhase = outerPhase;
     clearTimeout(timer);
     if (!paused) spend();
@@ -472,6 +478,8 @@ async function withTimeout(fn, slot, message, info) {
     scope.finished = !controller.signal.aborted;
     controller.abort();
   }
+  if (!info) checkErrors([...scope.softErrors, ...errors]);
+  return result;
 }
 
 const errorText = error => error?.stack ?? String(error);
@@ -554,6 +562,9 @@ function startFixture(name, setup, deps, info) {
     get timedOut() { return phase.timedOut; },
     get pendingSteps() { return phase.pendingSteps; },
     get info() { return phase.info; },
+    get softErrors() { return phase.softErrors; },
+    get finished() { return phase.finished; },
+    get deadline() { return phase.deadline; },
     get test() { return phase.test; },
   };
   const done = Promise.resolve().then(() => runtime.run(scope, setup, deps, async value => {
@@ -618,7 +629,7 @@ async function withSignalCleanup(run, worker = false) {
 
 const closeErrorText = error => error?.message ?? String(error);
 
-function browserOptions({ timeout, shareBrowser: _, expectTimeout: _expect, retries: _retries, use, cliHeadless: _headless,
+function browserOptions({ timeout, shareBrowser: _, expect: _expect, retries: _retries, use, cliHeadless: _headless,
   config: _config, projectIndex: _project, ...options }) {
   const given = Object.fromEntries(Object.entries(options).filter(([, value]) => value !== undefined));
   return { timeout: timeout && Math.max(timeout, 30_000), ...launchSettings(use), ...given };
@@ -1502,7 +1513,7 @@ function workerMain() {
       let reply;
       try {
         options.config = decodeConfig(options.config);
-        reply = await assertions.run(options.expectTimeout,
+        reply = await assertions.run(options.expect,
           () => execute(workerUnits(unit, knownFiles, shutdown, project, options.config.config.rootDir), options, workerIndex, shutdown, workerReport, shared));
       } catch (error) { reply = { error: errorText(error) }; }
       if (shutdown.signal.aborted || !process.connected) return;
@@ -1606,7 +1617,7 @@ async function run(paths, { config: configPath, project: selected, workers: cliW
       const execution = { ...options, use, retries, cliHeadless, config: resolved, projectIndex: project.index,
         headless: cliHeadless ?? use.headless ?? use.launchOptions?.headless,
         timeout: operationTimeout(cliTimeout ?? project.timeout),
-        expectTimeout: expect?.timeout === undefined ? undefined : operationTimeout(expect.timeout) };
+        expect: { timeout: expect?.timeout === undefined ? undefined : operationTimeout(expect.timeout), toPass: expect?.toPass } };
       reports.push(...await runProject(active, units, files, workers, execution, shutdown, project.name, booted));
     }
   } finally {
@@ -1628,7 +1639,7 @@ function checkTransferable(use) {
 async function runProject(active, units, files, workers, execution, shutdown, project, booted) {
   if (workers === 1) {
     const report = collectResults();
-    const { closeError } = await assertions.run(execution.expectTimeout, () => execute([active], execution, 0, shutdown, report));
+    const { closeError } = await assertions.run(execution.expect, () => execute([active], execution, 0, shutdown, report));
     return [{ results: report.results, closeError }];
   }
   const queue = [...units];

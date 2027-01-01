@@ -16,7 +16,7 @@ const errors = {
   config: { ...shared, build: undefined, failOnFlakyTests: false, globalSetup: undefined, globalTeardown: undefined, globalTimeout: 0,
     maxFailures: 0, retryStrategy: undefined, shard: null, tag: [], tsconfig: undefined },
   project: { ...shared, dependencies: [], teardown: undefined, webServer: undefined, workers: undefined },
-  expect: { toPass: undefined, toMatchAriaSnapshot: undefined },
+  expect: { toMatchAriaSnapshot: undefined },
   webServer: { ignoreHTTPSErrors: false, wait: undefined },
 };
 const artifacts = { ignoreSnapshots: false };

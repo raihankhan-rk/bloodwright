@@ -272,10 +272,13 @@ test('exposes daemon pool lifecycle through RPC and CLI', async t => {
 });
 
 async function livePool(t) {
-  const profileDir = await directory(t);
+  const profileDir = await mkdtemp(join(tmpdir(), 'bw-pool-'));
   const pool = new BrowserPool({ minBrowsers: 1, maxBrowsers: 1, profileDir,
     launchOptions: { engine: 'chromium', executablePath } });
-  t.after(() => pool.close());
+  t.after(async () => {
+    await pool.close();
+    await rm(profileDir, { recursive: true, force: true });
+  });
   await pool.prewarm();
   return { pool, profileDir };
 }

@@ -44,6 +44,66 @@ test('a single webServer port supplies the default baseURL', () => {
   }
 });
 
+test('config settings that could change a result are rejected, and output settings warn', t => {
+  const warn = t.mock.method(console, 'warn', () => {});
+  const load = (config, selected) => projectOptions(config, process.cwd(), selected, /\.spec\.js$/);
+  const server = { command: 'node server.js', port: 5173 };
+  const rejected = {
+    build: { external: ['**/*.js'] }, failOnFlakyTests: true, globalSetup: './setup', globalTeardown: './teardown', globalTimeout: 1000,
+    maxFailures: 1, repeatEach: 2, respectGitIgnore: true, retryStrategy: 'deferred', shard: { current: 1, total: 2 },
+    tag: '@smoke', tsconfig: './tsconfig.json',
+  };
+  for (const [key, value] of Object.entries(rejected)) {
+    assert.throws(() => load({ [key]: value }), new RegExp('does not support these config settings: ' + key + '\\.'));
+  }
+  for (const [key, value] of Object.entries({ dependencies: ['setup'], teardown: 'cleanup', repeatEach: 2, respectGitIgnore: true,
+    webServer: server, workers: 1 })) {
+    assert.throws(() => load({ projects: [{ [key]: value }] }), new RegExp('settings: project\\.' + key + '\\.'));
+  }
+  assert.throws(() => load({ expect: { toPass: { timeout: 1 } }, webServer: { ...server, ignoreHTTPSErrors: true } }),
+    /settings: expect\.toPass, webServer\.ignoreHTTPSErrors\./);
+  assert.equal(warn.mock.callCount(), 0);
+
+  load({ repeatEach: 1, maxFailures: 0, shard: null, failOnFlakyTests: false, tag: [], quiet: false, projects: [{ dependencies: [] }] });
+  assert.equal(warn.mock.callCount(), 0);
+
+  load({ reporter: 'html', outputDir: 'results', webServer: { ...server, stdout: 'pipe' }, projects: [{ name: 'a', ignoreSnapshots: true }, { snapshotDir: 'b' }] });
+  assert.deepEqual(warn.mock.calls.map(call => call.arguments[0]),
+    ['bloodwright test ignores these config settings: reporter, webServer.stdout, project.ignoreSnapshots']);
+
+  const projects = [{ name: 'fast' }, { name: 'slow', default: false, dependencies: ['fast'] }];
+  assert.deepEqual(load({ projects }).map(project => project.name), ['fast']);
+  assert.throws(() => load({ projects }, ['slow']), /project\.dependencies/);
+});
+
+test('config use sets custom fixture options, below later fixtures and test.use', async t => {
+  const dir = await fixture(t, {
+    'playwright.config.mjs': `
+      const pattern = process.env.PATTERN ? /x/ : undefined;
+      export default { use: { user: 'config', level: 1, pattern }, projects: [{ name: 'a', use: { user: 'project' } }] };
+    `,
+    'options.spec.mjs': `
+      import assert from 'node:assert/strict';
+      import { test as base } from 'bloodwright-core/test';
+      const test = base.extend({
+        user: ['default', { option: true }], level: [0, { option: true, scope: 'worker' }], other: ['default', { option: true }],
+        greeting: async ({ user }, use) => use('hi ' + user),
+      });
+      test('config', ({ user, level, other, greeting }) => {
+        assert.deepEqual([user, level, other, greeting], ['project', 1, 'default', 'hi project']);
+      });
+      test.extend({ user: async ({ user }, use) => use(user + '!') })('later fixture', ({ user }) => assert.equal(user, 'project!'));
+      test.describe('suite', () => {
+        test.use({ user: 'suite' });
+        test('use', ({ greeting }) => assert.equal(greeting, 'hi suite'));
+      });
+    `,
+  });
+  for (const workers of ['1', '2']) assert.match((await run(dir, '--workers', workers)).stdout, /3 passed, 0 failed/);
+  await assert.rejects(exec(process.execPath, [cli, 'test', '--workers', '2'], { cwd: dir, env: { ...process.env, PATTERN: '1' } }),
+    /use\.pattern must be plain JSON data/);
+});
+
 test('baseURL fixture reflects config, project and suite use', async t => {
   const dir = await fixture(t, {
     'playwright.config.ts': `

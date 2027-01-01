@@ -143,6 +143,8 @@ Redaction is on by default. `includeInputValues: true` includes fill, type and e
 
 This runner supports the `page`, `context`, and `browser` fixtures, custom test- and worker-scoped fixtures through `test.extend()`, `testInfo`, `test.skip()`, `fixme()`, `fail()`, `slow()`, `abort()` and `info()`, tags and annotations, CSS and basic DOM role/text locators, and hooks. Use `test.use()` for `viewport`, `baseURL`, `colorScheme`, `reducedMotion`, `headless`, `extraHTTPHeaders`, `storageState`, `geolocation`, `permissions`, `userAgent`, and `javaScriptEnabled`. Keep using `playwright test` with the adapter for Playwright APIs and config options outside this subset.
 
+A config or project setting this runner does not support stops the run when it could change a result, such as `shard`, `globalSetup` or `dependencies`. Settings that only change output, such as `reporter` and `outputDir`, are listed in a warning and ignored.
+
 With multiple workers and a config file, tests in each spec stay together unless `fullyParallel` is enabled. Without a config, independent tests are assigned to the next available worker and specs with `beforeAll` or `afterAll` stay together. A spec with `test.describe.serial()` always stays on one worker in declaration order. The serial marker controls scheduling only; it does not skip later tests after a failure.
 
 The supported subset includes:

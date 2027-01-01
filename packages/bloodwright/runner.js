@@ -7,6 +7,7 @@ import nodeModule, { register } from 'node:module';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { setImmediate as settled } from 'node:timers/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { isDeepStrictEqual } from 'node:util';
 import { MessageChannel } from 'node:worker_threads';
 import { launchDirect } from './direct.js';
 import { shareBrowser, sharedBrowserClient } from './shared-browser.js';
@@ -270,7 +271,7 @@ function createTest(fixtures = new Map()) {
         throw new TypeError('Invalid lightweight runner fixture: ' + name);
       }
       const optionKey = option === true ? inherited?.optionKey ?? {} : undefined;
-      extended.set(name, { setup, scope, auto, inherited, optionKey });
+      extended.set(name, { setup, scope, auto, inherited, optionKey, configurable: isTuple && options.option === true });
     }
     return createTest(extended);
   };
@@ -940,6 +941,7 @@ async function executeWorker(units, options, workerIndex, shutdown, report, shar
   };
   shutdown.cleanups.push(closeBrowser);
   const workerCache = new Map();
+  const configured = new Map();
   const workerInstances = [];
   const remaining = new Map();
   const started = new Map();
@@ -1034,6 +1036,10 @@ async function executeWorker(units, options, workerIndex, shutdown, report, shar
       if (worker && definition.scope !== 'worker') throw new Error('Worker fixture cannot depend on test fixture: ' + name);
       const override = fixtureOptions.get(definition.optionKey);
       if (override?.value !== undefined) return { instance: override, value: override.value };
+      if (definition.configurable && options.use?.[name] !== undefined) {
+        if (!configured.has(name)) configured.set(name, { instance: {}, value: options.use[name] });
+        return configured.get(name);
+      }
       if (chain.some(item => item.definition === definition)) {
         throw new Error('Fixture dependency cycle: ' + [...chain.map(item => item.name), name].join(' -> '));
       }
@@ -1518,6 +1524,7 @@ async function run(paths, { config: configPath, project: selected, workers: cliW
     closeWebServers = await startWebServers(config.webServer, root, shutdown);
     for (const { project, active, units } of runs) {
       const { use, retries, expect } = project;
+      if (workers > 1) checkTransferable(use);
       const execution = { ...options, use, retries, cliHeadless, config: resolved, projectIndex: project.index, headless: cliHeadless ?? use.headless,
         timeout: operationTimeout(cliTimeout ?? project.timeout),
         expectTimeout: expect?.timeout === undefined ? undefined : operationTimeout(expect.timeout) };
@@ -1528,6 +1535,15 @@ async function run(paths, { config: configPath, project: selected, workers: cliW
     await closeWebServers?.();
   }
   return reportResults(reports, total, durations, shutdown);
+}
+
+/** Workers receive `use` as JSON, which would silently change a function, RegExp or Date. */
+function checkTransferable(use) {
+  for (const [name, value] of Object.entries(use)) {
+    if (value !== undefined && !isDeepStrictEqual(JSON.parse(JSON.stringify(value) ?? 'null'), value)) {
+      throw new Error('use.' + name + ' must be plain JSON data to run with more than one worker. Use --workers 1');
+    }
+  }
 }
 
 async function runProject(active, units, files, workers, execution, shutdown, project, booted) {

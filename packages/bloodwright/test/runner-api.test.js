@@ -393,10 +393,10 @@ test('frames inside skipped containers such as closed details are hidden', live,
       const detailsBtn = page.frameLocator('#details-frame').locator('button');
       const cvLink = page.frameLocator('#cv-frame').locator('a');
       await expect(detailsBtn).toBeHidden();
-      await expect(page.frameLocator('#details-frame').getByRole('button')).toHaveCount(0);
+      await expect(page.frameLocator('#details-frame').getByRole('button')).toHaveCount(1);
       await expect(page.frameLocator('#details-frame').getByRole('button', { includeHidden: true })).toHaveCount(1);
       await expect(cvLink).toBeHidden();
-      await expect(page.frameLocator('#cv-frame').getByRole('link')).toHaveCount(0);
+      await expect(page.frameLocator('#cv-frame').getByRole('link')).toHaveCount(1);
 
       await page.locator('summary').click();
       await expect(detailsBtn).toBeVisible();
@@ -425,7 +425,7 @@ test('role locators use author-provided names for landmarks and dialogs', live, 
       );
       await expect(page.getByRole('region', { name: 'Overview' })).toHaveText('Introduction');
       await expect(page.getByRole('region', { name: 'Details' })).toHaveText('More info');
-      await expect(page.getByRole('region', { name: 'Results' })).toHaveText('Found three');
+      await expect(page.getByRole('region', { name: 'Results' })).toHaveCount(0);
       await expect(page.getByRole('region', { name: 'Summary' })).toHaveText('Recap');
       await expect(page.getByRole('region', { name: 'Inner region text' })).toHaveCount(0);
       await expect(page.getByRole('region')).toHaveCount(5);

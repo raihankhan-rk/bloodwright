@@ -80,3 +80,52 @@ P('BrowserContextOptions.recordHar#cross-site-frame-and-worker', async ({ browse
     assert(entry.response.content.text, name);
   }
 });
+
+/** Opens a page whose service worker is running. */
+async function openServiceWorker(page, context, S) {
+  const [worker] = await Promise.all([context.waitForEvent('serviceworker'), page.goto(S + '/a').then(() => page.evaluate(async () => {
+    await navigator.serviceWorker.register('/sw.js');
+    await navigator.serviceWorker.ready;
+  }))]);
+  return worker;
+}
+const fromWorker = (context, worker, event, path) => Promise.all([
+  context.waitForEvent(event, (value) => value.url().endsWith(path)), worker.evaluate(read, path),
+]);
+P('Request.serviceWorker#service-worker-request', async ({ page, context, S }) => {
+  const worker = await openServiceWorker(page, context, S);
+  const [request] = await fromWorker(context, worker, 'request', '/echo?sw');
+  assert.equal(request.serviceWorker(), worker);
+});
+P('Request.frame#service-worker-request', async ({ page, context, S }) => {
+  const [request] = await fromWorker(context, await openServiceWorker(page, context, S), 'request', '/echo?sw');
+  assert.throws(() => request.frame(), /Service Worker requests do not have an associated frame/);
+});
+P('BrowserContext.route#service-worker', async ({ page, context, S }) => {
+  const routed = [];
+  await context.route(/sw\.js|echo/, (route) => {
+    routed.push(new URL(route.request().url()).pathname);
+    return route.request().url().endsWith('sw.js') ? route.continue() : route.fulfill({ body: 'mocked' });
+  });
+  const worker = await openServiceWorker(page, context, S);
+  assert.equal(await worker.evaluate(read, '/echo'), 'mocked');
+  assert.deepEqual(routed, ['/sw.js', '/echo']);
+});
+P('Page.route#not-service-worker', async ({ page, context, S }) => {
+  const worker = await openServiceWorker(page, context, S);
+  await page.route('**/echo', (route) => route.fulfill({ body: 'mocked' }));
+  assert.match(await worker.evaluate(read, '/echo'), /"method":"GET"/);
+});
+P('BrowserContextOptions.recordHar#service-worker', async ({ browser, S }) => {
+  const path = tmp('service-worker.har');
+  const context = await browser.newContext({ recordHar: { path } });
+  const worker = await openServiceWorker(await context.newPage(), context, S);
+  await worker.evaluate(read, '/echo?har-sw');
+  await context.close();
+  const { entries } = JSON.parse(fs.readFileSync(path, 'utf8')).log;
+  for (const name of ['/sw.js', '/echo?har-sw']) {
+    const entry = entries.find(({ request }) => request.url.endsWith(name));
+    assert(entry?.response.content.text, name);
+    assert.equal(entry.pageref, undefined);
+  }
+});

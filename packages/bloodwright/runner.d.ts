@@ -261,6 +261,7 @@ interface ContextEvents extends SharedEvents {
   pageclose: Page;
   pageload: Page;
   weberror: WebError;
+  serviceworker: Worker;
 }
 
 type EventPredicate<Event> = (value: Event) => boolean | Promise<boolean>;
@@ -334,6 +335,11 @@ export class Page implements Finders, AsyncDisposable, Bindings {
   readonly localStorage: WebStorage;
   readonly sessionStorage: WebStorage;
   requestGC(): Promise<void>;
+  readonly webmcp: WebMCP;
+  pause(): Promise<void>;
+  pickLocator(): Promise<Locator>;
+  cancelPickLocator(): Promise<void>;
+  hideHighlight(): Promise<void>;
   keyboard: {
     down(key: string): Promise<void>;
     up(key: string): Promise<void>;
@@ -567,6 +573,8 @@ export class Locator implements Finders {
   dblclick(options?: LocatorPointerOptions & { button?: MouseButton; delay?: number }): Promise<void>;
   dispatchEvent(type: string, eventInit?: Record<string, unknown>, options?: ActionOptions): Promise<void>;
   hover(options?: LocatorPointerOptions): Promise<void>;
+  highlight(options?: { style?: string | Record<string, string | number> }): Promise<AsyncDisposable & { dispose(): Promise<void> }>;
+  hideHighlight(): Promise<void>;
   focus(options?: ActionOptions): Promise<void>;
   boundingBox(options?: ActionOptions): Promise<{ x: number; y: number; width: number; height: number } | null>;
   scrollIntoViewIfNeeded(options?: ActionOptions): Promise<void>;
@@ -904,6 +912,26 @@ export interface Coverage {
   startCSSCoverage(options?: { resetOnNavigation?: boolean }): Promise<void>;
   stopCSSCoverage(): Promise<{ url: string; text?: string; ranges: { start: number; end: number }[] }[]>;
 }
+export interface Debugger {
+  pausedDetails(): { location: { file: string; line?: number; column?: number }; title: string } | null;
+  requestPause(): Promise<void>;
+  resume(): Promise<void>;
+  next(): Promise<void>;
+  runTo(location: { file: string; line?: number; column?: number }): Promise<void>;
+  on(event: 'pausedstatechanged', listener: () => void): this;
+  once(event: 'pausedstatechanged', listener: () => void): this;
+  off(event: 'pausedstatechanged', listener: () => void): this;
+}
+export interface WebMCPTool {
+  name: string;
+  description: string;
+  inputSchema?: object;
+  annotations?: { readOnly?: boolean; untrustedContent?: boolean; consequential?: boolean };
+}
+export interface WebMCP {
+  tools(options?: { timeout?: number }): Promise<WebMCPTool[]>;
+  callTool(name: string, input?: any, options?: { timeout?: number }): Promise<any>;
+}
 export interface WebStorage {
   items(): Promise<{ name: string; value: string }[]>;
   getItem(name: string): Promise<string | null>;
@@ -964,6 +992,8 @@ export interface BrowserContext extends Bindings, Routing, AsyncDisposable, Even
   newCDPSession(target: Page | Frame): Promise<CDPSession>;
   /** @deprecated Chrome no longer has background pages, so this is always empty. */
   backgroundPages(): Page[];
+  serviceWorkers(): Worker[];
+  readonly debugger: Debugger;
   newPage(): Promise<Page>;
   pages(): Page[];
   isClosed(): boolean;

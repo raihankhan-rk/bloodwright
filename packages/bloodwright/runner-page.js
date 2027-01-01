@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { mkdtempSync } from 'node:fs';
+import { mkdirSync, mkdtempSync } from 'node:fs';
 import { copyFile, readFile, rm, stat } from 'node:fs/promises';
 import { STATUS_CODES } from 'node:http';
 import { tmpdir } from 'node:os';
@@ -1514,9 +1514,11 @@ export class DownloadStore {
   #directory;
   #enabled;
   #pending = new Map();
+  #files = [];
 
-  constructor(client, browserContextId, pages, accept = true) {
-    this.accept = accept;
+  constructor(client, browserContextId, pages, { acceptDownloads = true, downloadsPath } = {}) {
+    this.accept = acceptDownloads;
+    this.downloadsPath = downloadsPath;
     this.client = client;
     this.browserContextId = browserContextId;
     this.pages = pages;
@@ -1530,6 +1532,7 @@ export class DownloadStore {
       const { promise, resolve } = Promise.withResolvers();
       this.#pending.set(guid, resolve);
       const file = join(this.#directory, guid);
+      this.#files.push(file);
       const path = async () => {
         const failure = await promise;
         if (failure) throw new Error('Download failed: ' + failure);
@@ -1552,7 +1555,8 @@ export class DownloadStore {
 
   enable() {
     if (!this.#enabled) {
-      this.#directory = mkdtempSync(join(tmpdir(), 'bloodwright-download-'));
+      if (this.downloadsPath) mkdirSync(this.#directory = resolve(this.downloadsPath), { recursive: true });
+      else this.#directory = mkdtempSync(join(tmpdir(), 'bloodwright-download-'));
       this.client.on('event', this.#event);
       this.#enabled = this.client.send('Browser.setDownloadBehavior', {
         browserContextId: this.browserContextId, behavior: this.accept ? 'allowAndName' : 'deny',
@@ -1567,7 +1571,8 @@ export class DownloadStore {
     this.client.off('event', this.#event);
     for (const resolve of this.#pending.values()) resolve('Browser context closed');
     this.#pending.clear();
-    await rm(this.#directory, { recursive: true, force: true });
+    if (this.downloadsPath) await Promise.all(this.#files.map(file => rm(file, { force: true })));
+    else await rm(this.#directory, { recursive: true, force: true });
   }
 }
 

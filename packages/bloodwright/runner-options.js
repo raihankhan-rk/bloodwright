@@ -6,11 +6,11 @@ const isDefault = (value, fallback) => value === undefined || value === fallback
 
 const shared = { repeatEach: 1, respectGitIgnore: false };
 // Browser context options that have no effect yet, under `use`, `use.contextOptions` and browser.newContext().
-const context = { clientCertificates: [] };
-const contextOutput = { logger: undefined, recordHar: undefined, recordVideo: undefined };
+const context = {};
+const contextOutput = { recordHar: undefined, recordVideo: undefined };
 const errors = {
   use: { ...context, browserName: 'chromium', connectOptions: undefined, defaultBrowserType: 'chromium', testIdAttribute: 'data-testid' },
-  launch: { slowMo: 0 },
+  launch: {},
   config: { ...shared, build: undefined, failOnFlakyTests: false, globalSetup: undefined, globalTeardown: undefined, globalTimeout: 0,
     maxFailures: 0, retryStrategy: undefined, shard: null, tag: [], tsconfig: undefined },
   project: { ...shared, dependencies: [], teardown: undefined, webServer: undefined, workers: undefined },
@@ -20,8 +20,7 @@ const errors = {
 const artifacts = { ignoreSnapshots: false, metadata: undefined, outputDir: undefined, snapshotDir: undefined, snapshotPathTemplate: undefined };
 const warnings = {
   use: { screenshot: 'off', trace: 'off', video: 'off' },
-  launch: { artifactsDir: undefined, downloadsPath: undefined, handleSIGHUP: undefined, handleSIGINT: undefined, handleSIGTERM: undefined,
-    logger: undefined, tracesDir: undefined },
+  launch: { tracesDir: undefined },
   config: { ...artifacts, captureGitInfo: undefined, name: undefined, preserveOutput: undefined, quiet: false,
     reporter: undefined, reportSlowTests: null, updateSnapshots: undefined, updateSourceMethod: undefined },
   project: artifacts,
@@ -39,6 +38,11 @@ const launchKeys = ['args', 'channel', 'chromiumSandbox', 'env', 'executablePath
 export function launchSettings({ channel, launchOptions = {} } = {}) {
   const picked = Object.fromEntries(launchKeys.filter(key => launchOptions[key] !== undefined).map(key => [key, launchOptions[key]]));
   return channel === undefined ? picked : { ...picked, channel };
+}
+
+/** What `launchOptions` changes in every context of that browser. */
+export function launchContext({ artifactsDir, downloadsPath = artifactsDir, logger, proxy, slowMo } = {}) {
+  return defined({ downloadsPath, logger, proxy, slowMo });
 }
 
 export const defined = (options = {}) => Object.fromEntries(Object.entries(options).filter(([, value]) => value !== undefined));
@@ -79,12 +83,11 @@ export function checkContextOptions(options) {
   checkChoices(options);
 }
 
-const configOnly = { launchOptions: undefined, channel: undefined };
 const warned = new Set();
 
 /** Whether `test.use()` can go on without a known option it cannot apply. Undefined when the option is not one of those. */
 export function canIgnoreUse(key, value) {
-  const table = [errors.use, configOnly, warnings.use].find(table => Object.hasOwn(table, key));
+  const table = [errors.use, warnings.use].find(table => Object.hasOwn(table, key));
   if (!table) return;
   if (isDefault(value, table[key])) return true;
   if (table !== warnings.use) return false;

@@ -31,7 +31,7 @@ function bypasses(url, bypass = '') {
     .some(host => ('.' + url.hostname).endsWith(host.startsWith('.') ? host : '.' + host));
 }
 
-function readBytes(socket, count) {
+export function readBytes(socket, count) {
   return new Promise((resolve, reject) => {
     const done = (error, data) => {
       socket.off('readable', read);
@@ -96,17 +96,27 @@ function httpTunnel(proxy, { username, password = '' }, host, port) {
   });
 }
 
+/** A TCP connection to the host of `url`, through the proxy unless it is bypassed. */
+export function openTunnel(proxy, url) {
+  const host = url.hostname.replace(/^\[|\]$/g, '');
+  const port = Number(url.port || defaultPorts[url.protocol]);
+  if (!proxy || bypasses(url, proxy.bypass)) {
+    return new Promise((resolve, reject) => {
+      const socket = connect(port, host, () => { socket.off('error', reject); resolve(socket); });
+      socket.once('error', reject);
+    });
+  }
+  const server = proxyUrl(proxy);
+  return server.protocol.startsWith('socks') ? socksTunnel(server, host, port) : httpTunnel(server, proxy, host, port);
+}
+
 /** An agent that tunnels one request through the proxy, or undefined when the request goes direct. */
 export function proxyAgent(proxy, url) {
   if (!proxy || bypasses(url, proxy.bypass)) return;
-  const server = proxyUrl(proxy);
   const secure = url.protocol === 'https:';
   const agent = new (secure ? HttpsAgent : HttpAgent)({ keepAlive: false });
   agent.createConnection = (options, callback) => {
-    const host = url.hostname.replace(/^\[|\]$/g, '');
-    const port = Number(url.port || defaultPorts[url.protocol]);
-    const tunnel = server.protocol.startsWith('socks') ? socksTunnel(server, host, port) : httpTunnel(server, proxy, host, port);
-    tunnel.then(socket => callback(null, secure ? tlsConnect({ ...options, socket, host }) : socket), callback);
+    openTunnel(proxy, url).then(socket => callback(null, secure ? tlsConnect({ ...options, socket }) : socket), callback);
   };
   return agent;
 }

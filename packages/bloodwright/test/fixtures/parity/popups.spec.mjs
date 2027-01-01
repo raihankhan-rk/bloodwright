@@ -68,3 +68,23 @@ test('popups that close at once are reported', async () => {
     }
   }
 });
+
+test('a shared browser reports popups to each client', async () => {
+  const server = await chromium.launchServer({ executablePath: process.env.PARITY_BROWSER });
+  const clients = await Promise.all([1, 2].map(() => chromium.connect(server.wsEndpoint())));
+  const contexts = await Promise.all(clients.map(client => client.newContext()));
+  for (const context of contexts) {
+    await context.addInitScript(() => { window.early = 'early'; });
+    const page = await context.newPage();
+    await page.goto(origin);
+    for (const open of Object.values(kinds)) {
+      const [opened] = await Promise.all([context.waitForEvent('page'), page.evaluate(open)]);
+      expect(opened.url()).toBe(origin + '/popup');
+      await opened.waitForLoadState();
+      expect(await opened.evaluate(() => window.seen[0])).toBe('early');
+      await opened.close();
+    }
+  }
+  expect(contexts.map(context => context.pages().length)).toEqual([1, 1]);
+  await server.close();
+});

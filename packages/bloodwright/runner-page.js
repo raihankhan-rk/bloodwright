@@ -1898,7 +1898,7 @@ export class Page extends DirectPage {
         await page.routing.update();
         await prepare?.(page);
       };
-      if (prepare) await page.setUpPaused(setup);
+      if (prepare) await page.setUpPopup(setup);
       else {
         await setup();
         await page.send('Runtime.runIfWaitingForDebugger');

@@ -190,6 +190,7 @@ export class DirectPage extends EventEmitter {
   #session;
   #sessionIdValue;
   #held;
+  #initialEmpty = false;
   #childSessions = new Map();
   #workerSessions = new Set();
   #colorScheme;
@@ -351,14 +352,12 @@ export class DirectPage extends EventEmitter {
     ];
     const held = this.#held;
     const url = this.#url;
-    const navigated = held && this.#firstNavigation();
-    const ready = this.#clientSendBatch(batch, { settled: true }).then(async results => {
+    const ready = this.#clientSendBatch(batch, { settled: true }).then(results => {
       const { frame } = this.#checkAttached(batch, results);
       this.#frameId = frame.id;
-      // Like Playwright, wait until a new page has left its initial empty document.
-      if (held && (frame.url === '' || frame.url === ':')) await navigated;
-      // A held page can navigate before all replies are in.
-      else if (!held || this.#url === url) this.#url = frame.url + (frame.urlFragment ?? '');
+      this.#initialEmpty = frame.url === '' || frame.url === ':';
+      // A popup can navigate before all replies are in.
+      if (this.#url === url) this.#url = frame.url + (frame.urlFragment ?? '');
     });
     if (held) this.#hold(ready);
     else await ready;
@@ -397,26 +396,33 @@ export class DirectPage extends EventEmitter {
   }
 
   /**
-   * Sends the commands of `setup` and then lets a paused page run. Chrome can keep the replies of a paused page until it
-   * runs, so until then `send()` does not wait for them. Any failure rejects here.
+   * Sets up a popup that is paused before its first script, and resolves once it has left its initial empty document, as
+   * Playwright does. Chrome can keep the replies of a paused page until it runs, so `send()` does not wait for them until
+   * `setup` has sent its commands and the popup runs. Any failure rejects here.
    */
-  async setUpPaused(setup) {
-    this.#held = [];
+  async setUpPopup(setup) {
+    const navigated = this.#firstNavigation();
+    const closed = new Promise(resolve => {
+      if (this.isClosed()) resolve();
+      else this.closedSignal.addEventListener('abort', resolve, { once: true });
+    });
     this.#url = '';
+    // A Playwright server lets its popups run itself, once its own init scripts are in.
+    const running = this.client.server ? setup() : this.#setUpHeld(setup);
+    // A popup can close at once, for example when it starts a download. Chrome then drops replies, and Playwright still reports it.
+    try { await Promise.race([running.then(() => this.#initialEmpty ? navigated : undefined), closed]); }
+    catch (error) { if (!this.isClosed()) throw error; }
+  }
+
+  async #setUpHeld(setup) {
+    this.#held = [];
     const done = setup();
     void done.catch(() => {});
     // By now `setup` has sent all it can without a reply.
     await new Promise(resolve => setImmediate(resolve));
     const held = this.#held;
     this.#held = undefined;
-    const running = Promise.all([this.client.send('Runtime.runIfWaitingForDebugger', {}, this.#sessionIdValue), done, ...held]);
-    // A popup can close at once, for example when it starts a download. Chrome then drops replies, and Playwright still reports it.
-    const closed = new Promise(resolve => {
-      if (this.isClosed()) resolve();
-      else this.closedSignal.addEventListener('abort', resolve, { once: true });
-    });
-    try { await Promise.race([running, closed]); }
-    catch (error) { if (!this.isClosed()) throw error; }
+    await Promise.all([this.client.send('Runtime.runIfWaitingForDebugger', {}, this.#sessionIdValue), done, ...held]);
   }
 
   attachExisting(sessionId, frameId, url = 'about:blank') {

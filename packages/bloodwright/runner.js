@@ -716,11 +716,11 @@ async function createRunnerContext(client, browserValue, settings, activeDownloa
   const getScope = () => runtime.getStore();
   const pages = new Set();
   const livePages = () => [...pages].filter(page => !page.isClosed());
-  let recordings;
+  let recordings, serviceWorkers;
   const loadRecordings = async () => {
     const { HarRecordings } = await import('./runner-har.js');
     await watchTargets(client).watchDocuments();
-    return recordings ??= new HarRecordings(livePages, client, settings.baseURL);
+    return recordings ??= new HarRecordings(() => [...livePages(), ...serviceWorkers?.targets() ?? []], client, settings.baseURL);
   };
   if (settings.recordHar) await (await loadRecordings()).start(settings.recordHar);
   const webSocketRoutes = new WebSocketRoutes(settings.baseURL);
@@ -1021,8 +1021,8 @@ async function createRunnerContext(client, browserValue, settings, activeDownloa
   context.on('newListener', event => { if (networkEvents.has(event)) void targets.watchDocuments()?.catch(() => {}); });
   const contextDebugger = new Debugger(context);
   const credentials = new Credentials(context);
-  const serviceWorkers = new ServiceWorkers(client, context, {
-    settings, routes, getScope, closeReason: () => closeReason,
+  serviceWorkers = new ServiceWorkers(client, context, {
+    settings, routes, record: target => { for (const recording of recordings?.addPage(target) ?? []) void recording.catch(() => {}); }, getScope, closeReason: () => closeReason,
     emulation: () => [
       ...settings.userAgent || settings.locale ? [['Emulation.setUserAgentOverride', { userAgent: settings.userAgent ?? '', acceptLanguage: settings.locale }]] : [],
       ...settings.timezoneId ? [['Emulation.setTimezoneOverride', { timezoneId: settings.timezoneId }]] : [],

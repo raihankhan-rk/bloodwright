@@ -9,10 +9,13 @@ import { Worker } from './runner-worker.js';
 class ServiceWorkerTraffic extends EventEmitter {
   #host;
   #network;
+  #sessionId;
+  #disposed = new AbortController();
 
   constructor(host, context, routes, serviceWorker, sessionId, errors) {
     super();
     this.#host = host;
+    this.#sessionId = sessionId;
     this.serviceWorker = serviceWorker;
     this.options = host.options;
     this.#network = new PageNetwork(this, (event, value) => context.emit(event, value));
@@ -21,8 +24,11 @@ class ServiceWorkerTraffic extends EventEmitter {
   }
 
   get closeReason() { return this.#host.closeReason; }
+  get closedSignal() { return this.#disposed.signal; }
   isClosed() { return this.#host.isClosed(); }
+  send(method, params) { return this.#host.sendTo(this.#sessionId, method, params); }
   sendTo(sessionId, method, params) { return this.#host.sendTo(sessionId, method, params); }
+  holdNavigation() {}
   networkRequest(requestId) { return this.#network.request(requestId); }
   requestPaused(params) { this.#network.paused(params); }
   holdRequests(hold) { this.#network.hold(hold); }
@@ -33,6 +39,7 @@ class ServiceWorkerTraffic extends EventEmitter {
   }
 
   dispose() {
+    this.#disposed.abort();
     this.routing.dispose();
     this.#network.dispose();
   }
@@ -48,12 +55,14 @@ export class ServiceWorkers {
   /** What the route handlers of the service workers threw. */
   errors = [];
   #routes;
+  #record;
   #settings;
 
-  constructor(client, context, { settings, routes, getScope, closeReason, emulation }) {
+  constructor(client, context, { settings, routes, record, getScope, closeReason, emulation }) {
     this.#client = client;
     this.#context = context;
     this.#routes = routes;
+    this.#record = record;
     this.#settings = emulation;
     this.#host = {
       client, options: settings, isClosed: () => context.isClosed(),
@@ -72,6 +81,7 @@ export class ServiceWorkers {
     this.#workers.set(sessionId, worker);
     const traffic = new ServiceWorkerTraffic(this.#host, this.#context, this.#routes, worker, sessionId, this.errors);
     this.#traffic.set(sessionId, traffic);
+    this.#record(traffic);
     traffic.routing.start();
     for (const [method, params] of [['Runtime.enable', {}], ['Network.enable', {}], ...this.#settings(), ['Runtime.runIfWaitingForDebugger', {}]]) {
       void this.#client.send(method, params, sessionId).catch(() => {});
@@ -98,6 +108,9 @@ export class ServiceWorkers {
       this.#context.emit('console', message);
     }
   };
+
+  /** What HAR files record, along with the pages. */
+  targets() { return [...this.#traffic.values()]; }
 
   /** Applies the routes and credentials of the context. */
   async updateRoutes() { await Promise.allSettled([...this.#traffic.values()].map(({ routing }) => routing.update())); }

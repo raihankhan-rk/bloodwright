@@ -1,5 +1,6 @@
 import { createServer } from 'node:http';
 import { once } from 'node:events';
+import { readFileSync } from 'node:fs';
 import { expect, test as base } from '@playwright/test';
 
 const files = {
@@ -78,4 +79,29 @@ test('context headers and offline reach it', async ({ page, context, site }) => 
   expect(await worker.evaluate(read, '/own')).toBe('failed');
   await context.setOffline(false);
   expect(await worker.evaluate(read, '/own')).toBe('server /own');
+});
+
+test('HAR files record them without a page', async ({ browser, site }, testInfo) => {
+  const path = testInfo.outputPath('worker.har');
+  const context = await browser.newContext({ recordHar: { path } });
+  await context.route('**/mocked', route => route.fulfill({ contentType: 'text/plain', body: 'mocked' }));
+  const page = await context.newPage();
+  const worker = await open(page, context, site.url);
+  await worker.evaluate(read, '/own');
+  await worker.evaluate(read, '/mocked');
+  await page.waitForFunction(() => navigator.serviceWorker.controller);
+  await page.evaluate(read, '/proxied');
+  await context.close();
+  const { entries, pages } = JSON.parse(readFileSync(path, 'utf8')).log;
+  expect(pages.length).toBe(1);
+  const summary = entries.map(({ request, response, pageref, _frameref, _wasFulfilled }) => [new URL(request.url).pathname, response.status,
+    response.content.text, pageref !== undefined, _frameref !== undefined, _wasFulfilled]);
+  // The page reads the body of /inner as it arrives, so Chrome keeps none for the worker.
+  expect(summary.filter(([name]) => name !== '/').sort(([a], [b]) => a.localeCompare(b))).toEqual([
+    ['/inner', 200, '', false, false, undefined],
+    ['/mocked', 200, 'mocked', false, false, true],
+    ['/own', 200, 'server /own', false, false, undefined],
+    ['/proxied', 200, 'server /inner', true, true, undefined],
+    ['/sw.js', 200, files['/sw.js'][1], false, false, undefined],
+  ]);
 });

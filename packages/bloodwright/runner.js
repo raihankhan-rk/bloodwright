@@ -1227,6 +1227,9 @@ async function openConnection(endpoint, options, silent) {
   return client;
 }
 
+/** How the runner opens a context it can recycle in a browser on its own connection. */
+const contextOpeners = new WeakMap();
+
 /** A browser on its own connection. `ownContext` holds the options of the browser's default context, when that one is used too. */
 async function attachedBrowser(client, { launched, ownContext }) {
   const timeout = connectionTimeout();
@@ -1236,19 +1239,27 @@ async function attachedBrowser(client, { launched, ownContext }) {
   const downloads = new Set();
   const state = {};
   let closing;
-  const browser = createBrowser(async (pageOptions, ownsPage) => {
+  const openContext = async (pageOptions, contextOptions) => {
     if (closing) throw new Error('CDP browser connection is closed');
     const settings = { timeout, ...launched, ...defined({ ...runtime.getStore()?.pageOptions, ...pageOptions }) };
-    const { context } = await createRunnerContext(client, browser, { ...settings, ...contextTimeouts(settings) }, downloads, {
-      ownsPage, onClosed: context => contexts.delete(context), isDisconnected: () => state.disconnected,
+    const managed = await createRunnerContext(client, browser, { ...settings, ...contextTimeouts(settings) }, downloads, {
+      ...contextOptions, onClosed: context => contexts.delete(context), isDisconnected: () => state.disconnected,
     });
     if (closing) {
-      await context.close().catch(() => {});
+      await managed.context.close().catch(() => {});
       throw new Error('CDP browser connection is closed');
     }
-    contexts.add(context);
-    return context;
-  }, { getClient: () => client, state });
+    contexts.add(managed.context);
+    return managed;
+  };
+  const browser = createBrowser((pageOptions, ownsPage) => openContext(pageOptions, { ownsPage }).then(({ context }) => context),
+    { getClient: () => client, state });
+  contextOpeners.set(browser, openContext);
+  const { contextReleased } = browser;
+  browser.contextReleased = context => {
+    contexts.delete(context);
+    contextReleased(context);
+  };
   browser.bind = async (_title, { host, port, wsPath } = {}) => {
     if (bound) throw new Error('Browser is already bound');
     bound = await listenForClients(client, { host, port, path: wsPath && (wsPath.startsWith('/') ? wsPath : '/' + wsPath) });
@@ -1334,8 +1345,7 @@ async function executeWorker(units, options, workerIndex, shutdown, report, shar
   const disposeRecycled = async slot => {
     if (!slot) return;
     await slot.ready.catch(() => {});
-    const client = await browsers.get(slot.target)?.catch(() => {});
-    await client?.send('Target.disposeBrowserContext', { browserContextId: slot.browserContextId }).catch(() => {});
+    await slot.client.send('Target.disposeBrowserContext', { browserContextId: slot.browserContextId }).catch(() => {});
   };
   /** Opens the browser of the `browser` fixture. */
   async function openBrowser(target) {
@@ -1367,15 +1377,15 @@ async function executeWorker(units, options, workerIndex, shutdown, report, shar
     const client = await getBrowser(target);
     const settings = { engine: options.engine, executablePath: options.executablePath, ...launchContext(target.launchOptions),
       ...defined(pageOptions), ...contextTimeouts({ timeout, ...pageOptions }) };
-    return { ...await createRunnerContext(client, browser, settings, activeDownloads, contextOptions), target };
+    return createRunnerContext(client, browser, settings, activeDownloads, contextOptions);
   }
   let closeError;
   const closeBrowser = async () => {
     attached.controller.abort();
-    const detached = Promise.allSettled([...attached.browsers].map(browser => browser.close()));
     const slot = recycled;
     recycled = null;
     await disposeRecycled(slot);
+    const detached = Promise.allSettled([...attached.browsers].map(browser => browser.close()));
     const closed = await Promise.allSettled([...browsers.values()].map(async browser => {
       const client = await browser.catch(error => {
         if (shutdown.signal.aborted && error !== shutdown.signal.reason) throw error;
@@ -1415,26 +1425,30 @@ async function executeWorker(units, options, workerIndex, shutdown, report, shar
     selectors.setTestIdAttribute(pageOptions.testIdAttribute || 'data-testid');
     const headless = options.cliHeadless ?? pageOptions.headless ?? pageOptions.launchOptions?.headless ?? true;
     const target = targetFor({ ...pageOptions, headless });
-    const defaultBrowser = browserFor(target);
+    let fixtureBrowser;
     function getContext(browserFixture) {
       return opening ??= runtime.getStore().withoutDeadline(() => runtime.exit(async () => {
         shutdown.signal.throwIfAborted();
         const recyclableOpts = canRecycleOptions(pageOptions);
-        if (browserFixture === defaultBrowser && recyclableOpts) {
+        const isConnected = target.connectOptions && browserFixture === await target.connection;
+        if ((isConnected || browserFixture === browserFor(target)) && recyclableOpts) {
+          fixtureBrowser = browserFixture;
+          const open = async contextOptions => {
+            managedContext = isConnected ? await contextOpeners.get(browserFixture)(pageOptions, contextOptions)
+              : await newContext(browserFixture, target, pageOptions, contextOptions);
+            browserFixture.contextOpened(managedContext.context);
+            return context = managedContext.context;
+          };
           const slot = recycled;
           recycled = null;
           if (slot && slot.target === target && Boolean(slot.pageOptions.reuseContext) === Boolean(pageOptions.reuseContext) && sameEmulationOptions(slot.pageOptions, pageOptions)) {
             try {
-              managedContext = await newContext(defaultBrowser, target, pageOptions, { slot });
-              defaultBrowser.contextOpened(managedContext.context);
-              return context = managedContext.context;
+              return await open({ slot });
             } catch {
               await disposeRecycled(slot);
             }
           } else if (slot) void disposeRecycled(slot);
-          managedContext = await newContext(defaultBrowser, target, pageOptions);
-          defaultBrowser.contextOpened(managedContext.context);
-          return context = managedContext.context;
+          return open();
         }
         return context = await browserFixture.newContext(pageOptions);
       }));
@@ -1566,15 +1580,16 @@ async function executeWorker(units, options, workerIndex, shutdown, report, shar
           const desc = primary.recycleDescriptor();
           primary.dispose();
           managedContext.releaseSessions();
-          defaultBrowser.contextReleased(managedContext.context);
+          fixtureBrowser.contextReleased(managedContext.context);
           const ready = Page.resetForRecycle(
             managedContext.client, managedContext.browserContextId,
-            desc.targetId, desc.sessionId, desc.frameId, desc.origins,
+            desc.targetId, desc.sessionId, desc.frameId, desc.origins, { keepName: Boolean(pageOptions.reuseContext) },
           );
           void ready.catch(() => {});
           recycled = {
             browserContextId: managedContext.browserContextId,
-            target: managedContext.target,
+            client: managedContext.client,
+            target,
             pageOptions,
             ...desc,
             ready,

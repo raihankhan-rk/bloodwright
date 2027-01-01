@@ -119,6 +119,7 @@
     "runner-bindings.js",
     "runner-handles.js",
     "runner-navigation.js",
+    "runner-screenshot.js",
     "runner-serialize.js",
     "runner-page.js",
     "runner-route.js",

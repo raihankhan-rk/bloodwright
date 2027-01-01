@@ -13,6 +13,7 @@ import { closedMessage, manageListeners, TimeoutError, waitForEvent } from './ru
 import { globUrlMatcher, PageRoutes } from './runner-route.js';
 import { userAgentMetadata } from './runner-emulation.js';
 import { Clock } from './runner-clock.js';
+import { enginesSource, parseSelector, visitAllSelectorParts } from './playwright-selectors.js';
 import { PageMessages } from './runner-messages.js';
 import { PageNetwork } from './runner-network.js';
 import { Worker } from './runner-worker.js';
@@ -332,7 +333,7 @@ export async function poll(probe, timeout, message, signal, strict = false) {
   throw new TimeoutError(typeof message === 'function' ? message() : message);
 }
 
-async function inspect({ selectors, operation, value, remaining, previous, motionEv, readKey, position, frame }) {
+async function inspect({ selectors, operation, value, remaining, previous, motionEv, readKey, position, frame, engineCount }) {
   const normalize = text => String(text ?? '').replace(/\s+/g, ' ').trim();
   const match = (text, query) => {
     text = normalize(text);
@@ -471,8 +472,31 @@ async function inspect({ selectors, operation, value, remaining, previous, motio
     for (const host of root.querySelectorAll('*')) appendShadow(host);
     return matches;
   }
-  function select(selectors) {
-    let nodes = [document];
+  const needsEngines = Symbol('needs engines');
+  function queryEngine(part, nodes, root) {
+    if (inspect.engines?.count !== engineCount) throw needsEngines;
+    return inspect.engines.queryPart(part, nodes, root);
+  }
+  // Browser CSS gives Playwright's result unless the selector could look above its root or through a shadow root.
+  function queryCSS({ query, part, native }, nodes, root) {
+    if (!part) return [...new Set(nodes.flatMap(el => queryOpenRoots(el, query)))];
+    if (!native || nodes.length !== 1 || nodes[0].nodeType !== Node.DOCUMENT_NODE) return queryEngine(part, nodes, root);
+    for (const el of nodes[0].querySelectorAll('*')) if (el.shadowRoot) return queryEngine(part, nodes, root);
+    return [...nodes[0].querySelectorAll(query)];
+  }
+  function select(selectors, root = document) {
+    const captured = selectors.findIndex(selector => selector.capture);
+    if (captured !== -1) {
+      const last = selectors.at(-1).pick ? selectors.at(-1) : undefined;
+      const inner = selectors.slice(captured + 1, last && -1);
+      if ([...selectors.slice(0, captured), ...inner].some(({ kind }) => kind === 'nth')) {
+        throw new Error("Can't query n-th element in a request with the capture.");
+      }
+      const matches = select([...selectors.slice(0, captured), { ...selectors[captured], capture: undefined }], root)
+        .filter(el => !inner.length || select(inner, el).length);
+      return last ? matches.slice(0, 1) : matches;
+    }
+    let nodes = [root];
     for (const selector of selectors) {
       const { kind, query, index, name, includeHidden, level } = selector;
       if (kind === 'or') {
@@ -490,16 +514,19 @@ async function inspect({ selectors, operation, value, remaining, previous, motio
       } else if (kind === 'nth') {
         const node = nodes.at(index);
         nodes = node ? [node] : [];
+      } else if (kind === 'visible') {
+        nodes = nodes.filter(visible);
       } else if (kind === 'filter') {
-        nodes = nodes.filter(el => (!selector.leaf || !el.matches('script,style,noscript,head,head *'))
-          && match(assertionText(el), query));
-        if (selector.leaf) {
-          const ancestors = new Set();
-          for (const el of nodes) for (let parent = shadowParent(el); parent; parent = shadowParent(parent)) ancestors.add(parent);
-          nodes = nodes.filter(el => !ancestors.has(el));
-        }
+        nodes = nodes.filter(el => match(assertionText(el), query));
       } else if (kind === 'css') {
-        nodes = [...new Set(nodes.flatMap(el => queryOpenRoots(el, query)))];
+        nodes = queryCSS(selector, nodes, root);
+      } else if (kind === 'engine') {
+        nodes = queryEngine(selector.part, nodes, root);
+      } else if (kind === 'testId') {
+        const matchesId = query.pattern === undefined ? id => id === query.text
+          : id => id !== null && new RegExp(query.pattern, query.flags).test(id);
+        nodes = [...new Set(nodes.flatMap(el => queryOpenRoots(el, selector.attributes.map(name => '[' + name + ']').join())))]
+          .filter(el => selector.attributes.some(name => matchesId(el.getAttribute(name))));
       } else if (kind === 'frame') {
         nodes = nodes.flatMap(el => {
           if (el.tagName !== 'IFRAME' && el.tagName !== 'FRAME') return [];
@@ -518,7 +545,6 @@ async function inspect({ selectors, operation, value, remaining, previous, motio
           if (kind === 'label') return match(label(el), query) && (el.labels?.length
             || el.hasAttribute('aria-label') || el.hasAttribute('aria-labelledby'));
           if (kind === 'placeholder') return el.hasAttribute('placeholder') && match(el.getAttribute('placeholder'), query);
-          if (kind === 'testId') return el.getAttribute('data-testid') === query;
           return !el.matches('script,style,noscript,head,head *') && match(assertionText(el), query);
         });
         if (kind === 'text') {
@@ -530,7 +556,14 @@ async function inspect({ selectors, operation, value, remaining, previous, motio
     }
     return nodes;
   }
-  const nodes = select(selectors);
+  let nodes;
+  try { nodes = select(selectors); }
+  catch (error) {
+    if (error === needsEngines) return 'bloodwright: needs engines';
+    throw error;
+  }
+  const removed = operation !== 'count' && nodes.length && selectors.find(({ part }) => part?.name.endsWith(':light'));
+  if (removed) throw new Error('"' + removed.part.name + '" selector is not supported');
   if (operation === 'elements') return nodes;
   if (operation === 'count') return nodes.length;
   if (operation === 'texts') return nodes.map(textOf);
@@ -1033,166 +1066,89 @@ function textQuery(value, exact = false) {
   return value instanceof RegExp ? { pattern: value.source, flags: value.flags } : { text: normalize(value), exact };
 }
 
-const unsupportedPseudoClasses = new Set(['visible', 'right-of', 'left-of', 'above', 'below', 'near', 'nth-match', 'text-matches']);
+const builtInEngines = new Set([
+  'css', 'css:light', 'xpath', 'xpath:light', 'text', 'text:light', 'id', 'id:light', 'data-testid', 'data-testid:light',
+  'data-test-id', 'data-test-id:light', 'data-test', 'data-test:light', 'nth', 'visible', 'role', 'internal:control', 'internal:has',
+  'internal:has-not', 'internal:has-text', 'internal:has-not-text', 'internal:and', 'internal:or', 'internal:chain',
+  'internal:attr', 'internal:label', 'internal:text', 'internal:role', 'internal:testid', 'internal:describe',
+]);
+const customEngines = new Map();
+let testIdAttribute = 'data-testid';
+/** Playwright's `selectors`: the custom engines and test ID attribute of every page in this process. */
+export const selectors = {
+  async register(name, script, { contentScript = false } = {}) {
+    if (customEngines.has(name)) throw new Error('selectors.register: "' + name + '" selector engine has been already registered');
+    if (!/^[a-zA-Z_0-9-]+$/.test(name)) throw new Error('Selector engine name may only contain [a-zA-Z0-9_] characters');
+    if (builtInEngines.has(name) || name === 'zs') throw new Error('"' + name + '" is a predefined selector engine');
+    const source = typeof script === 'function' ? scriptSource(script) : typeof script === 'string' ? script
+      : script.content ?? await readFile(script.path, 'utf8');
+    customEngines.set(name, { source, contentScript });
+  },
+  setTestIdAttribute(name) { testIdAttribute = name; },
+};
 
-// Split on a top-level separator, leaving quotes, escapes, brackets and parentheses intact.
-function splitSelectorList(selector, separator) {
-  const parts = [];
-  let start = 0, depth = 0, quote = '';
-  for (let i = 0; i < selector.length; i++) {
-    const ch = selector[i];
-    if (quote) {
-      if (ch === '\\') i++;
-      else if (ch === quote) quote = '';
-    } else if (ch === '\\') i++;
-    else if (ch === '"' || ch === "'") quote = ch;
-    else if (ch === '[' || ch === '(') depth++;
-    else if ((ch === ']' || ch === ')') && depth > 0) depth--;
-    else if (ch === separator && depth === 0) {
-      parts.push(selector.slice(start, i));
-      start = i + 1;
-    }
+/** Installs the engines on the inspector function that `this` is. */
+const installEngines = () => 'function () { const engines = ' + enginesSource + ';'
+  + [...customEngines].map(([name, { source }]) => 'engines.register(' + JSON.stringify(name) + ', ' + source + '\n);').join('')
+  + 'engines.count = ' + customEngines.size + '; this.engines = engines; }';
+
+// Browser CSS reads these the same way as Playwright's own CSS engine does.
+const nativeFunctions = new Set(['not', 'is', 'where', 'has']);
+const isNative = list => list.every(({ simples }) => simples.every(({ selector }) => selector.functions.every(({ name, args }) =>
+  nativeFunctions.has(name) && args.length > 0 && args.every(arg => typeof arg === 'object' && isNative([arg])))));
+
+function selectorError(steps) {
+  // Steps with an id lead to the `Frame` that the selector belongs to, and are not part of the selector.
+  steps = steps.slice(steps.findLastIndex(({ kind, id }) => kind === 'frame' && id !== undefined) + 1);
+  const lastFrame = steps.findLastIndex(({ kind }) => kind === 'frame');
+  if (steps[0]?.kind === 'frame') return new Error('Selector cannot start with entering frame, select the iframe first');
+  if (lastFrame !== -1 && lastFrame === steps.length - 1) return new Error('Selector cannot end with entering frame');
+  if (steps.slice(0, lastFrame + 1).some(({ capture }) => capture)) {
+    return new Error('Can not capture the selector before diving into the frame. Only use * after the last frame has been selected');
   }
-  parts.push(selector.slice(start));
-  return parts;
+  if (steps.filter(({ capture }) => capture).length > 1) return new Error('Only one of the selectors can capture using * modifier');
+  for (const { kind, query, names = [] } of steps) {
+    if (kind === 'invalid') return query;
+    const unknown = names.find(name => !builtInEngines.has(name) && !customEngines.has(name));
+    if (unknown !== undefined) return new Error('Unknown engine "' + unknown + '" while parsing selector ' + query);
+    const nested = kind === 'or' && selectorError(query);
+    if (nested) return nested;
+  }
+}
+const inMainWorld = steps => steps.some(({ kind, query, names = [] }) => kind === 'or' ? inMainWorld(query)
+  : names.some(name => customEngines.get(name)?.contentScript === false));
+
+/** Applies the locateOnlyVisible option: hidden elements are dropped before nth() and from the result. */
+function onlyVisible(selectors, result = true) {
+  const visible = { kind: 'visible' };
+  return [
+    ...selectors.flatMap((selector, i) => {
+      if (selector.kind === 'nth') return ['nth', 'visible'].includes(selectors[i - 1]?.kind) ? [selector] : [visible, selector];
+      return [Array.isArray(selector.query) ? { ...selector, query: onlyVisible(selector.query, false) } : selector];
+    }),
+    ...(result && !['nth', 'visible'].includes(selectors.at(-1)?.kind) ? [visible] : []),
+  ];
 }
 
-// A text engine argument: quoted text, /regex/flags, or bare text.
-function parseEngineValue(raw) {
-  const value = raw.trim();
-  if (value.length >= 2 && (value[0] === '"' || value[0] === "'") && value.at(-1) === value[0]) {
-    let closedAt = -1;
-    for (let i = 1; i < value.length; i++) {
-      if (value[i] === '\\') i++;
-      else if (value[i] === value[0]) { closedAt = i; break; }
-    }
-    if (closedAt === value.length - 1) {
-      return { value: value.slice(1, -1).replace(/\\(["'\\])/g, '$1'), quoted: true };
-    }
-  }
-  const regex = /^\/(.+)\/([a-z]*)$/s.exec(value);
-  if (regex) {
-    try { return { regex: new RegExp(regex[1], regex[2]) }; } catch { /* fall through to plain text */ }
-  }
-  return { value, quoted: false };
-}
-
-// Compile one selector list item into runner selector steps.
-function parseSelectorPart(part) {
-  let css = part.trim();
-  if (!css) throw new Error('Invalid selector: empty selector');
-  if (css.startsWith('text=')) {
-    const { value, quoted, regex } = parseEngineValue(css.slice(5));
-    if (regex) return [{ kind: 'text', query: textQuery(regex) }];
-    return [{ kind: 'text', query: textQuery(value, quoted) }];
-  }
-  const engine = /^([a-z][a-z-]*)=/.exec(css);
-  if (engine) {
-    if (engine[1] === 'css') css = css.slice(4);
-    else throw new Error('Unsupported selector engine "' + engine[1] + '="');
-  }
-  const steps = [];
-  let filters = [];
-  let base = '', index = 0, depth = 0, quote = '';
-  const flush = () => {
-    const trimmed = base.trim();
-    if (!trimmed && !filters.length) return;
-    steps.push(trimmed ? { kind: 'css', query: trimmed } : { kind: 'css', query: '*' });
-    for (const filter of filters) steps.push(filter);
-    base = '';
-    filters = [];
-  };
-  while (index < css.length) {
-    const ch = css[index];
-    if (quote) {
-      base += ch;
-      if (ch === '\\') {
-        if (index + 1 < css.length) base += css[++index];
-      } else if (ch === quote) quote = '';
-      index++;
-      continue;
-    }
-    if (ch === '\\') {
-      base += ch;
-      if (index + 1 < css.length) base += css[++index];
-      index++;
-      continue;
-    }
-    if (ch === '"' || ch === "'") { quote = ch; base += ch; index++; continue; }
-    if (ch === '[') { depth++; base += ch; index++; continue; }
-    if (ch === ']') { if (depth > 0) depth--; base += ch; index++; continue; }
-    if (depth === 0 && filters.length > 0 && /\s|>|\+|~/.test(ch)) {
-      let next = index;
-      while (next < css.length && /\s/.test(css[next])) next++;
-      if (next >= css.length) break;
-      const combinator = css[next];
-      if (combinator === '+' || combinator === '~') {
-        throw new Error('Unsupported selector: sibling combinator "' + combinator + '" after text pseudo-class');
-      }
-      flush();
-      if (combinator === '>') {
-        next++;
-        while (next < css.length && /\s/.test(css[next])) next++;
-        base = ':scope > ';
-      }
-      index = next;
-      continue;
-    }
-    if (ch === ':' && depth === 0) {
-      if (css[index + 1] === ':') { base += '::'; index += 2; continue; }
-      const name = /^:([a-z][a-z-]*)/i.exec(css.slice(index))?.[1]?.toLowerCase();
-      const open = name && css[index + 1 + name.length] === '(' ? index + 1 + name.length : -1;
-      if (name && open !== -1) {
-        // Find the matching close parenthesis, honoring quotes.
-        let end = open + 1, inner = 0, innerQuote = '';
-        for (; end < css.length; end++) {
-          const c = css[end];
-          if (innerQuote) {
-            if (c === '\\') end++;
-            else if (c === innerQuote) innerQuote = '';
-          } else if (c === '"' || c === "'") innerQuote = c;
-          else if (c === '(') inner++;
-          else if (c === ')') { if (inner === 0) break; inner--; }
-        }
-        if (end >= css.length) throw new Error('Invalid selector: unterminated :' + name + '()');
-        const arg = css.slice(open + 1, end);
-        if (name === 'has-text' || name === 'text' || name === 'text-is') {
-          const { value, regex } = parseEngineValue(arg);
-          const query = regex ? textQuery(regex) : textQuery(value, name === 'text-is');
-          filters.push(name === 'has-text' ? { kind: 'filter', query } : { kind: 'filter', query, leaf: true });
-          index = end + 1;
-          continue;
-        }
-        if (unsupportedPseudoClasses.has(name)) throw new Error('Unsupported selector engine ":' + name + '()"');
-        base += css.slice(index, end + 1);
-        index = end + 1;
-        continue;
-      }
-      if (name && unsupportedPseudoClasses.has(name)) throw new Error('Unsupported selector engine ":' + name + '"');
-    }
-    base += ch;
-    index++;
-  }
-  flush();
-  if (!steps.length) throw new Error('Invalid selector: empty selector');
-  return steps;
-}
-
-// A Playwright selector string: a comma list of items, each with an optional engine prefix.
-function compileSelector(page, base, selector, options) {
+// A Playwright selector string as runner selector steps. As in Playwright, a bad selector fails when it is used.
+function compileSelector(selector) {
   if (typeof selector !== 'string') throw new TypeError('Selector must be a string');
-  const parts = selector.trimStart().startsWith('text=') ? [selector] : splitSelectorList(selector, ',');
-  const compiled = parts.map(parseSelectorPart);
-  let result;
-  if (compiled.every(steps => steps.length === 1 && steps[0].kind === 'css')) {
-    result = new Locator(page, [...base, { kind: 'css', query: compiled.map(steps => steps[0].query).join(', ') }]);
-  } else {
-    for (const steps of compiled) {
-      const candidate = new Locator(page, [...base, ...steps]);
-      result = result ? result.or(candidate) : candidate;
+  let parsed;
+  try { parsed = parseSelector(selector); } catch (error) { return [{ kind: 'invalid', query: error }]; }
+  return parsed.parts.map((part, index) => {
+    const capture = parsed.capture === index || undefined;
+    const names = [];
+    visitAllSelectorParts({ parts: [part] }, ({ name }) => names.push(name));
+    if (part.name === 'nth' && /^-?\d+$/.test(part.body)) return { kind: 'nth', index: Number(part.body), capture };
+    if (part.name === 'internal:control' && part.body === 'enter-frame') return { kind: 'frame' };
+    if (part.name === 'internal:control' && part.body === 'any-frame') {
+      return { kind: 'invalid', query: new Error('Unsupported selector: internal:control=any-frame') };
     }
-  }
-  return options === undefined ? result : result.filter(options);
+    if (part.name !== 'css') return { kind: 'engine', part, names, query: selector, capture };
+    const [{ simples }] = part.body;
+    const plain = part.body.length === 1 && simples.length === 1 && !simples[0].selector.functions.length;
+    return { kind: 'css', query: part.source, capture, ...(!plain && { part, native: isNative(part.body) }) };
+  });
 }
 
 const buttonBits = { left: 1, right: 2, middle: 4 };
@@ -1355,25 +1311,36 @@ export function checkHeaders(headers) {
 }
 
 const inspectSource = '(' + inspect + ')';
+const needsEngines = 'bloodwright: needs engines';
 const isoInspectorSource = "if(typeof location!=='undefined'&&location.href==='about:blank'){}else{globalThis.__bwInspect=" + inspectSource + ';}';
 const callInspector = 'function (args) { return (0, this)(args); }';
 
-function mediaParams({ media, colorScheme, reducedMotion }) {
+function mediaParams({ media, colorScheme, reducedMotion, forcedColors, contrast }) {
   return {
     media: media ?? '',
     features: [
       { name: 'prefers-color-scheme', value: colorScheme ?? '' },
       { name: 'prefers-reduced-motion', value: reducedMotion ?? '' },
+      { name: 'forced-colors', value: forcedColors ?? '' },
+      { name: 'prefers-contrast', value: contrast ?? '' },
     ],
   };
 }
+
+const contextMedia = ({ colorScheme, reducedMotion, forcedColors, contrast }) =>
+  Object.fromEntries(Object.entries({ colorScheme, reducedMotion, forcedColors, contrast }).filter(([, value]) => value !== undefined));
+
+const blockServiceWorkers = `if (self.ServiceWorkerContainer) ServiceWorkerContainer.prototype.register = async () => {
+  console.warn('Service Worker registration blocked by Playwright');
+};`;
 
 export class DownloadStore {
   #directory;
   #enabled;
   #pending = new Map();
 
-  constructor(client, browserContextId, pages) {
+  constructor(client, browserContextId, pages, accept = true) {
+    this.accept = accept;
     this.client = client;
     this.browserContextId = browserContextId;
     this.pages = pages;
@@ -1397,23 +1364,30 @@ export class DownloadStore {
         if (deleted) throw new Error(closedMessage());
         return path();
       };
+      const denied = 'Pass { acceptDownloads: true } when you are creating your browser context.';
+      const refuse = async () => { throw new Error(denied); };
+      const cancel = async () => {
+        await this.client.send('Browser.cancelDownload', { guid, browserContextId: this.browserContextId });
+      };
       page.announce('download', {
         page: () => page, url: () => url, suggestedFilename: () => suggestedFilename,
-        path, failure: () => promise,
-        async saveAs(destination) {
-          const source = await readable();
-          await mkdir(dirname(destination), { recursive: true });
-          await copyFile(source, destination);
-        },
-        createReadStream: async () => createReadStream(await readable()),
-        cancel: async () => {
-          await this.client.send('Browser.cancelDownload', { guid, browserContextId: this.browserContextId });
-        },
-        async delete() {
-          await path();
-          deleted = true;
-          await rm(file, { force: true });
-        },
+        ...(this.accept ? {
+          path, failure: () => promise,
+          async saveAs(destination) {
+            const source = await readable();
+            await mkdir(dirname(destination), { recursive: true });
+            await copyFile(source, destination);
+          },
+          createReadStream: async () => createReadStream(await readable()),
+          cancel,
+          async delete() {
+            await path();
+            deleted = true;
+            await rm(file, { force: true });
+          },
+        } : {
+          path: refuse, failure: async () => denied, saveAs: refuse, createReadStream: refuse, cancel, async delete() {},
+        }),
       });
     } else if (method === 'Browser.downloadProgress' && params.state !== 'inProgress') {
       this.#pending.get(params.guid)?.(params.state === 'completed' ? null : params.state);
@@ -1426,7 +1400,8 @@ export class DownloadStore {
       this.#directory = mkdtempSync(join(tmpdir(), 'bloodwright-download-'));
       this.client.on('event', this.#event);
       this.#enabled = this.client.send('Browser.setDownloadBehavior', {
-        browserContextId: this.browserContextId, behavior: 'allowAndName', downloadPath: this.#directory, eventsEnabled: true,
+        browserContextId: this.browserContextId, behavior: this.accept ? 'allowAndName' : 'deny',
+        downloadPath: this.accept ? this.#directory : undefined, eventsEnabled: true,
       });
     }
     return this.#enabled;
@@ -1651,6 +1626,7 @@ export class Page extends DirectPage {
   }
 
   async requests() { return this.#traffic.requests(); }
+  networkRequest(requestId) { return this.#traffic.request(requestId); }
   async consoleMessages({ filter } = {}) { return this.#messages.console.list(filter); }
   async clearConsoleMessages() { this.#messages.console.clear(); }
   async pageErrors({ filter } = {}) { return this.#messages.errors.list(filter); }
@@ -1762,10 +1738,8 @@ export class Page extends DirectPage {
       page.#viewport = viewport && { width: viewport.width, height: viewport.height };
       const commands = [['Runtime.enable', {}], ['Network.enable', {}], ['Log.enable', {}], ['Emulation.setFocusEmulationEnabled', { enabled: true }]];
       if (viewport) commands.push(['Emulation.setDeviceMetricsOverride', page.metrics(viewport)]);
-      const { colorScheme, reducedMotion } = options;
-      if (colorScheme !== undefined || reducedMotion !== undefined) {
-        if (colorScheme !== undefined) page.media.colorScheme = colorScheme;
-        if (reducedMotion !== undefined) page.media.reducedMotion = reducedMotion;
+      page.media = contextMedia(options);
+      if (Object.keys(page.media).length) {
         commands.push(['Emulation.setEmulatedMedia', mediaParams(page.media)]);
       }
       commands.push(...page.frameCommands());
@@ -1794,8 +1768,7 @@ export class Page extends DirectPage {
     const page = new Page(client, targetId, options, getScope, contextRoutes);
     const viewport = options.viewport === undefined ? { width: 1280, height: 720 } : options.viewport;
     page.#viewport = viewport && { width: viewport.width, height: viewport.height };
-    if (options.colorScheme !== undefined) page.media.colorScheme = options.colorScheme;
-    if (options.reducedMotion !== undefined) page.media.reducedMotion = options.reducedMotion;
+    page.media = contextMedia(options);
     if (motionEv) page.#motionEv = motionEv;
     if (motionPromise) page.#motionPromise = motionPromise;
     if (isoWorld) {
@@ -2081,6 +2054,8 @@ export class Page extends DirectPage {
 
   // One-shot reads have no retry loop of their own, and a redirect can replace several documents in a row.
   async inspect(args, options) {
+    const invalid = selectorError(args.selectors);
+    if (invalid) throw invalid;
     for (let attempt = 1; ; attempt++) {
       try { return await this.#inspect(args, options); }
       catch (error) {
@@ -2091,11 +2066,16 @@ export class Page extends DirectPage {
   }
 
   async #inspect(args, { returnByValue = true, userGesture = true } = {}) {
-    const payload = this.#motionPromise ? { ...args, motionEv: this.#motionEv } : args;
+    const payload = { ...args, engineCount: customEngines.size,
+      ...(this.options.locateOnlyVisible && { selectors: onlyVisible(args.selectors) }),
+      ...(this.#motionPromise && { motionEv: this.#motionEv }) };
+    const mainWorld = !returnByValue || inMainWorld(args.selectors);
     if (hasFrameSelector(args.selectors)) {
-      return inspectAcrossFrames(this, payload, { returnByValue, userGesture }, { inspectSource, decode: remoteValue, thrown });
+      return inspectAcrossFrames(this, payload, { returnByValue, userGesture, mainWorld }, {
+        inspectSource, decode: remoteValue, thrown, needsEngines, installEngines,
+      });
     }
-    if (returnByValue && this.#isoInstalled && this.#isChromium() && this.url() !== 'about:blank') {
+    if (!mainWorld && this.#isoInstalled && this.#isChromium() && this.url() !== 'about:blank') {
       const expr = 'globalThis.__bwInspect ? globalThis.__bwInspect(' + JSON.stringify(payload) + ') : { __needIso: true }';
       for (let attempt = 0; attempt < 2; attempt++) {
         let contextId = this.#isoContextId;
@@ -2127,6 +2107,14 @@ export class Page extends DirectPage {
           }
           continue;
         }
+        if (val === needsEngines) {
+          const installed = await this.send('Runtime.evaluate', {
+            contextId, expression: '(' + installEngines() + ').call(globalThis.__bwInspect)', returnByValue: true,
+          });
+          if (installed.exceptionDetails) throw thrown(installed.exceptionDetails);
+          attempt--;
+          continue;
+        }
         return val;
       }
     }
@@ -2146,6 +2134,12 @@ export class Page extends DirectPage {
         continue;
       }
       if (response.exceptionDetails) throw thrown(response.exceptionDetails);
+      if (response.result.value === needsEngines) {
+        const installed = await this.send('Runtime.callFunctionOn', { objectId: await inspector, functionDeclaration: installEngines() });
+        if (installed.exceptionDetails) throw thrown(installed.exceptionDetails);
+        attempt--;
+        continue;
+      }
       return returnByValue ? remoteValue(response.result) : response.result;
     }
   }
@@ -2181,7 +2175,7 @@ export class Page extends DirectPage {
   }
 
   frameCommands() {
-    const { userAgent, locale, isMobile, hasTouch, ignoreHTTPSErrors, javaScriptEnabled } = this.options;
+    const { userAgent, locale, isMobile, hasTouch, ignoreHTTPSErrors, javaScriptEnabled, bypassCSP, serviceWorkers } = this.options;
     return [
       ...(userAgent === undefined && !locale ? [] : [['Emulation.setUserAgentOverride',
         { userAgent: userAgent ?? '', acceptLanguage: locale, userAgentMetadata: userAgentMetadata(userAgent, isMobile) }]]),
@@ -2189,6 +2183,8 @@ export class Page extends DirectPage {
       ...(hasTouch ? [['Emulation.setTouchEmulationEnabled', { enabled: true }]] : []),
       ...(ignoreHTTPSErrors ? [['Security.setIgnoreCertificateErrors', { ignore: true }]] : []),
       ...(javaScriptEnabled === false ? [['Emulation.setScriptExecutionDisabled', { value: true }]] : []),
+      ...(bypassCSP ? [['Page.setBypassCSP', { enabled: true }]] : []),
+      ...(serviceWorkers === 'block' ? [['Page.addScriptToEvaluateOnNewDocument', { source: blockServiceWorkers }]] : []),
       ...(this.#geolocation ? [['Emulation.setGeolocationOverride', this.#geolocation]] : []),
     ];
   }
@@ -2401,7 +2397,7 @@ export class Page extends DirectPage {
   // Page methods use the first match unless `strict` or the context's `strictSelectors` is set. Locators are always strict.
   #target(selector, { strict = this.options.strictSelectors } = {}) {
     const locator = this.locator(selector);
-    return strict ? locator : locator.first();
+    return strict ? locator : new Locator(this, [...locator.selectors, { kind: 'nth', index: 0, pick: true }]);
   }
 
   click(selector, options) { return this.#target(selector, options).click(options); }
@@ -2443,8 +2439,11 @@ export class Locator {
     return this.#add('or', other.selectors);
   }
   filter({ hasText } = {}) { return hasText === undefined ? this : this.#add('filter', textQuery(hasText)); }
-  locator(css, options) { return compileSelector(this.page, this.selectors, css, options); }
-  frameLocator(selector) { return this.#add('css', selector).contentFrame(); }
+  locator(selector, options) {
+    const located = new Locator(this.page, [...this.selectors, ...compileSelector(selector)]);
+    return options === undefined ? located : located.filter(options);
+  }
+  frameLocator(selector) { return this.locator(selector).contentFrame(); }
   contentFrame() { return new FrameLocator(this.page, this.selectors); }
   getByRole(role, { name, exact, includeHidden, level } = {}) {
     return this.#add('role', role, { name: name === undefined ? undefined : textQuery(name, exact), includeHidden, level });
@@ -2452,7 +2451,9 @@ export class Locator {
   getByLabel(text, { exact } = {}) { return this.#add('label', textQuery(text, exact)); }
   getByText(text, { exact } = {}) { return this.#add('text', textQuery(text, exact)); }
   getByPlaceholder(text, { exact } = {}) { return this.#add('placeholder', textQuery(text, exact)); }
-  getByTestId(id) { return this.#add('testId', id); }
+  getByTestId(id) {
+    return this.#add('testId', id instanceof RegExp ? textQuery(id) : { text: id }, { attributes: testIdAttribute.split(',') });
+  }
 
   inspect(operation, value, options) {
     return this.page.inspect({ selectors: this.selectors, operation, value, ...options });

@@ -855,7 +855,8 @@ async function createRunnerContext(client, browserValue, settings, activeDownloa
     async newCDPSession(target) {
       if (!(target instanceof Page) && !(target instanceof Frame)) throw new Error('browserContext.newCDPSession: page: expected Page or Frame');
       assertOpen();
-      touched = true;
+      // What the session changes stays on the page. With reuseContext, the next test gets that page, as in Playwright.
+      if (!settings.reuseContext) touched = true;
       return CDPSession.attach(client, target instanceof Page ? target.targetId : await target.ownTargetId());
     },
     backgroundPages: () => [],
@@ -1286,7 +1287,7 @@ async function executeWorker(units, options, workerIndex, shutdown, report, shar
         if (browserFixture === defaultBrowser && recyclableOpts) {
           const slot = recycled;
           recycled = null;
-          if (slot && slot.target === target && sameEmulationOptions(slot.pageOptions, pageOptions)) {
+          if (slot && slot.target === target && Boolean(slot.pageOptions.reuseContext) === Boolean(pageOptions.reuseContext) && sameEmulationOptions(slot.pageOptions, pageOptions)) {
             try {
               managedContext = await newContext(defaultBrowser, target, pageOptions, { slot });
               defaultBrowser.contextOpened(managedContext.context);

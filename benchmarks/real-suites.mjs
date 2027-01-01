@@ -40,6 +40,16 @@ const median = values => {
   return sorted.length % 2 ? sorted[middle] : (sorted[middle - 1] + sorted[middle]) / 2;
 };
 
+/** @template T @param {T[]} values @returns {T[]} */
+function shuffled(values) {
+  const result = [...values];
+  for (let i = result.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [result[i], result[j]] = [result[j], result[i]];
+  }
+  return result;
+}
+
 /** @param {string[]} command @param {string} cwd @param {NodeJS.ProcessEnv} env */
 async function time(command, cwd, env) {
   const started = performance.now();
@@ -90,6 +100,10 @@ async function main() {
       flags: ['--durations', '--executable-path', browser, ...(flag ? [flag] : [])],
     }))),
   ];
+  // A second run of the baseline. Its difference from the first is the noise that a real change has to exceed.
+  const before = arms.find(({ name }) => name === 'before');
+  if (before) arms.push({ ...before, name: 'before-again' });
+  const comparisons = before ? [['before-again', 'before'], ['after', 'before'], ['after-shared', 'before-shared']] : [];
   /** @type {NodeJS.ProcessEnv} */
   const env = { ...process.env, CHROME_PATH: browser, NODE_NO_WARNINGS: '1', FORCE_COLOR: '0',
     PATH: [resolve(process.execPath, '..'), join(root, 'pnpm/node_modules/.bin'), process.env.PATH].join(':') };
@@ -105,8 +119,8 @@ async function main() {
       let expected;
       // One discarded run per arm warms file caches, and the stock one fixes the expected tests.
       for (let round = 0; round <= runs; round++) {
-        const shift = round ? (round - 1) % arms.length : 0;
-        for (const arm of [...arms.slice(shift), ...arms.slice(0, shift)]) {
+        // In a fixed order, each arm would always follow the same one and could inherit a bias from it.
+        for (const arm of round ? shuffled(arms) : arms) {
           const { wallMs, exitCode, stdout, stderr } = await time([process.execPath, arm.cli, 'test', '-c', suite.config,
             ...(suite.spec ? [suite.spec] : []), '--workers', values.workers, ...arm.flags], cwd, env);
           const passed = passedTests(stdout);
@@ -121,7 +135,12 @@ async function main() {
       const walls = (/** @type {string} */ name) => trials.filter(trial => trial.arm === name).map(trial => trial.wallMs);
       const summary = arms.map(({ name }) => ({ arm: name, medianMs: median(walls(name)), minMs: Math.min(...walls(name)),
         maxMs: Math.max(...walls(name)), speedupVsStock: median(walls('stock')) / median(walls(name)) }));
-      reports.push({ id: suite.id, title: suite.title, commit: commit(cwd).replace('-dirty', ''), tests: expected, summary, trials });
+      const changes = comparisons.map(([arm, baseline]) => {
+        const baselines = new Map(trials.filter(trial => trial.arm === baseline).map(({ round, wallMs }) => [round, wallMs]));
+        const ratios = trials.filter(trial => trial.arm === arm).map(({ round, wallMs }) => wallMs / (baselines.get(round) ?? NaN));
+        return { arm, baseline, medianChange: median(ratios) - 1, slowerRounds: ratios.filter(ratio => ratio > 1).length };
+      });
+      reports.push({ id: suite.id, title: suite.title, commit: commit(cwd).replace('-dirty', ''), tests: expected, summary, changes, trials });
     }
   } finally { mirror.close(); }
   const report = {
@@ -136,6 +155,11 @@ async function main() {
   console.log(['| Suite | ' + arms.map(({ name }) => name).join(' | ') + ' |', '| --- |' + ' ---: |'.repeat(arms.length),
     ...reports.map(({ title, tests, summary }) => `| ${title} (${tests?.length}) | ` + summary.map(({ medianMs, minMs, maxMs, speedupVsStock }) =>
       `${Math.round(medianMs)} ms (${Math.round(minMs)}–${Math.round(maxMs)}), ${speedupVsStock.toFixed(2)}×`).join(' | ') + ' |')].join('\n'));
+  if (comparisons.length) {
+    console.log(['', '| Suite | ' + comparisons.map(pair => pair.join(' vs ')).join(' | ') + ' |', '| --- |' + ' ---: |'.repeat(comparisons.length),
+      ...reports.map(({ title, changes }) => `| ${title} | ` + changes.map(({ medianChange, slowerRounds }) =>
+        `${medianChange > 0 ? '+' : ''}${(medianChange * 100).toFixed(1)}%, slower in ${slowerRounds}/${runs}`).join(' | ') + ' |')].join('\n'));
+  }
 }
 
 if (process.argv[1] && import.meta.url === new URL('file://' + realpathSync(process.argv[1])).href) await main();

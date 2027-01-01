@@ -1,3 +1,4 @@
+import type { ChildProcess } from 'node:child_process';
 import type { EventEmitter } from 'node:events';
 import type { Readable } from 'node:stream';
 import type { LaunchOptions } from './direct.js';
@@ -975,9 +976,21 @@ export interface Browser extends AsyncDisposable, EventSource<{ context: Browser
   isConnected(): boolean;
   version(): string;
   newBrowserCDPSession(): Promise<CDPSession>;
+  /** Shares a browser that the test launched, so that `chromium.connect()` can use it. */
+  bind(title: string, options?: { host?: string; port?: number; wsPath?: string }): Promise<{ endpoint: string }>;
+  unbind(): Promise<void>;
   close(options?: { reason?: string }): Promise<void>;
   newContext(options?: Omit<RunnerUseOptions, 'headless' | 'launchOptions' | 'channel'>): Promise<BrowserContext>;
   newPage(options?: Omit<RunnerUseOptions, 'headless' | 'launchOptions' | 'channel'>): Promise<Page>;
+}
+export type BrowserLaunchOptions = NonNullable<RunnerUseOptions['launchOptions']> & Pick<RunnerUseOptions, 'channel'>;
+export interface ConnectOptions { headers?: Record<string, string>; slowMo?: number; timeout?: number }
+export interface ConnectOverCDPOptions extends ConnectOptions { artifactsDir?: string; isLocal?: boolean; noDefaults?: boolean }
+export interface BrowserServer extends EventEmitter, AsyncDisposable {
+  process(): ChildProcess;
+  wsEndpoint(): string;
+  close(): Promise<void>;
+  kill(): Promise<void>;
 }
 export interface AttachedBrowser extends Browser {
   /** Closes owned contexts and detaches from the external browser. */
@@ -992,9 +1005,16 @@ export interface RunnerLaunchOptions extends Pick<LaunchOptions, 'headless' | 'e
 }
 export const chromium: BrowserType & {
   name(): 'chromium';
-  launch(options?: RunnerLaunchOptions): Promise<AttachedBrowser>;
+  launch(options?: RunnerLaunchOptions & BrowserLaunchOptions): Promise<AttachedBrowser>;
+  executablePath(): string;
+  launchPersistentContext(userDataDir: string, options?: RunnerLaunchOptions & BrowserLaunchOptions & Omit<RunnerUseOptions, 'launchOptions' | 'channel'>): Promise<BrowserContext>;
+  launchServer(options?: RunnerLaunchOptions & BrowserLaunchOptions & { host?: string; port?: number; wsPath?: string }): Promise<BrowserServer>;
+  /** Connects to a browser that `launchServer()` or `browser.bind()` shares. It cannot connect to a Playwright server. */
+  connect(endpoint: string, options?: ConnectOptions): Promise<Browser>;
+  connect(options: ConnectOptions & { wsEndpoint: string }): Promise<Browser>;
   /** Attaches to an explicit HTTP(S) discovery URL or browser-level WS(S) endpoint. */
-  connectOverCDP(endpoint: string, options?: { timeout?: number }): Promise<AttachedBrowser>;
+  connectOverCDP(endpoint: string, options?: ConnectOverCDPOptions): Promise<AttachedBrowser>;
+  connectOverCDP(options: ConnectOverCDPOptions & { endpointURL: string }): Promise<AttachedBrowser>;
 };
 /** The value of the `playwright` fixture. */
 export interface PlaywrightLibrary {

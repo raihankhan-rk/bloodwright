@@ -171,6 +171,10 @@ Coverage.startCSSCoverage
 Coverage.startJSCoverage
 Coverage.stopCSSCoverage
 Coverage.stopJSCoverage
+Credentials.create
+Credentials.delete
+Credentials.get
+Credentials.install
 Debugger.event:pausedstatechanged
 Debugger.next
 Debugger.pausedDetails
@@ -275,6 +279,7 @@ Frame.frameLocator
 Frame.getAttribute
 Frame.getByLabel
 Frame.getByPlaceholder
+Frame.getByRole
 Frame.getByTestId
 Frame.getByText
 Frame.goto
@@ -289,6 +294,7 @@ Frame.isEditable
 Frame.isEnabled
 Frame.isHidden
 Frame.isVisible
+Frame.locator
 Frame.name
 Frame.page
 Frame.parentFrame
@@ -313,9 +319,11 @@ FrameLocator.first
 FrameLocator.frameLocator
 FrameLocator.getByLabel
 FrameLocator.getByPlaceholder
+FrameLocator.getByRole
 FrameLocator.getByTestId
 FrameLocator.getByText
 FrameLocator.last
+FrameLocator.locator
 FrameLocator.nth
 FrameLocator.owner
 GenericAssertions.rejects
@@ -397,12 +405,14 @@ Locator.evaluate
 Locator.evaluateAll
 Locator.evaluateHandle
 Locator.fill
+Locator.filter
 Locator.first
 Locator.focus
 Locator.frameLocator
 Locator.getAttribute
 Locator.getByLabel
 Locator.getByPlaceholder
+Locator.getByRole
 Locator.getByTestId
 Locator.getByText
 Locator.hideHighlight
@@ -418,6 +428,7 @@ Locator.isEnabled
 Locator.isHidden
 Locator.isVisible
 Locator.last
+Locator.locator
 Locator.nth
 Locator.or
 Locator.press
@@ -503,6 +514,7 @@ Page.frames
 Page.getAttribute
 Page.getByLabel
 Page.getByPlaceholder
+Page.getByRole
 Page.getByTestId
 Page.getByText
 Page.goBack
@@ -520,6 +532,7 @@ Page.isEditable
 Page.isEnabled
 Page.isHidden
 Page.isVisible
+Page.locator
 Page.mainFrame
 Page.off
 Page.once
@@ -762,6 +775,7 @@ UseOption.offline
 UseOption.permissions
 UseOption.proxy
 UseOption.reducedMotion
+UseOption.reuseContext
 UseOption.screen
 UseOption.serviceWorkers
 UseOption.storageState

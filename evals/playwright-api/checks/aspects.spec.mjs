@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process';
+import { once } from 'node:events';
 import { P, assert, executablePath, expect, fs, pw, seen, tmp } from '../lib/probe.mjs';
 
 const button = '<button onclick="window.clicked = (window.clicked ?? 0) + 1">b</button>';
@@ -162,6 +163,20 @@ server('event:close', async (launched) => {
   await expect.poll(() => closed).toBe(1);
 });
 
+P('BrowserType.connect#playwright-server', async () => {
+  const script = `const { chromium } = require(process.argv[1]);
+    chromium.launchServer({ executablePath: process.argv[2] }).then(server => console.log(server.wsEndpoint()));`;
+  const child = spawn(process.execPath, ['-e', script, process.env.CONFORMANCE_PLAYWRIGHT, executablePath]);
+  try {
+    const [endpoint] = await once(child.stdout, 'data');
+    const browser = await pw.chromium.connect(String(endpoint).trim());
+    assert.equal(await (await browser.newPage()).evaluate(() => 1 + 1), 2);
+    await browser.close();
+  } finally {
+    child.kill();
+  }
+});
+
 /** Attaches to a separately started browser with the given connectOverCDP options. */
 async function attached(options, check, args = []) {
   const child = spawn(executablePath, [
@@ -207,6 +222,19 @@ P('ConnectOverCDPOptions.noDefaults', () =>
     ['--blink-settings=preferredColorScheme=0'],
   ),
 );
+P('ConnectOverCDPOptions.isLocal', async () => {
+  const large = tmp('large.bin');
+  fs.writeFileSync(large, '');
+  fs.truncateSync(large, 51 * 1024 * 1024);
+  const upload = async (browser) => {
+    const page = await (await browser.newContext()).newPage();
+    await page.setContent('<input type=file>');
+    await page.setInputFiles('input', large);
+    return page.evaluate(() => document.querySelector('input').files[0].size);
+  };
+  await attached({ isLocal: true }, async (browser) => assert.equal(await upload(browser), 51 * 1024 * 1024));
+  await attached({}, (browser) => assert.rejects(upload(browser), /larger than 50Mb/));
+});
 P('ConnectOverCDPOptions.artifactsDir', async ({ S }) => {
   const artifactsDir = tmp('artifacts');
   await attached({ artifactsDir }, async (browser) => {

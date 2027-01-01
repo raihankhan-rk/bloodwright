@@ -21,6 +21,7 @@ interface MouseOptions { button?: MouseButton; clickCount?: number }
 interface LocatorPointerOptions extends Timed {
   modifiers?: readonly ('Alt' | 'Control' | 'ControlOrMeta' | 'Meta' | 'Shift')[];
   position?: { x: number; y: number };
+  trial?: boolean;
 }
 interface Mouse {
   move(x: number, y: number, options?: { steps?: number }): Promise<void>;

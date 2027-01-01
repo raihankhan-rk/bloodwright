@@ -26,6 +26,8 @@ interface Finders {
   getByText(text: Text, options?: TextOptions): Locator;
   getByPlaceholder(text: Text, options?: TextOptions): Locator;
   getByTestId(id: Text): Locator;
+  getByAltText(text: Text, options?: TextOptions): Locator;
+  getByTitle(text: Text, options?: TextOptions): Locator;
 }
 
 type MouseButton = 'left' | 'right' | 'middle';
@@ -304,6 +306,37 @@ export interface Disposable {
   dispose(): Promise<void>;
   [Symbol.asyncDispose](): Promise<void>;
 }
+export interface Video {
+  path(): Promise<string>;
+  saveAs(path: string): Promise<void>;
+  delete(): Promise<void>;
+}
+export interface ScreencastFrame {
+  data: Buffer;
+  timestamp: number;
+  viewportWidth: number;
+  viewportHeight: number;
+}
+export interface ScreencastActions {
+  cursor?: 'none' | 'pointer';
+  duration?: number;
+  fontSize?: number;
+  position?: 'top-left' | 'top' | 'top-right' | 'bottom-left' | 'bottom' | 'bottom-right';
+  style?: { point?: string; highlight?: string; title?: string };
+}
+export interface Screencast {
+  start(options?: {
+    path?: string; size?: { width: number; height: number }; fps?: number; quality?: number;
+    onFrame?: (frame: ScreencastFrame) => unknown;
+  }): Promise<Disposable>;
+  stop(): Promise<void>;
+  showActions(options?: ScreencastActions): Promise<Disposable>;
+  hideActions(): Promise<void>;
+  showOverlays(): Promise<void>;
+  hideOverlays(): Promise<void>;
+  showChapter(title: string, options?: { description?: string; duration?: number }): Promise<void>;
+  showOverlay(html: string, options?: { duration?: number }): Promise<Disposable>;
+}
 interface BindingSource { context: BrowserContext; page: Page; frame: Frame }
 interface Bindings {
   exposeFunction(name: string, callback: Function): Promise<Disposable>;
@@ -337,6 +370,8 @@ export class Page implements Finders, AsyncDisposable, Bindings {
   pageErrors(options?: { filter?: 'all' | 'since-navigation' }): Promise<Error[]>;
   clearPageErrors(): Promise<void>;
   readonly clock: Clock;
+  readonly screencast: Screencast;
+  video(): Video | null;
   readonly request: APIRequestContext;
   readonly coverage: Coverage;
   readonly localStorage: WebStorage;
@@ -374,12 +409,15 @@ export class Page implements Finders, AsyncDisposable, Bindings {
   ): Promise<Response>;
   waitForFunction: Frame['waitForFunction'];
   locator: Finders['locator'];
-  frameLocator: Finders['frameLocator'];
+  /** Without a selector, looks in the page and in every frame of it. */
+  frameLocator(selector?: string): FrameLocator;
   getByRole: Finders['getByRole'];
   getByLabel: Finders['getByLabel'];
   getByText: Finders['getByText'];
   getByPlaceholder: Finders['getByPlaceholder'];
   getByTestId: Finders['getByTestId'];
+  getByAltText: Finders['getByAltText'];
+  getByTitle: Finders['getByTitle'];
   click: SelectorAction<Locator['click']>;
   dblclick: SelectorAction<Locator['dblclick']>;
   dispatchEvent: SelectorAction<Locator['dispatchEvent']>;
@@ -475,12 +513,14 @@ export class Frame {
   $eval: Page['$eval'];
   $$eval: Page['$$eval'];
   locator: Locator['locator'];
-  frameLocator: Locator['frameLocator'];
+  frameLocator: Page['frameLocator'];
   getByRole: Locator['getByRole'];
   getByText: Locator['getByText'];
   getByLabel: Locator['getByLabel'];
   getByPlaceholder: Locator['getByPlaceholder'];
   getByTestId: Locator['getByTestId'];
+  getByAltText: Locator['getByAltText'];
+  getByTitle: Locator['getByTitle'];
   click(selector: string, options?: Parameters<Locator['click']>[0] & { strict?: boolean }): ReturnType<Locator['click']>;
   dblclick(selector: string, options?: Parameters<Locator['dblclick']>[0] & { strict?: boolean }): ReturnType<Locator['dblclick']>;
   hover(selector: string, options?: Parameters<Locator['hover']>[0] & { strict?: boolean }): ReturnType<Locator['hover']>;
@@ -581,12 +621,21 @@ export class Locator implements Finders {
   getByText: Finders['getByText'];
   getByPlaceholder: Finders['getByPlaceholder'];
   getByTestId: Finders['getByTestId'];
+  getByAltText: Finders['getByAltText'];
+  getByTitle: Finders['getByTitle'];
   first(): Locator;
   last(): Locator;
   nth(index: number): Locator;
   or(other: Locator): Locator;
   filter(options?: LocatorFilter): Locator;
   and(other: Locator): Locator;
+  visible(): Locator;
+  within(outer: Locator | FrameLocator): Locator;
+  describe(description: string): Locator;
+  description(): string | null;
+  toString(): string;
+  normalize(): Promise<Locator>;
+  page(): Page;
   click(options?: LocatorPointerOptions & MouseOptions & { delay?: number }): Promise<void>;
   dblclick(options?: LocatorPointerOptions & { button?: MouseButton; delay?: number }): Promise<void>;
   dispatchEvent(type: string, eventInit?: Record<string, unknown>, options?: ActionOptions): Promise<void>;
@@ -624,6 +673,7 @@ export class Locator implements Finders {
   count(): Promise<number>;
   all(): Promise<Locator[]>;
   allTextContents(): Promise<string[]>;
+  allInnerTexts(): Promise<string[]>;
   isVisible(): Promise<boolean>;
   isHidden(): Promise<boolean>;
   isChecked(options?: ActionOptions): Promise<boolean>;
@@ -646,6 +696,8 @@ export class FrameLocator implements Finders {
   getByText: Finders['getByText'];
   getByPlaceholder: Finders['getByPlaceholder'];
   getByTestId: Finders['getByTestId'];
+  getByAltText: Finders['getByAltText'];
+  getByTitle: Finders['getByTitle'];
   first(): FrameLocator;
   last(): FrameLocator;
   nth(index: number): FrameLocator;
@@ -664,6 +716,7 @@ interface AsymmetricMatchers {
   stringMatching(sample: Text): AsymmetricMatcher;
 }
 interface GenericAssertions<R> {
+  toMatchSnapshot(nameOrOptions?: SnapshotName | (SnapshotComparisonOptions & { name?: SnapshotName }), options?: SnapshotComparisonOptions): R;
   toBe(value: unknown): R;
   toBeCloseTo(expected: number, numDigits?: number): R;
   toBeDefined(): R;
@@ -689,6 +742,12 @@ interface GenericAssertions<R> {
   toThrowError(expected?: unknown): R;
 }
 type AssertionOptions = Timed & { signal?: AbortSignal };
+type SnapshotName = string | readonly string[];
+type SnapshotComparisonOptions = { threshold?: number; maxDiffPixels?: number; maxDiffPixelRatio?: number };
+type ScreenshotAssertionOptions = Omit<ElementScreenshotOptions, 'path' | 'type' | 'quality'> & SnapshotComparisonOptions & {
+  name?: SnapshotName; fullPage?: boolean; clip?: { x: number; y: number; width: number; height: number };
+  stylePath?: string | readonly string[];
+};
 type CaseOptions = AssertionOptions & { ignoreCase?: boolean };
 type TextAssertionOptions = CaseOptions & { useInnerText?: boolean };
 interface LocatorAssertions {
@@ -719,9 +778,13 @@ interface LocatorAssertions {
   toHaveValue(value: Text, options?: AssertionOptions): Promise<void>;
   toHaveValues(values: readonly Text[], options?: AssertionOptions): Promise<void>;
   toMatchAriaSnapshot(expected: string, options?: AssertionOptions): Promise<void>;
+  toMatchAriaSnapshot(options?: AssertionOptions & { name?: string }): Promise<void>;
+  toHaveScreenshot(nameOrOptions?: SnapshotName | ScreenshotAssertionOptions, options?: ScreenshotAssertionOptions): Promise<void>;
 }
 interface PageAssertions {
   toMatchAriaSnapshot(expected: string, options?: AssertionOptions): Promise<void>;
+  toMatchAriaSnapshot(options?: AssertionOptions & { name?: string }): Promise<void>;
+  toHaveScreenshot(nameOrOptions?: SnapshotName | ScreenshotAssertionOptions, options?: ScreenshotAssertionOptions): Promise<void>;
   toHaveTitle(title: Text, options?: AssertionOptions): Promise<void>;
   toHaveURL(url: Text | { test(url: string): boolean } | ((url: URL) => boolean), options?: CaseOptions): Promise<void>;
 }
@@ -826,7 +889,7 @@ export interface TestInfo {
   attach(name: string, options?: AttachOptions): Promise<void>;
   outputPath(...segments: string[]): string;
   snapshotPath(...name: string[]): string;
-  snapshotPath(name: string, options: { kind?: 'snapshot' | 'screenshot' | 'aria' }): string;
+  snapshotPath(...nameAndOptions: [...string[], { kind?: 'snapshot' | 'screenshot' | 'aria' }]): string;
   setTimeout(timeout: number): void;
   skip: Modifier;
   fixme: Modifier;
@@ -902,6 +965,7 @@ export const request: { newContext(options?: APIRequestContextOptions): Promise<
 export interface Geolocation { latitude: number; longitude: number; accuracy?: number }
 export interface RunnerUseOptions {
   viewport?: { width: number; height: number } | null;
+  recordVideo?: { dir: string; size?: { width: number; height: number }; fps?: number; showActions?: ScreencastActions };
   timezoneId?: string;
   isMobile?: boolean;
   javaScriptEnabled?: boolean;
@@ -1192,12 +1256,17 @@ export interface RunnerProject {
   grep?: Patterns;
   grepInvert?: Patterns;
   fullyParallel?: boolean;
+  ignoreSnapshots?: boolean;
   metadata?: Record<string, unknown>;
   outputDir?: string;
   snapshotDir?: string;
   snapshotPathTemplate?: string;
   respectGitIgnore?: boolean;
-  expect?: Timed & { toPass?: Timed & { intervals?: readonly number[] } };
+  expect?: Timed & {
+    toPass?: Timed & { intervals?: readonly number[] }; toMatchSnapshot?: SnapshotComparisonOptions;
+    toHaveScreenshot?: ScreenshotAssertionOptions & { pathTemplate?: string };
+    toMatchAriaSnapshot?: { pathTemplate?: string; children?: 'contain' | 'equal' | 'deep-equal' };
+  };
   workers?: number | `${number}%`;
   webServer?: RunnerWebServer | RunnerWebServer[];
   /** Projects that must pass before this one starts. */
@@ -1215,6 +1284,7 @@ export type RunnerWebServer = {
 } & ({ url: string; port?: never } | { port: number; url?: never });
 export interface RunnerConfig extends Omit<RunnerProject, 'dependencies' | 'teardown' | 'default'> {
   failOnFlakyTests?: boolean;
+  updateSnapshots?: 'all' | 'changed' | 'missing' | 'none';
   forbidOnly?: boolean;
   globalSetup?: string | string[];
   globalTeardown?: string | string[];
@@ -1235,6 +1305,8 @@ export interface RunTestsOptions extends LaunchOptions {
   grep?: Patterns;
   durations?: boolean;
   shareBrowser?: boolean;
+  updateSnapshots?: RunnerConfig['updateSnapshots'];
+  ignoreSnapshots?: boolean;
 }
 /** Runs specs once per process. Start a new process for another run. Rejects with the first error outside any test. */
 export function runTests(paths?: string[], options?: RunTestsOptions): Promise<{

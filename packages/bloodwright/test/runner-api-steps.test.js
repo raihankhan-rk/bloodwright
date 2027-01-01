@@ -10,6 +10,12 @@ const reporter = `
   export default class { onTestEnd(test: any, result: any) { log('#', test.title); show(result.steps, ''); } }
 `;
 
+parity('a test that reuses the context has no steps for creating or closing it', { 'reporter.ts': reporter, 'a.spec.ts': `
+test.use({ reuseContext: true });
+test('first', async ({ page }) => { await page.setContent('hi'); });
+test('second', async ({ page }) => { await page.title(); });
+` }, { config: `{ reporter: './reporter.ts' }` });
+
 parity('API calls and assertions reach reporters as steps', { 'reporter.ts': reporter, 'a.spec.ts': `
 import { chromium, request as requests } from '@playwright/test';
 const html = '<button id=b onclick="this.textContent=1">Go</button><input id=i><select id=s><option>a</option></select><input type=checkbox id=c><input type=file id=f>';
@@ -73,6 +79,12 @@ test('expect', async ({ page, request, browser }) => {
   await request.get('http://127.0.0.1:1/x').catch(() => {});
   await test.step('s', async () => { await page.title(); expect(1).toBe(1); });
   expect.soft(1).toBe(2);
+});
+test('snapshots', async ({ page }) => {
+  await page.setContent('<b>hi</b>');
+  expect('a').toMatchSnapshot('a.txt'); expect('a').toMatchSnapshot('a.txt');
+  await expect(page.locator('b')).toHaveScreenshot('b.png'); await expect(page).toHaveScreenshot(['d', 'p.png']); await expect(page).toHaveScreenshot({ name: 'q.png' }); await expect(page).toHaveScreenshot();
+  await expect(page.locator('b')).toMatchAriaSnapshot('- text: hi');
 });
 test('values that are not JSON', async ({ page }) => {
   const circular: any = {}; circular.self = circular;

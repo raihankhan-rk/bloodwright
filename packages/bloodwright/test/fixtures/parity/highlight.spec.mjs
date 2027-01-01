@@ -12,7 +12,8 @@ const open = async (page, html) => {
 
 test('locator.highlight() draws until it is hidden', async ({ page }) => {
   await open(page, '<div data-testid="a" title="b"></div>');
-  for (const locator of [page.locator('div'), page.getByTestId('a'), page.locator('div').nth(0), page.locator('p').or(page.locator('div'))]) {
+  for (const locator of [page.locator('div'), page.getByTestId('a'), page.locator('div').nth(0), page.locator('p').or(page.locator('div')),
+    page.getByTitle('b').filter({ hasNot: page.locator('p'), hasNotText: 'x' }).and(page.locator('div')), page.locator('body').locator(page.locator('div'))]) {
     const highlight = await locator.highlight();
     await expect.poll(() => painted(page)).toBe(true);
     await highlight.dispose();

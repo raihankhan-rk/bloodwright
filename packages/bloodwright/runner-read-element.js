@@ -2,7 +2,7 @@
 // Copyright (c) Microsoft Corporation. Licensed under the Apache License, Version 2.0.
 
 // Runs in the page. It reports what one element has, and the caller compares.
-export function readElement(element, { expression, name, pseudo, useInnerText, checked, indeterminate, template }, { roles, visible, textOf }) {
+export function readElement(element, { expression, name, pseudo, useInnerText, checked, indeterminate, template, snapshotFile }, { roles, visible, textOf }) {
   const oneLine = text => text.replace(/\n/g, '↵').replace(/\t/g, '⇆');
   const trim = (text, length) => text.length > length ? text.slice(0, length - 1) + '…' : text;
   function preview(node) {
@@ -22,7 +22,7 @@ export function readElement(element, { expression, name, pseudo, useInnerText, c
   const state = (matches, received) => ({ ...result(received), matches });
   if (expression === 'aria') {
     const { matches, received } = roles.matchesExpectAriaTemplate(element, template);
-    return state(matches.length > 0, received.raw);
+    return { ...state(matches.length > 0, received.raw), ...(snapshotFile ? { snapshot: received.regex } : {}) };
   }
   function control() {
     let node = element;

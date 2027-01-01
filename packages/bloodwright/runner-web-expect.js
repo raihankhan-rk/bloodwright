@@ -9,6 +9,7 @@ import { isTransientFrameError } from './runner-frames.js';
 import { callElement, contextLost, inspectorSource, Locator, Page, within } from './runner-page.js';
 import { APIResponse } from './runner-request.js';
 import { roleUtils } from './runner-role-utils.js';
+import { defaultSnapshotFailure, matchScreenshot, readSnapshot, snapshotResult, snapshotTestInfo, writeSnapshot } from './runner-snapshots.js';
 
 // Playwright's role rules are long, so a page receives them only when an assertion needs them.
 const roleSource = {
@@ -110,7 +111,7 @@ const logTitle = (state, matcherName, target, timeout) => (state.title || `Expec
 // Looks at the page until the answer is the wanted one. `read` gives { matches, received, line } or { missing } or { error }.
 async function retry(state, receiver, matcherName, { timeout = state.timeout, signal: userSignal } = {}, read) {
   const isNot = Boolean(state.isNot);
-  const page = receiver instanceof Page ? receiver : receiver.page;
+  const page = receiver instanceof Page ? receiver : receiver.page();
   const scope = page.getScope();
   const target = receiver instanceof Locator ? receiver.toString() : '';
   if (userSignal?.aborted) return { matches: isNot, timeout, errorMessage: 'Error: The assertion was aborted' + abortMessage(userSignal) };
@@ -166,14 +167,15 @@ const root = [{ kind: 'css', query: ':root' }];
 /** What one element, or the page, has for an expression. */
 async function readOne(receiver, value, compare = result => result.matches) {
   const locator = receiver instanceof Locator;
-  const inspect = source => (locator ? receiver.page : receiver).inspect(
+  const inspect = source => (locator ? receiver.page() : receiver).inspect(
     { selectors: locator ? receiver.selectors : root, operation: 'expect', value }, { source, userGesture: false });
   let result = await inspect(roleExpressions.has(value.expression) ? roleSource : undefined);
   if (result.needsRoles) result = await inspect(roleSource);
   if (result.error) return result;
   if (result.count > 1) return { error: strictMessage(receiver, result) };
   if (!result.count) return { missing: true };
-  return { matches: result.received !== null && compare(result), received: result.received, line: result.preview };
+  return { matches: result.received !== null && compare(result), received: result.received, line: result.preview,
+    ...(result.snapshot !== undefined ? { snapshot: result.snapshot } : {}) };
 }
 
 const strictMessage = (locator, { count, previews = [] }) => `strict mode violation: ${String(locator).split('.contentFrame().').at(-1)} resolved to ${count} elements:`
@@ -182,19 +184,19 @@ const strictMessage = (locator, { count, previews = [] }) => `strict mode violat
 const elementCount = count => count + ' element' + (count === 1 ? '' : 's');
 
 async function readAll(locator, value, compare) {
-  const received = await locator.page.inspect({ selectors: locator.selectors, operation: 'expect-all', value }, { userGesture: false });
+  const received = await locator.page().inspect({ selectors: locator.selectors, operation: 'expect-all', value }, { userGesture: false });
   return { received, matches: compare(received), line: elementCount(received.length) };
 }
 
 async function readJSProperty(locator, path, expected) {
-  const element = await locator.page.inspect({ selectors: locator.selectors, operation: 'element' },
+  const element = await locator.page().inspect({ selectors: locator.selectors, operation: 'element' },
     { returnByValue: false, userGesture: false });
   if (!element.objectId) return element.value ? readOne(locator, { expression: 'preview' }) : { missing: true };
   try {
-    const result = await callElement(locator.page, element, readProperty, { path, expected });
+    const result = await callElement(locator.page(), element, readProperty, { path, expected });
     return { ...result, line: (await readOne(locator, { expression: 'preview' })).line };
   } finally {
-    await locator.page.release(element.objectId, element.sessionId);
+    await locator.page().release(element.objectId, element.sessionId);
   }
 }
 
@@ -430,21 +432,64 @@ export const webMatchers = {
     return expectValue(this, locator, 'toHaveValues', expected, options, () => readOne(locator, { expression: 'values' },
       ({ received }) => received.length === expected.length && expected.every((item, index) => textMatcher(item)(received[index]))));
   },
+  async toHaveScreenshot(receiver, nameOrOptions, options) {
+    const isLocator = receiver instanceof Locator;
+    if (!isLocator && !this.testInfo?.project.ignoreSnapshots) checkReceiver(receiver, Page, 'toHaveScreenshot');
+    return matchScreenshot(this, receiver, nameOrOptions, options, isLocator);
+  },
   async toMatchAriaSnapshot(receiver, expected, options) {
     const matcherName = 'toMatchAriaSnapshot';
     if (!(receiver instanceof Page)) checkReceiver(receiver, Locator, matcherName);
-    if (typeof expected !== 'string') throw new Error('toMatchAriaSnapshot supports only a template string. Snapshot files and generated snapshots are not supported.');
-    expected = removeIndent(expected);
+    const info = snapshotTestInfo(this, matcherName);
+    if (info.project.ignoreSnapshots) return snapshotResult(!this.isNot);
     const target = receiver instanceof Page ? receiver.locator('body') : receiver;
+    const fileBacked = typeof expected !== 'string';
+    const mode = info.config.updateSnapshots;
+    let path, missing, generated;
+    if (fileBacked) {
+      const { name } = expected ?? {};
+      options = expected;
+      const legacy = info.resolveSnapshot('aria', name, { anonymousExtension: '.yml' }).path;
+      path = info.resolveSnapshot('aria', name, { increment: true }).path;
+      let buffer = readSnapshot(path);
+      if (!buffer && legacy !== path) {
+        buffer = readSnapshot(legacy);
+        if (buffer) path = legacy;
+      }
+      expected = buffer?.toString('utf8') ?? '';
+      missing = !expected;
+      if (missing && (this.isNot || mode === 'none')) {
+        return snapshotResult(Boolean(this.isNot), "A snapshot doesn't exist at " + path + '.');
+      }
+    }
+    const generate = fileBacked && !this.isNot && (mode === 'all' || missing);
+    expected = generate ? '- none "Generating new baseline"' : removeIndent(expected);
+    const { children } = info.snapshotOptions('aria');
+    if (children && !/^- \/children:/m.test(expected)) expected = '- /children: ' + children + '\n' + expected;
     let result;
     try {
       const template = readAriaTemplate(expected);
-      result = await retry(this, receiver, matcherName, options, () => readOne(target, { expression: 'aria', template }));
+      result = await retry(this, receiver, matcherName, options, async () => {
+        const value = await readOne(target, { expression: 'aria', template, snapshotFile: fileBacked });
+        if (value.snapshot !== undefined) {
+          generated = value.snapshot;
+          if (generate) value.matches = true;
+        }
+        return value;
+      });
     } catch (error) {
       if (!(error instanceof AriaTemplateError)) throw error;
       const locator = receiver instanceof Locator ? receiver.toString() : '';
       result = { matches: Boolean(this.isNot), errorMessage: 'Error: ' + error.message,
         log: compressLog([logTitle(this, matcherName, locator, options?.timeout ?? this.timeout)]) };
+    }
+    if (fileBacked && !this.isNot && !result.errorMessage && generated !== undefined
+      && (generate || mode === 'changed' && !result.matches)) {
+      writeSnapshot(path, generated);
+      const message = missing ? "A snapshot doesn't exist at " + path + ', writing actual.' : 'A snapshot is generated at ' + path + '.';
+      if (missing && mode === 'default') return defaultSnapshotFailure(message);
+      console.log(message);
+      return snapshotResult(true);
     }
     return report(this, receiver, matcherName, expected, 'expected', result, (utils, pass) => {
       if (result.errorMessage) return { expected: `Expected: ${this.isNot ? 'not ' : ''}${utils.printExpected(expected)}` };

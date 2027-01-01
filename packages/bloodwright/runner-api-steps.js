@@ -139,6 +139,8 @@ function wrap(target, calls, locate) {
 
 /** Runs `body`, in which the runner calls the API for a built-in fixture, as a step. */
 export const asApiStep = (info, title, body) => info.steps ? info.steps.run({ category: 'pw:api', title }, () => inside.run(true, body)) : body();
+/** Runs the runner's own calls, which are not steps of the test. */
+export const withoutApiSteps = body => inside.run(true, body);
 
 const fromLocator = locator => describe(locator).trim() || undefined;
 const fromSelector = (target, [selector]) => fromLocator(target.locator(selector));

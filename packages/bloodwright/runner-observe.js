@@ -49,7 +49,7 @@ let installed = false;
 export function observePage(page) {
   if (!installed) {
     installed = true;
-    wrap(Locator.prototype, 'locator', locator => locator.page.options);
+    wrap(Locator.prototype, 'locator', locator => locator.page().options);
     wrap(Frame.prototype, 'frame', frame => (typeof frame.page === 'function' ? frame.page() : frame.page).options);
   }
   const options = () => page.options;

@@ -18,7 +18,6 @@ import { Clock } from './runner-clock.js';
 import { Drag } from './runner-drag.js';
 import { enginesSource, parseSelector, visitAllSelectorParts } from './playwright-selectors.js';
 import { PageMessages } from './runner-messages.js';
-import { mimeType } from './runner-mime.js';
 import { PageNetwork } from './runner-network.js';
 import { PageWebSockets } from './runner-websocket.js';
 import { Worker } from './runner-worker.js';

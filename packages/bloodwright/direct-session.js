@@ -6,6 +6,18 @@ import { operationTimeout } from './launcher.js';
 
 const typingBatch = 64;
 const rejectedNavigation = /^net::ERR_(?:NAME_NOT_RESOLVED|CONNECTION_REFUSED|ADDRESS_UNREACHABLE|INTERNET_DISCONNECTED|INVALID_URL|BLOCKED_BY_CLIENT|(?:CERT|SSL)_[A-Z0-9_]+)$/;
+const lifecycleEvents = new Map([
+  ['domcontentloaded', 'DOMContentLoaded'],
+  ['load', 'load'],
+  ['networkidle', 'networkIdle'],
+]);
+
+function navigationWaitUntil(waitUntil = 'load') {
+  if (waitUntil !== 'commit' && !lifecycleEvents.has(waitUntil)) {
+    throw new Error('waitUntil: expected one of (load|domcontentloaded|networkidle|commit)');
+  }
+  return waitUntil;
+}
 
 function deadline(timeout) {
   const milliseconds = operationTimeout(timeout);
@@ -405,13 +417,16 @@ export class DirectPage extends EventEmitter {
 
   title() { return this.evaluate('document.title'); }
 
-  async #navigate(action, timeout) {
+  async #navigate(action, timeout, waitUntil = 'load') {
+    waitUntil = navigationWaitUntil(waitUntil);
+    const lifecycleEvent = lifecycleEvents.get(waitUntil);
     const milliseconds = operationTimeout(timeout);
     await this.attach();
     const signal = milliseconds
       ? AbortSignal.any([this.#lifetime.signal, AbortSignal.timeout(milliseconds)])
       : this.#lifetime.signal;
     let matches = () => false;
+    let committed;
     const events = [];
     const { promise, resolve, reject } = Promise.withResolvers();
     void promise.catch(() => {});
@@ -419,9 +434,11 @@ export class DirectPage extends EventEmitter {
     void cancelled.promise.catch(() => {});
     const onProtocol = (method, params) => {
       if ((params?.frameId ?? params?.frame?.id) !== this.#frameId) return;
+      if (method === 'Page.frameNavigated') committed = params.frame.loaderId;
       if (method !== 'Page.navigatedWithinDocument'
-          && !(method === 'Page.lifecycleEvent' && params.name === 'load')
-          && !(method === 'Page.frameNavigated' && params.type === 'BackForwardCacheRestore')) return;
+          && !(method === 'Page.lifecycleEvent' && params.name === lifecycleEvent)
+          && !(method === 'Page.frameNavigated'
+            && (waitUntil === 'commit' || params.type === 'BackForwardCacheRestore'))) return;
       if (matches(method, params)) resolve();
       else events.push([method, params]);
     };
@@ -438,11 +455,14 @@ export class DirectPage extends EventEmitter {
       const navigation = await Promise.race([action(), cancelled.promise]);
       if (navigation?.errorText) throw new Error(navigation.errorText);
       if (navigation?.isDownload) throw new Error('Navigation started a download');
-      matches = navigation === undefined
-        ? () => true
-        : (method, params) => navigation.loaderId
-          ? method === 'Page.lifecycleEvent' && params.loaderId === navigation.loaderId
-          : method === 'Page.navigatedWithinDocument';
+      // A reload or history entry has no loader ID yet, and the page it replaces can still send events.
+      matches = navigation === undefined ? (method, params) => method !== 'Page.lifecycleEvent' || params.loaderId === committed : (method, params) => {
+        if (!navigation.loaderId) return method === 'Page.navigatedWithinDocument';
+        if (waitUntil === 'commit') {
+          return method === 'Page.frameNavigated' && params.frame.loaderId === navigation.loaderId;
+        }
+        return method === 'Page.lifecycleEvent' && params.loaderId === navigation.loaderId;
+      };
       if (!events.some(args => matches(...args))) await promise;
     } finally {
       signal.removeEventListener('abort', onAbort);
@@ -450,28 +470,40 @@ export class DirectPage extends EventEmitter {
     }
   }
 
-  goto(url, { timeout, onDispatch, onRejected } = {}) {
+  // Chrome refuses these commands for a moment while a committed page takes over from the last one.
+  async #sendToActive(method, params, onDispatch) {
+    for (let attempt = 1; ; attempt++) {
+      try { return await this.send(method, params, onDispatch); }
+      catch (error) {
+        if (attempt === 50 || !error.message.includes('Not attached to an active page')) throw error;
+        await delay(20, undefined, { signal: this.#lifetime.signal });
+      }
+    }
+  }
+
+  goto(url, { timeout, waitUntil, onDispatch, onRejected } = {}) {
     return this.#navigate(async () => {
       const navigation = await this.send('Page.navigate', { url }, onDispatch);
       if (!navigation.isDownload && rejectedNavigation.test(navigation.errorText)) onRejected?.();
       return navigation;
-    }, timeout);
+    }, timeout, waitUntil);
   }
 
-  reload({ timeout, onDispatch } = {}) {
-    return this.#navigate(async () => { await this.send('Page.reload', undefined, onDispatch); }, timeout);
+  reload({ timeout, waitUntil, onDispatch } = {}) {
+    return this.#navigate(async () => { await this.#sendToActive('Page.reload', undefined, onDispatch); }, timeout, waitUntil);
   }
 
-  async #history(offset, timeout, onDispatch) {
-    const { currentIndex, entries } = await this.send('Page.getNavigationHistory');
+  async #history(offset, { timeout, waitUntil, onDispatch } = {}) {
+    navigationWaitUntil(waitUntil);
+    const { currentIndex, entries } = await this.#sendToActive('Page.getNavigationHistory');
     const entry = entries[currentIndex + offset];
     if (entry) await this.#navigate(async () => {
-      await this.send('Page.navigateToHistoryEntry', { entryId: entry.id }, onDispatch);
-    }, timeout);
+      await this.#sendToActive('Page.navigateToHistoryEntry', { entryId: entry.id }, onDispatch);
+    }, timeout, waitUntil);
   }
 
-  goBack({ timeout, onDispatch } = {}) { return this.#history(-1, timeout, onDispatch); }
-  goForward({ timeout, onDispatch } = {}) { return this.#history(1, timeout, onDispatch); }
+  goBack(options) { return this.#history(-1, options); }
+  goForward(options) { return this.#history(1, options); }
 
   setViewportSize({ width, height }) {
     return this.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });

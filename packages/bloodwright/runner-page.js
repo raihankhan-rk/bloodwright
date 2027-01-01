@@ -1516,12 +1516,12 @@ export class Page extends DirectPage {
         }
         if (removed && !this.#requests.size) this.#lastNetworkActivity = performance.now();
       } else if (method === 'Network.responseReceived') {
-        if (this.listenerCount('response')) {
+        if (this.listenerCount('response') || params.type === 'Document') {
           let resolve;
           const finished = new Promise(done => { resolve = done; });
           this.#pendingResponses.get(params.requestId)?.resolve(false);
-          this.#pendingResponses.set(params.requestId, { resolve, frameId: params.frameId });
-          this.emit('response', this.#response(params.requestId, params.response, finished));
+          this.#pendingResponses.set(params.requestId, { resolve, finished, frameId: params.frameId });
+          if (this.listenerCount('response')) this.emit('response', this.#response(params.requestId, params.response, finished));
         }
       }
       if (method === 'Network.loadingFinished' || method === 'Network.loadingFailed') {
@@ -2262,36 +2262,28 @@ export class Page extends DirectPage {
       await navigate();
       const received = responses.get(loaderId);
       if (!received) return null;
-      const { requestId, response: { url, status, statusText, headers } } = received;
-      const names = Object.fromEntries(Object.entries(headers).map(([name, value]) => [name.toLowerCase(), value]));
-      const bytes = this.send('Network.getResponseBody', { requestId })
-        .then(({ body, base64Encoded }) => Buffer.from(body, base64Encoded ? 'base64' : 'utf8'));
-      void bytes.catch(() => {});
-      return {
-        url: () => url, status: () => status, statusText: () => statusText || STATUS_CODES[status] || '',
-        ok: () => status >= 200 && status < 300,
-        headers: () => ({ ...names }), allHeaders: async () => ({ ...names }),
-        headerValue: async name => Object.hasOwn(names, name.toLowerCase()) ? names[name.toLowerCase()] : null,
-        body: () => bytes, text: async () => (await bytes).toString(), json: async () => JSON.parse((await bytes).toString()),
-      };
+      // With `commit` the body can still be on its way. It is read before a later navigation discards it.
+      const response = this.#response(received.requestId, received.response, this.#pendingResponses.get(received.requestId)?.finished ?? true);
+      void response.body().catch(() => {});
+      return response;
     } finally {
       this.off('protocol', onProtocol);
     }
   }
 
-  goto(url, { timeout = this.navigationTimeout } = {}) {
+  goto(url, { timeout = this.navigationTimeout, waitUntil = 'load' } = {}) {
     return this.trackStep('page.goto()', async () => {
       await this.#ensureMotionTracker().catch(() => {});
-      return this.#navigationResponse(() => super.goto(this.options.baseURL ? new URL(url, this.options.baseURL).href : url, { timeout }));
+      return this.#navigationResponse(() => super.goto(this.options.baseURL ? new URL(url, this.options.baseURL).href : url, { timeout, waitUntil }));
     });
   }
 
-  reload({ timeout = this.navigationTimeout } = {}) {
-    return this.trackStep('page.reload()', () => this.#navigationResponse(() => super.reload({ timeout })));
+  reload({ timeout = this.navigationTimeout, waitUntil = 'load' } = {}) {
+    return this.trackStep('page.reload()', () => this.#navigationResponse(() => super.reload({ timeout, waitUntil })));
   }
 
-  goBack({ timeout = this.navigationTimeout } = {}) { return super.goBack({ timeout }); }
-  goForward({ timeout = this.navigationTimeout } = {}) { return super.goForward({ timeout }); }
+  goBack({ timeout = this.navigationTimeout, waitUntil = 'load' } = {}) { return super.goBack({ timeout, waitUntil }); }
+  goForward({ timeout = this.navigationTimeout, waitUntil = 'load' } = {}) { return super.goForward({ timeout, waitUntil }); }
 
   content() {
     return this.evaluate(() => (document.doctype ? new XMLSerializer().serializeToString(document.doctype) : '')

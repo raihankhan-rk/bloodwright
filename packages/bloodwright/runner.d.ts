@@ -1,6 +1,8 @@
 import type { LaunchOptions } from './direct.js';
 
 interface Timed { timeout?: number }
+type WaitUntil = 'commit' | 'load' | 'domcontentloaded' | 'networkidle';
+interface NavigationOptions extends Timed { waitUntil?: WaitUntil }
 interface TextOptions { exact?: boolean }
 type Text = string | RegExp;
 type SelectOption = string | { value?: string; label?: string; index?: number };
@@ -208,11 +210,10 @@ export class Page implements Finders, AsyncDisposable {
   getAttribute: SelectorAction<Locator['getAttribute']>;
   isVisible(selector: string, options?: Timed & { strict?: boolean }): Promise<boolean>;
   setContent(html: string, options?: Timed): Promise<void>;
-  goto(url: string, options?: Timed): Promise<Response | null>;
-  reload(options?: Timed): Promise<Response | null>;
+  goto(url: string, options?: NavigationOptions): Promise<Response | null>;
+  reload(options?: NavigationOptions): Promise<Response | null>;
   waitForLoadState(state?: 'load' | 'domcontentloaded' | 'networkidle', options?: Timed): Promise<void>;
-  waitForURL(url: string | RegExp | ((url: URL) => boolean),
-    options?: Timed & { waitUntil?: 'commit' | 'load' | 'domcontentloaded' | 'networkidle' }): Promise<void>;
+  waitForURL(url: string | RegExp | ((url: URL) => boolean), options?: NavigationOptions): Promise<void>;
   send<Result = Record<string, unknown>>(method: string, params?: Record<string, unknown>): Promise<Result>;
   title(): Promise<string>;
   url(): string;

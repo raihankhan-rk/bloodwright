@@ -70,3 +70,159 @@ test('fill survives redirects between sites', live, async t => {
   const { stdout } = await promisify(execFile)(process.execPath, [cli, 'test', path, '--executable-path', chrome]);
   assert.match(stdout, /1 passed, 0 failed, 0 skipped/);
 });
+
+const navigationStates = `
+  import { createServer } from 'node:http';
+  import { test, expect } from '@playwright/test';
+  let server, port, refusedUrl, reloads = 0;
+  const counts = new Map();
+  const url = path => 'http://127.0.0.1:' + port + path;
+  test.beforeAll(async () => {
+    server = createServer((request, response) => {
+      const route = new URL(request.url, 'http://x').pathname;
+      if (route === '/x.js') return;
+      if (route === '/slow.js' || route === '/timeout.js') {
+        setTimeout(() => {
+          response.setHeader('content-type', 'text/javascript');
+          response.end('window.loaded = true');
+        }, 180);
+        return;
+      }
+      if (route === '/timeout') {
+        setTimeout(() => {
+          response.setHeader('content-type', 'text/html');
+          response.end('<script src=/timeout.js></script>');
+        }, 180);
+        return;
+      }
+      response.setHeader('content-type', 'text/html');
+      if (route === '/count') {
+        const count = (counts.get(request.url) ?? 0) + 1;
+        counts.set(request.url, count);
+        setTimeout(() => response.end('<p>load ' + count + '</p>'), count > 1 ? 40 : 0);
+      } else if (route === '/stream') {
+        response.write('<p>one</p>' + ' '.repeat(2000));
+        setTimeout(() => response.end('<p>two</p>'), 180);
+      } else if (route === '/old') {
+        response.statusCode = 201;
+        response.end('<script>window.marker="old"</script><p>old</p>');
+      } else if (route === '/new') {
+        response.statusCode = 202;
+        response.end('<script>window.marker="new"</script><p>new</p><script src=/x.js></script>');
+      } else if (route === '/dom') {
+        response.end('<p>dom</p><script src=/x.js async></script>');
+      } else if (route === '/idle') {
+        response.end('<p>idle</p><script src=/slow.js></script>');
+      } else if (route === '/reload') {
+        reloads++;
+        if (reloads === 1) response.end('<p>first</p>');
+        else {
+          response.statusCode = 202;
+          response.end('<script>window.marker="reloaded"</script><p>reloaded</p><script src=/x.js></script>');
+        }
+      } else response.end('<p>' + route + '</p>');
+    });
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+    port = server.address().port;
+    const refused = createServer();
+    await new Promise(resolve => refused.listen(0, '127.0.0.1', resolve));
+    refusedUrl = 'http://127.0.0.1:' + refused.address().port + '/';
+    await new Promise(resolve => refused.close(resolve));
+  });
+  test.afterAll(() => {
+    server.closeAllConnections();
+    server.close();
+  });
+
+  test('commit returns the new response and document before load', async ({ page }) => {
+    await page.goto(url('/old'));
+    const response = await page.goto(url('/new'), { waitUntil: 'commit', timeout: 4000 });
+    expect(response.status()).toBe(202);
+    expect(response.url()).toBe(url('/new'));
+    await expect(page.locator('p')).toHaveText('new');
+    expect(await page.evaluate(() => window.marker)).toBe('new');
+  });
+
+  test('the body is complete after commit', async ({ page }) => {
+    const response = await page.goto(url('/stream'), { waitUntil: 'commit', timeout: 4000 });
+    expect(await response.text()).toContain('two');
+  });
+
+  // Chrome is still changing pages right after a commit, so one round would pass by luck.
+  test('reload and history work right after commit', async ({ page }) => {
+    const text = () => page.evaluate(() => document.querySelector('p')?.textContent);
+    for (let round = 0; round < 15; round++) {
+      await page.goto(url('/old'));
+      await page.goto(url('/new'), { waitUntil: 'commit', timeout: 4000 });
+      await page.goBack();
+      expect(await text()).toBe('old');
+      await page.goForward({ waitUntil: 'commit', timeout: 4000 });
+      await expect(page.locator('p')).toHaveText('new');
+      await page.goto(url('/count?' + round), { waitUntil: 'commit', timeout: 4000 });
+      await page.reload();
+      expect(await text()).toBe('load 2');
+    }
+  });
+
+  test('a reused page starts without the previous document', async ({ page }) => {
+    expect(await page.evaluate(() => window.marker)).toBeUndefined();
+  });
+
+  test('domcontentloaded does not wait for async scripts', async ({ page }) => {
+    const response = await page.goto(url('/dom'), { waitUntil: 'domcontentloaded', timeout: 4000 });
+    expect(response.status()).toBe(200);
+    await expect(page.locator('p')).toHaveText('dom');
+    expect(await page.evaluate(() => document.readyState)).toBe('interactive');
+  });
+
+  test('load remains supported', async ({ page }) => {
+    await page.goto(url('/plain'), { waitUntil: 'load', timeout: 4000 });
+    expect(await page.evaluate(() => document.readyState)).toBe('complete');
+  });
+
+  test('networkidle waits for requests and the idle interval', async ({ page }) => {
+    const started = Date.now();
+    await page.goto(url('/idle'), { waitUntil: 'networkidle', timeout: 4000 });
+    expect(Date.now() - started).toBeGreaterThanOrEqual(600);
+    expect(await page.evaluate(() => document.readyState)).toBe('complete');
+  });
+
+  test('same-document navigations return for every state', async ({ page }) => {
+    await page.goto(url('/plain'));
+    await page.waitForLoadState('networkidle');
+    for (const waitUntil of ['commit', 'domcontentloaded', 'load', 'networkidle']) {
+      const started = Date.now();
+      await page.goto(url('/plain') + '#' + waitUntil, { waitUntil, timeout: 4000 });
+      expect(page.url()).toBe(url('/plain') + '#' + waitUntil);
+      expect(Date.now() - started).toBeLessThan(1000);
+    }
+  });
+
+  test('reload supports commit', async ({ page }) => {
+    await page.goto(url('/reload'));
+    const response = await page.reload({ waitUntil: 'commit', timeout: 4000 });
+    expect(response.status()).toBe(202);
+    await expect(page.locator('p')).toHaveText('reloaded');
+    expect(await page.evaluate(() => window.marker)).toBe('reloaded');
+  });
+
+  test('invalid states reject before navigation', async ({ page }) => {
+    await page.goto(url('/plain'));
+    for (const method of ['goto', 'reload']) {
+      const action = method === 'goto' ? page.goto(url('/new'), { waitUntil: 'invalid', timeout: 4000 })
+        : page.reload({ waitUntil: 'invalid', timeout: 4000 });
+      await expect(action).rejects.toThrow('waitUntil: expected one of (load|domcontentloaded|networkidle|commit)');
+    }
+    expect(page.url()).toBe(url('/plain'));
+  });
+
+  test('connection errors still reject', async ({ page }) => {
+    await expect(page.goto(refusedUrl, { waitUntil: 'commit', timeout: 4000 })).rejects.toThrow('net::ERR_CONNECTION_REFUSED');
+  });
+
+  test('timeout covers the whole navigation', async ({ page }) => {
+    await expect(page.goto(url('/timeout'), { waitUntil: 'load', timeout: 300 })).rejects.toThrow('Timeout 300ms exceeded');
+  });
+`;
+
+test('navigation waitUntil matches Playwright', live, t => passesOnBothTools(t, navigationStates, chrome));

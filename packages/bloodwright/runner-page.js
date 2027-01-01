@@ -1325,6 +1325,7 @@ export class Page extends DirectPage {
   #isoWorld = '__bw_iso_' + randomBytes(5).toString('hex');
   #isoInstalled = false;
   #isoContextId;
+  #enginesContextId;
   #isoCreating;
   #frameContexts = new Map();
   #childFrames = new Map();
@@ -1863,6 +1864,12 @@ export class Page extends DirectPage {
     }
   }
 
+  #installIsoEngines(contextId) {
+    return this.send('Runtime.evaluate', {
+      contextId, expression: '(' + installEngines() + ').call(globalThis.__bwInspect)', returnByValue: true,
+    });
+  }
+
   async #inspect(args, { returnByValue = true, userGesture = true } = {}) {
     const payload = { ...args, engineCount: customEngines.size, ...(this.#motionPromise && { motionEv: this.#motionEv }) };
     const mainWorld = !returnByValue || inMainWorld(args.selectors);
@@ -1878,6 +1885,11 @@ export class Page extends DirectPage {
         if (contextId === undefined) {
           try { contextId = await this.#ensureIsoContext(); }
           catch { break; }
+        }
+        // Sent ahead of the query so that the first one in a document costs no extra round trips.
+        if (contextId !== this.#enginesContextId && args.selectors.some(({ kind }) => kind === 'engine')) {
+          this.#enginesContextId = contextId;
+          this.#installIsoEngines(contextId).catch(() => {});
         }
         let response;
         try {
@@ -1904,9 +1916,7 @@ export class Page extends DirectPage {
           continue;
         }
         if (val === needsEngines) {
-          const installed = await this.send('Runtime.evaluate', {
-            contextId, expression: '(' + installEngines() + ').call(globalThis.__bwInspect)', returnByValue: true,
-          });
+          const installed = await this.#installIsoEngines(contextId);
           if (installed.exceptionDetails) throw thrown(installed.exceptionDetails);
           attempt--;
           continue;

@@ -362,9 +362,9 @@ function whenModulesIdle(timeout) {
 
 async function inspect({ selectors, operation, value, remaining, previous, motionEv, readKey, position, frame, engineCount, force, scroll, roleRules, readElement, plainRoles }, element) {
   const normalize = text => String(text ?? '').replace(/\s+/g, ' ').trim();
-  const match = (text, query) => {
+  const match = (text, query, { rawRegex = false } = {}) => {
+    if (query.pattern !== undefined) return new RegExp(query.pattern, query.flags).test(rawRegex ? text : normalize(text));
     text = normalize(text);
-    if (query.pattern !== undefined) return new RegExp(query.pattern, query.flags).test(text);
     return query.exact ? text === query.text : text.toLowerCase().includes(query.text.toLowerCase());
   };
   const textOf = el => el.matches('input[type=button],input[type=submit],input[type=reset]')
@@ -545,7 +545,7 @@ async function inspect({ selectors, operation, value, remaining, previous, motio
       } else if (kind === 'visible') {
         nodes = nodes.filter(visible);
       } else if (kind === 'filter') {
-        nodes = nodes.filter(el => match(assertionText(el), query) !== negate);
+        nodes = nodes.filter(el => match(assertionText(el), query, { rawRegex: true }) !== negate);
       } else if (kind === 'css') {
         nodes = queryCSS(selector, nodes, root);
       } else if (kind === 'engine') {
@@ -1221,12 +1221,14 @@ const inMainWorld = steps => steps.some(({ query, names = [] }) => Array.isArray
 /** Applies the locateOnlyVisible option: hidden elements are dropped before nth() and from the result. */
 function onlyVisible(selectors, result = true) {
   const visible = { kind: 'visible' };
+  const alreadyRestricted = step => step?.kind === 'nth' || step?.kind === 'visible'
+    || (step?.kind === 'engine' && step.part.name === 'visible');
   return [
     ...selectors.flatMap((selector, i) => {
-      if (selector.kind === 'nth') return ['nth', 'visible'].includes(selectors[i - 1]?.kind) ? [selector] : [visible, selector];
+      if (selector.kind === 'nth') return alreadyRestricted(selectors[i - 1]) ? [selector] : [visible, selector];
       return [Array.isArray(selector.query) ? { ...selector, query: onlyVisible(selector.query, false) } : selector];
     }),
-    ...(result && !['nth', 'visible'].includes(selectors.at(-1)?.kind) ? [visible] : []),
+    ...(result && !alreadyRestricted(selectors.at(-1)) ? [visible] : []),
   ];
 }
 

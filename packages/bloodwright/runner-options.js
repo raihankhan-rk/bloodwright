@@ -7,7 +7,7 @@ const isDefault = (value, fallback) => value === undefined || value === fallback
 // Browser context options that have no effect yet, under `use.contextOptions` and browser.newContext().
 const context = { recordVideo: undefined };
 const errors = {
-  use: { browserName: 'chromium', connectOptions: undefined, defaultBrowserType: 'chromium' },
+  use: { browserName: 'chromium', defaultBrowserType: 'chromium' },
   launch: {},
   config: { build: undefined, tsconfig: undefined },
   project: {},
@@ -45,6 +45,11 @@ export const defined = (options = {}) => Object.fromEntries(Object.entries(optio
 
 export const defaultLocale = 'en-US';
 
+/** Playwright Test's environment settings for a shared browser. `use.connectOptions` wins over them. */
+function connectFromEnv({ PW_TEST_CONNECT_WS_ENDPOINT: wsEndpoint, PW_TEST_CONNECT_HEADERS: headers, PW_TEST_CONNECT_EXPOSE_NETWORK: exposeNetwork } = process.env) {
+  return wsEndpoint ? { connectOptions: defined({ wsEndpoint, headers: headers && JSON.parse(headers), exposeNetwork }) } : {};
+}
+
 /** Merges config `use` with each suite's. As in Playwright, undefined in a suite restores the config value. */
 export function mergeUse(config = {}, suites = []) {
   const merged = defined(config);
@@ -53,7 +58,7 @@ export function mergeUse(config = {}, suites = []) {
     else if (config[key] !== undefined) merged[key] = config[key];
     else delete merged[key];
   }
-  return { locale: defaultLocale, ...merged.contextOptions, ...merged };
+  return { locale: defaultLocale, ...connectFromEnv(), ...merged.contextOptions, ...merged };
 }
 
 /** The timeouts of a context that a test creates. Actions and navigation have separate ones, as in Playwright Test. */

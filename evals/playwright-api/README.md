@@ -1,8 +1,8 @@
 # Playwright API coverage
 
-This measures `bloodwright test`, the standalone runner that works without Playwright, on `main` at commit `095c972` against Playwright `1.66.1`. `main` can have runner APIs that the latest npm release lacks. It does not measure the `bloodwright-core/compat` and `bloodwright-core/test` adapters, which run on an installed Playwright.
+This measures `bloodwright test`, the standalone runner that works without Playwright, on `main` at commit `06c4190` against Playwright `1.66.1`. `main` can have runner APIs that the latest npm release lacks. It does not measure the `bloodwright-core/compat` and `bloodwright-core/test` adapters, which run on an installed Playwright.
 
-**Of 1,010 public APIs and behaviors checked, Bloodwright supports 991, partly supports 2, and lacks 17.**
+**Of 1,010 public APIs and behaviors checked, Bloodwright supports 995, partly supports 2, and lacks 13.**
 
 On Playwright's own page tests, run at commit dfdecc9, 512 of the 2,440 that pass on stock Playwright pass on Bloodwright (21%).
 
@@ -19,9 +19,9 @@ On Playwright's own page tests, run at commit dfdecc9, 512 of the 2,440 that pas
 | Context, browser, launch | 161 | 1 | 5 | 167 |
 | Assertions | 81 | 0 | 0 | 81 |
 | Test declarations, testInfo, fixtures | 77 | 0 | 0 | 77 |
-| Config, projects, use options, loading | 105 | 1 | 5 | 111 |
-| CLI and reporters | 55 | 0 | 2 | 57 |
-| **Total** | **991** | **2** | **17** | **1010** |
+| Config, projects, use options, loading | 108 | 1 | 2 | 111 |
+| CLI and reporters | 56 | 0 | 1 | 57 |
+| **Total** | **995** | **2** | **13** | **1010** |
 
 <!-- counts:end -->
 
@@ -135,14 +135,14 @@ The [page-tests](page-tests) directory holds the scripts for the cross-check abo
 
 <!-- apis:start -->
 
-### Missing (17)
+### Missing (13)
 
 - **Locator:** `ariaSnapshot`, `ariaSnapshotJSON`
 - **Page:** `getByRef`, `ariaSnapshot`, `ariaSnapshotJSON`
 - **(export):** `firefox`, `webkit`, `_electron`, `_android`, `mergeTests`
-- **UseOption:** `browserName`, `screenshot`, `trace`, `video`
+- **UseOption:** `browserName`
 - **TestConfig:** `reportSlowTests`
-- **CLI:** `--list`, `--trace`
+- **CLI:** `--list`
 
 ### Partial (2)
 
@@ -151,7 +151,7 @@ The [page-tests](page-tests) directory holds the scripts for the cross-check abo
 | `BrowserType.connect` | exposeNetwork |
 | `UseOption.reuseContext` | carries-permissions-offline-and-headers |
 
-### Supported (991)
+### Supported (995)
 
 - **Locator:** `click`, `dblclick`, `hover`, `tap`, `check`, `uncheck`, `setChecked`, `fill`, `focus`, `press`, `type`, `selectOption`, `setInputFiles`, `dispatchEvent`, `getAttribute`, `innerHTML`, `innerText`, `textContent`, `inputValue`, `isChecked`, `isDisabled`, `isEditable`, `isEnabled`, `isHidden`, `isVisible`, `screenshot`, `boundingBox`, `scrollIntoViewIfNeeded`, `selectText`, `page`, `count`, `all`, `allInnerTexts`, `allTextContents`, `first`, `last`, `nth`, `and`, `or`, `filter`, `locator`, `within`, `visible`, `normalize`, `describe`, `description`, `toString`, `blur`, `clear`, `pressSequentially`, `dragTo`, `drop`, `elementHandle`, `elementHandles`, `evaluate`, `evaluateAll`, `evaluateHandle`, `waitForFunction`, `highlight`, `hideHighlight`, `waitFor`, `contentFrame`, `frameLocator`, `getByAltText`, `getByLabel`, `getByPlaceholder`, `getByTitle`, `getByText`, `getByTestId`, `getByRole`
 - **FrameLocator:** `getByAltText`, `getByLabel`, `getByPlaceholder`, `getByTitle`, `getByText`, `getByTestId`, `getByRole`, `frameLocator`, `locator`, `first`, `last`, `nth`, `owner`
@@ -212,11 +212,11 @@ The [page-tests](page-tests) directory holds the scripts for the cross-check abo
 - **WorkerInfo:** `project`, `config`, `workerIndex`, `parallelIndex`
 - **Fixture:** `page`, `context`, `browserName`, `request`, `playwright`, `browser`
 - **Isolation:** `unhandled-rejection`, `exit`, `worker-restart-after-failure`, `timeout-pending-action`, `leaked-context`
-- **UseOption:** `viewport`, `contrast`, `reducedMotion`, `colorScheme`, `forcedColors`, `deviceScaleFactor`, `locale`, `timezoneId`, `userAgent`, `permissions`, `hasTouch`, `bypassCSP`, `ignoreHTTPSErrors`, `screen`, `contextOptions`, `acceptDownloads`, `serviceWorkers`, `clientCertificates`, `locateOnlyVisible`, `headless`, `channel`, `defaultBrowserType`, `isMobile`, `launchOptions`, `proxy`, `storageState`, `extraHTTPHeaders`, `baseURL`, `httpCredentials`, `offline`, `javaScriptEnabled`, `testIdAttribute`, `connectOptions`, `navigationTimeout`, `geolocation`, `actionTimeout`
+- **UseOption:** `viewport`, `contrast`, `reducedMotion`, `colorScheme`, `forcedColors`, `deviceScaleFactor`, `locale`, `timezoneId`, `userAgent`, `permissions`, `hasTouch`, `bypassCSP`, `ignoreHTTPSErrors`, `screen`, `contextOptions`, `acceptDownloads`, `serviceWorkers`, `clientCertificates`, `locateOnlyVisible`, `headless`, `channel`, `defaultBrowserType`, `isMobile`, `launchOptions`, `proxy`, `storageState`, `extraHTTPHeaders`, `baseURL`, `httpCredentials`, `offline`, `javaScriptEnabled`, `testIdAttribute`, `connectOptions`, `screenshot`, `trace`, `video`, `navigationTimeout`, `geolocation`, `actionTimeout`
 - **TestConfig:** `grep`, `grepInvert`, `timeout`, `retries`, `repeatEach`, `workers`, `fullyParallel`, `forbidOnly`, `maxFailures`, `expect`, `testMatch`, `testIgnore`, `testDir`, `globalSetup`, `globalTeardown`, `webServer`, `metadata`, `name`, `outputDir`, `preserveOutput`, `quiet`, `globalTimeout`, `respectGitIgnore`, `retryStrategy`, `snapshotDir`, `snapshotPathTemplate`, `tag`, `updateSnapshots`, `updateSourceMethod`, `ignoreSnapshots`, `failOnFlakyTests`, `captureGitInfo`, `build`, `reporter`, `tsconfig`, `shard`
 - **TestProject:** `name`, `use`, `dependencies`, `teardown`, `retries`, `timeout`, `repeatEach`, `fullyParallel`, `testIgnore`, `testMatch`, `testDir`, `metadata`, `outputDir`, `expect`, `snapshotDir`, `snapshotPathTemplate`, `ignoreSnapshots`, `respectGitIgnore`, `workers`, `grep`, `grepInvert`, `webServer`, `default`
 - **Loader:** `ts-extensionless`, `cjs-require`, `ts-index-dir`, `ts-param-props`, `ts-decorators`, `json-import`, `jsx-type-module-js`, `namespace-enum`, `type-import`, `import-playwright`
-- **CLI:** `--grep-invert`, `--workers`, `--grep`, `--retries`, `--timeout`, `--max-failures`, `--project`, `-x`, `--repeat-each`, `--forbid-only`, `--fully-parallel`, `--pass-with-no-tests`, `--shard`, `--global-timeout`, `--quiet`, `--output`, `--no-deps`, `--update-snapshots`, `--ignore-snapshots`, `--tsconfig`, `--fail-on-flaky-tests`, `--browser`, `--shuffle`, `--test-list`, `--only-changed`, `--last-failed`, `file-filter`, `file:line`, `--reporter`
+- **CLI:** `--grep-invert`, `--workers`, `--grep`, `--retries`, `--timeout`, `--max-failures`, `--project`, `-x`, `--repeat-each`, `--forbid-only`, `--fully-parallel`, `--pass-with-no-tests`, `--shard`, `--global-timeout`, `--quiet`, `--output`, `--no-deps`, `--update-snapshots`, `--ignore-snapshots`, `--trace`, `--tsconfig`, `--fail-on-flaky-tests`, `--browser`, `--shuffle`, `--test-list`, `--only-changed`, `--last-failed`, `file-filter`, `file:line`, `--reporter`
 - **Reporter:** `onBegin`, `onTestBegin`, `onTestEnd`, `onStepBegin`, `onStepEnd`, `onStdOut`, `onStdErr`, `onEnd`, `onExit`, `printsToStdio`, `preprocess`, `onError`
 - **Suite:** `allTests`, `entries`, `project`, `titlePath`
 - **TestCase:** `ok`, `outcome`, `titlePath`

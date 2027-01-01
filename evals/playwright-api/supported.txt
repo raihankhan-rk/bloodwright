@@ -775,7 +775,6 @@ UseOption.offline
 UseOption.permissions
 UseOption.proxy
 UseOption.reducedMotion
-UseOption.reuseContext
 UseOption.screen
 UseOption.serviceWorkers
 UseOption.storageState

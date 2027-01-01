@@ -791,22 +791,15 @@ priv fn save_pages(mut browser: Browser) -> Result<(), str> needs { std.sys.Cloc
             let _ = pages.remove(get_str(message, ["params", "targetId"]) ?? "")
         }
     }
-    let _ = send_message(mut browser, "Fetch.enable", "{}", session)?
-    let opened = send_message(mut browser, "Page.navigate", "{\"url\":\"https://bloodwright.invalid/\"}", session)?
-    loop {
-        let message = next_message(mut browser)?
-        if get_str(message, ["method"]) != .Some("Fetch.requestPaused") || get_str(message, ["sessionId"]) != .Some(session.clone()) { continue }
-        let request = q(get_str(message, ["params", "requestId"]) ?? "")
-        let _ = send_message(mut browser, "Fetch.fulfillRequest", "{\"requestId\":$request,\"responseCode\":200}", session)?
-        break
-    }
+    // Chrome keeps its own pages out of the browsing history.
+    let opened = send_message(mut browser, "Page.navigate", "{\"url\":\"chrome://terms/\"}", session)?
     let _ = wait_for(mut browser, opened)?
     let written = send_message(mut browser, "Runtime.evaluate",
         "{\"expression\":\"localStorage.setItem('saved', '')\"}", session)?
     let _ = wait_for(mut browser, written)?
     // Clearing the site saves at once, but the first command can overtake the write. The last one clears a site with no
     // data, which Chrome answers only after the save.
-    for origin in ["https://bloodwright.invalid", "https://bloodwright.invalid", "https://empty.bloodwright.invalid"] {
+    for origin in ["chrome://terms", "chrome://terms", "https://bloodwright.invalid"] {
         let cleared = send_message(mut browser, "Storage.clearDataForOrigin",
             "{\"origin\":\"$origin\",\"storageTypes\":\"local_storage\"}", session)?
         let _ = wait_for(mut browser, cleared)?

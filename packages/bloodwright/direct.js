@@ -254,22 +254,18 @@ export class CDPClient extends EventEmitter {
     const closed = new Promise(resolve => {
       forget = targetId => { if (pages.delete(targetId) && !pages.size) resolve(); };
     });
+    // A headed browser quits with its last page, and storage commands need one.
     const { targetId } = await this.send('Target.createTarget', { url: 'about:blank', background: true });
     const { sessionId } = await this.send('Target.attachToTarget', { targetId, flatten: true });
-    this.on('event', event => {
-      if (event.method === 'Target.targetDestroyed') forget(event.params.targetId);
-      if (event.method === 'Fetch.requestPaused' && event.sessionId === sessionId) {
-        this.send('Fetch.fulfillRequest', { requestId: event.params.requestId, responseCode: 200 }, sessionId).catch(() => {});
-      }
-    });
+    this.on('event', ({ method, params }) => { if (method === 'Target.targetDestroyed') forget(params.targetId); });
     await Promise.all([...pages].map(id => this.send('Target.closeTarget', { targetId: id }).catch(() => forget(id))));
     await closed;
-    await this.send('Fetch.enable', {}, sessionId);
-    await this.send('Page.navigate', { url: 'https://bloodwright.invalid/' }, sessionId);
+    // Chrome keeps its own pages out of the browsing history.
+    await this.send('Page.navigate', { url: 'chrome://terms/' }, sessionId);
     await this.send('Runtime.evaluate', { expression: 'localStorage.setItem("saved", "")' }, sessionId);
     // Clearing the site saves at once, but the first command can overtake the write. The last one clears a site with no
     // data, which Chrome answers only after the save.
-    for (const origin of ['https://bloodwright.invalid', 'https://bloodwright.invalid', 'https://empty.bloodwright.invalid']) {
+    for (const origin of ['chrome://terms', 'chrome://terms', 'https://bloodwright.invalid']) {
       await this.send('Storage.clearDataForOrigin', { origin, storageTypes: 'local_storage' }, sessionId);
     }
   }

@@ -85,6 +85,17 @@ export function checkContextOptions(options) {
 
 const warned = new Set();
 
+/** Checks the launchOptions of `test.use()`, and warns for ones that only change output. */
+export function checkFileLaunchOptions(launchOptions) {
+  if (typeof launchOptions !== 'object' || launchOptions === null || Array.isArray(launchOptions)) {
+    throw new TypeError('launchOptions must be an object');
+  }
+  for (const key of unsupported(warnings.launch, launchOptions, '')) {
+    if (!warned.has(key)) console.warn('bloodwright test ignores this test.use() launch option: ' + key);
+    warned.add(key);
+  }
+}
+
 /** Whether `test.use()` can go on without a known option it cannot apply. Undefined when the option is not one of those. */
 export function canIgnoreUse(key, value) {
   const table = [errors.use, warnings.use].find(table => Object.hasOwn(table, key));

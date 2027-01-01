@@ -21,7 +21,7 @@ import { logProtocol, observeContext, observePage } from './runner-observe.js';
 import { contextProxyParams } from './runner-proxy.js';
 import { APIRequestContext, createRequestContext, request } from './runner-request.js';
 import { applyStorageState, saveStorageState } from './runner-storage.js';
-import { canIgnoreUse, checkChoices, checkContextOptions, contextTimeouts, defined, launchContext, launchSettings, mergeUse } from './runner-options.js';
+import { canIgnoreUse, checkChoices, checkContextOptions, checkFileLaunchOptions, contextTimeouts, defined, launchContext, launchSettings, mergeUse } from './runner-options.js';
 import { watchTargets } from './runner-targets.js';
 import { assertions, loadConfig, projectOptions, startWebServers, workerCount } from './runner-config.js';
 
@@ -151,7 +151,18 @@ function createTest(fixtures = new Map()) {
     // Playwright also takes [value, { option: true }].
     const options = Object.fromEntries(Object.entries(given).map(([key, value]) =>
       [key, Array.isArray(value) && value.length === 2 && value[1]?.option === true ? value[0] : value]));
-    const { viewport, baseURL, timezoneId } = options;
+    const { viewport, baseURL, timezoneId, launchOptions } = options;
+    const group = activeSuite();
+    // launchOptions and channel force a new browser, so Playwright rejects them inside a describe group.
+    if (!group.isRoot) {
+      for (const key of ['launchOptions', 'channel']) {
+        if (options[key] !== undefined) {
+          throw new Error('Cannot use({ ' + key + ' }) in a describe group, because it forces a new worker.\n'
+            + 'Make it top-level in the test file or put in the configuration file.');
+        }
+      }
+    }
+    if (launchOptions !== undefined) checkFileLaunchOptions(launchOptions);
     const builtIn = [];
     const overrides = [];
     for (const [key, value] of Object.entries(options)) {
@@ -177,7 +188,6 @@ function createTest(fixtures = new Map()) {
     }
     if (baseURL !== undefined) new URL(baseURL);
     if (timezoneId !== undefined && typeof timezoneId !== 'string') throw new TypeError('timezoneId must be a string');
-    const group = activeSuite();
     Object.assign(group.options, Object.fromEntries(builtIn));
     for (const [optionKey, override] of overrides) group.fixtureOptions.set(optionKey, override);
   };
@@ -1015,7 +1025,7 @@ async function executeWorker(units, options, workerIndex, shutdown, report, shar
 
     const pageOptions = { timeout: info.timeout, ...mergeUse(options.use, entry.groups.map(group => group.options)) };
     const fixtureOptions = new Map(entry.groups.flatMap(group => [...group.fixtureOptions]));
-    const headless = options.cliHeadless ?? pageOptions.headless ?? pageOptions.launchOptions?.headless ?? options.headless ?? true;
+    const headless = options.cliHeadless ?? pageOptions.headless ?? pageOptions.launchOptions?.headless ?? true;
     const target = targetFor({ ...pageOptions, headless });
     const defaultBrowser = browserFor(target);
     function getContext(browserFixture) {

@@ -8,6 +8,7 @@ import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { pauseStorage } from './fixtures/pause-storage.js';
 
 const cli = fileURLToPath(new URL('../cli.js', import.meta.url));
 const native = process.env.BLOODWRIGHT_TEST_NATIVE_CLI;
@@ -333,6 +334,7 @@ test('native MCP keeps cookies and local storage in its persistent profile', { s
   const changed = await server.call('browser_open', { url, profile: join(root, 'another') });
   assert.equal(changed.isError, true);
   assert.equal(JSON.parse(changed.content[0].text).error, 'Cannot change profile on an open session; close it first');
+  await pauseStorage(await realpath(profile));
   await call('close');
   assert.equal((await stat(profile)).isDirectory(), true);
   await call('open', { url, profile });

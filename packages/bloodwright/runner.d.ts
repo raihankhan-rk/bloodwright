@@ -14,7 +14,7 @@ interface Finders {
   getByLabel(text: Text, options?: TextOptions): Locator;
   getByText(text: Text, options?: TextOptions): Locator;
   getByPlaceholder(text: Text, options?: TextOptions): Locator;
-  getByTestId(id: string): Locator;
+  getByTestId(id: Text): Locator;
 }
 
 type MouseButton = 'left' | 'right' | 'middle';
@@ -660,6 +660,15 @@ export interface APIRequestContext {
   storageState(options?: { path?: string }): Promise<StorageState>;
   dispose(): Promise<void>;
 }
+interface SelectorEngine {
+  query(root: Document | Element | ShadowRoot, selector: string): Element | null | undefined;
+  queryAll(root: Document | Element | ShadowRoot, selector: string): Element[];
+}
+export const selectors: {
+  register(name: string, script: string | (() => Pick<SelectorEngine, 'queryAll'>) | { path?: string; content?: string },
+    options?: { contentScript?: boolean }): Promise<void>;
+  setTestIdAttribute(attributeName: string): void;
+};
 export const request: { newContext(options?: APIRequestContextOptions): Promise<APIRequestContext> };
 
 export interface Geolocation { latitude: number; longitude: number; accuracy?: number }
@@ -698,6 +707,8 @@ export interface RunnerUseOptions {
   channel?: LaunchOptions['channel'];
   /** Makes selector-based page methods throw when more than one element matches. */
   strictSelectors?: boolean;
+  /** The attribute that `getByTestId` reads. Separate several names with commas. */
+  testIdAttribute?: string;
 }
 export interface Browser {
   newContext(options?: Omit<RunnerUseOptions, 'headless' | 'launchOptions' | 'channel'>): Promise<BrowserContext>;

@@ -106,6 +106,8 @@ async function refuse(browser, protocol, error) {
   socket.on('error', () => {});
   const body = escapeHtml('Playwright client-certificate error: ' + error.message).replaceAll('\n', ' <br>');
   if (socket.alpnProtocol !== 'h2') {
+    // Chrome drops a connection that closes before it has sent its request.
+    await new Promise(resolve => socket.once('data', resolve).once('close', resolve));
     socket.end(['HTTP/1.1 503 Internal Server Error', 'Content-Type: text/html; charset=utf-8',
       'Content-Length: ' + Buffer.byteLength(body), '', body].join('\r\n'));
     return;
@@ -138,6 +140,8 @@ async function serve(browser, { contexts, ignoreHTTPSErrors, proxy }) {
     return;
   }
   const close = () => { browser.destroy(); server.destroy(); };
+  // The browser can leave while the tunnel opens, before anything listens for it.
+  if (browser.destroyed) return close();
   server.on('error', close);
   browser.on('error', close).on('close', close);
   browser.write(Buffer.from([5, 0, 0, 1, 0, 0, 0, 0, 0, 0]));
@@ -183,6 +187,8 @@ export async function certificateProxy(options) {
     void serve(socket, options).catch(() => socket.destroy());
   });
   await new Promise((resolve, reject) => server.once('error', reject).listen(0, '127.0.0.1', resolve));
+  // A test may leave its context open.
+  server.unref();
   return {
     params: contextProxyParams({ server: 'socks5://127.0.0.1:' + server.address().port }),
     close() {

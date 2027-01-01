@@ -8,7 +8,7 @@ const shared = { repeatEach: 1, respectGitIgnore: false };
 // Browser context options that have no effect yet, under `use.contextOptions` and browser.newContext().
 const context = { recordVideo: undefined };
 const errors = {
-  use: { browserName: 'chromium', connectOptions: undefined, defaultBrowserType: 'chromium', testIdAttribute: 'data-testid' },
+  use: { browserName: 'chromium', connectOptions: undefined, defaultBrowserType: 'chromium' },
   launch: {},
   config: { ...shared, build: undefined, failOnFlakyTests: false, globalSetup: undefined, globalTeardown: undefined, globalTimeout: 0,
     maxFailures: 0, retryStrategy: undefined, shard: null, tag: [], tsconfig: undefined },

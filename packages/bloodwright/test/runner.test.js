@@ -316,7 +316,7 @@ test('runner infers baseURL from a single webServer port unless use overrides it
   ]);
 });
 
-test('page waitForURL matches current and future URLs, including relative hashes', live, async (t) => {
+test('page waitForURL matches current and future URLs, and resolves strings against baseURL only', live, async (t) => {
   const server = createServer((_req, res) => res.end('<a href="#anchor">anchor</a>'));
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   t.after(() => new Promise(resolve => server.close(resolve)));
@@ -328,18 +328,19 @@ test('page waitForURL matches current and future URLs, including relative hashes
     test('wait for matched URL', async ({ page }) => {
       await Promise.all([page.waitForURL('/section/page'), page.goto('/section/page')]);
       await page.waitForURL(new RegExp('/section/page$', 'g'));
-      const hash = page.waitForURL('#anchor');
+      const hash = page.waitForURL('/section/page#anchor');
       await page.locator('a').click();
       await hash;
       await page.waitForURL(url => url.hash === '#anchor', { waitUntil: 'commit' });
-      await assert.rejects(page.waitForURL('#missing', { timeout: 30 }), /Timeout 30ms exceeded/);
-      await assert.rejects(page.waitForURL(42), /Expected a URL string, RegExp or predicate/);
+      await assert.rejects(page.waitForURL('#anchor', { timeout: 30 }), /Timeout 30ms exceeded/);
+      await assert.rejects(page.waitForURL(42), /url parameter should be string, RegExp, URLPattern or function/);
     });
     test.describe('without baseURL', () => {
       test.use({ baseURL: undefined });
-      test('path relative to current URL', async ({ page }) => {
+      test('a string is a glob for the whole URL', async ({ page }) => {
         await page.goto(${JSON.stringify(baseURL + '/section/start')});
-        await Promise.all([page.waitForURL('next'), page.goto(${JSON.stringify(baseURL + '/section/next')})]);
+        await Promise.all([page.waitForURL('**/next'), page.goto(${JSON.stringify(baseURL + '/section/next')})]);
+        await assert.rejects(page.waitForURL('next', { timeout: 30 }), /Timeout 30ms exceeded/);
       });
     });
   `);

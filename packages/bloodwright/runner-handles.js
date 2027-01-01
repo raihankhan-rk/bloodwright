@@ -208,6 +208,7 @@ export class Frame {
   #name = '';
   #detached = false;
   document = new DocumentState();
+  observers = new Set();
 
   constructor(page, id, parent = null) {
     this.#page = page;
@@ -222,8 +223,9 @@ export class Frame {
   name() { return this.#name; }
   isDetached() { return this.#detached || this.#page.isClosed(); }
 
-  navigated({ url, urlFragment = '', name, loaderId }) {
+  navigated({ url, urlFragment = '', name, loaderId, unreachableUrl }) {
     if (loaderId) this.document.commit(loaderId);
+    for (const observe of this.observers) observe({ url, urlFragment, loaderId, unreachableUrl });
     this.#url = url + urlFragment;
     if (name !== undefined) this.#name = name;
   }

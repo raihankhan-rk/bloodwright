@@ -221,6 +221,9 @@ interface ContextEvents extends SharedEvents {
 
 type EventPredicate<Event> = (value: Event) => boolean | Promise<boolean>;
 
+export type WaitUntil = 'load' | 'domcontentloaded' | 'networkidle' | 'commit';
+type URLMatch = string | RegExp | ((url: URL) => boolean) | { test(url: string): boolean };
+
 interface ResponseMetadata {
   url(): string;
   status(): number;
@@ -303,12 +306,19 @@ export class Page implements Finders, AsyncDisposable {
   inputValue: SelectorAction<Locator['inputValue']>;
   getAttribute: SelectorAction<Locator['getAttribute']>;
   isVisible(selector: string, options?: Timed & { strict?: boolean }): Promise<boolean>;
-  setContent(html: string, options?: Timed): Promise<void>;
-  goto(url: string, options?: Timed): Promise<Response | null>;
+  setContent(html: string, options?: Timed & { waitUntil?: WaitUntil }): Promise<void>;
+  goto(url: string, options?: Timed & { waitUntil?: WaitUntil; referer?: string }): Promise<Response | null>;
   reload(options?: Timed): Promise<Response | null>;
   waitForLoadState(state?: 'load' | 'domcontentloaded' | 'networkidle', options?: Timed): Promise<void>;
-  waitForURL(url: string | RegExp | ((url: URL) => boolean),
-    options?: Timed & { waitUntil?: 'commit' | 'load' | 'domcontentloaded' | 'networkidle' }): Promise<void>;
+  waitForURL(url: URLMatch, options?: Timed & { waitUntil?: WaitUntil }): Promise<void>;
+  /** @deprecated Use `waitForURL()`. */
+  waitForNavigation(options?: Timed & { url?: URLMatch; waitUntil?: WaitUntil }): Promise<Response | null>;
+  waitForSelector(selector: string, options?: Timed & { strict?: boolean; state?: 'attached' | 'visible' }): Promise<ElementHandle>;
+  waitForSelector(selector: string, options: Timed & { strict?: boolean; state?: 'attached' | 'detached' | 'visible' | 'hidden' }): Promise<ElementHandle | null>;
+  $(selector: string, options?: { strict?: boolean }): Promise<ElementHandle | null>;
+  $$(selector: string): Promise<ElementHandle[]>;
+  $eval<Result, Arg = undefined, E = any>(selector: string, fn: string | ((element: E, arg: Unboxed<Arg>) => Result), arg?: Arg): Promise<Awaited<Result>>;
+  $$eval<Result, Arg = undefined, E = any>(selector: string, fn: string | ((elements: E[], arg: Unboxed<Arg>) => Result), arg?: Arg): Promise<Awaited<Result>>;
   send<Result = Record<string, unknown>>(method: string, params?: Record<string, unknown>): Promise<Result>;
   title(): Promise<string>;
   url(): string;
@@ -316,6 +326,7 @@ export class Page implements Finders, AsyncDisposable {
   mainFrame(): Frame;
   frames(): Frame[];
   evaluateHandle: Frame['evaluateHandle'];
+  addScriptTag(options: { url?: string; path?: string; content?: string; type?: string }): Promise<ElementHandle<HTMLScriptElement>>;
   addStyleTag(options: { url?: string; path?: string; content?: string }): Promise<ElementHandle<HTMLLinkElement | HTMLStyleElement>>;
   evaluate<Result = unknown>(expression: string): Promise<Result>;
   evaluate<Result>(fn: () => Result): Promise<Awaited<Result>>;
@@ -341,6 +352,19 @@ export class Frame {
   frameElement(): Promise<ElementHandle>;
   title(): Promise<string>;
   waitForTimeout(timeout: number): Promise<void>;
+  content: Page['content'];
+  setContent: Page['setContent'];
+  goto: Page['goto'];
+  waitForLoadState: Page['waitForLoadState'];
+  waitForURL: Page['waitForURL'];
+  waitForNavigation: Page['waitForNavigation'];
+  waitForSelector: Page['waitForSelector'];
+  addScriptTag: Page['addScriptTag'];
+  addStyleTag: Page['addStyleTag'];
+  $: Page['$'];
+  $$: Page['$$'];
+  $eval: Page['$eval'];
+  $$eval: Page['$$eval'];
   locator: Locator['locator'];
   frameLocator: Locator['frameLocator'];
   getByRole: Locator['getByRole'];

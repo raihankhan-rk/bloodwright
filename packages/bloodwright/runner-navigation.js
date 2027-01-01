@@ -38,10 +38,20 @@ export class DocumentState {
   has(state) { return state === 'commit' || this.#reached.has(lifecycleNames[state]); }
 }
 
-function documentResponse(page, sessionId, { requestId, response: { url, status, statusText, headers } }) {
+async function responseBody(page, requestId, sessions) {
+  let failure;
+  for (const sessionId of new Set(sessions)) {
+    try {
+      const { body, base64Encoded } = await page.sendTo(sessionId, 'Network.getResponseBody', { requestId });
+      return Buffer.from(body, base64Encoded ? 'base64' : 'utf8');
+    } catch (error) { failure ??= error; }
+  }
+  throw failure;
+}
+
+function documentResponse(page, sessions, { requestId, response: { url, status, statusText, headers } }) {
   const names = Object.fromEntries(Object.entries(headers).map(([name, value]) => [name.toLowerCase(), value]));
-  const bytes = page.sendTo(sessionId, 'Network.getResponseBody', { requestId })
-    .then(({ body, base64Encoded }) => Buffer.from(body, base64Encoded ? 'base64' : 'utf8'));
+  const bytes = responseBody(page, requestId, sessions);
   void bytes.catch(() => {});
   return {
     url: () => url, status: () => status, statusText: () => statusText || STATUS_CODES[status] || '',
@@ -52,33 +62,50 @@ function documentResponse(page, sessionId, { requestId, response: { url, status,
   };
 }
 
-/** Collects what Chrome reports about one frame, in whichever process the frame is, until `stop()`. */
+/**
+ * Collects what Chrome reports about one frame, in whichever process the frame is, until `stop()`.
+ * A new process can commit its document before Chrome sends its events, so the frame also reports the document it has.
+ */
 class FrameRecorder {
   #page;
+  #frame;
   #frameId;
+  #seen;
   #main;
   #wake = () => {};
   #listener = message => this.#event(message);
+  #observer = navigation => { this.#navigated(navigation); this.#wake(); };
   responses = new Map();
   navigations = [];
   detached = false;
 
   constructor(frame) {
     this.#page = frame.page();
+    this.#frame = frame;
+    this.#seen = frame.document.loaderId;
+    frame.observers.add(this.#observer);
     this.#frameId = frame.id;
     this.#main = this.#page.sessionInfo().sessionId;
     this.#page.client.on('event', this.#listener);
   }
-  stop() { this.#page.client.off('event', this.#listener); }
+  stop() {
+    this.#page.client.off('event', this.#listener);
+    this.#frame.observers.delete(this.#observer);
+  }
+
+  #navigated({ loaderId, url, urlFragment = '', unreachableUrl }) {
+    if (!loaderId || loaderId === this.#seen) return;
+    this.#seen = loaderId;
+    this.navigations.push({ loaderId, url: url + urlFragment, unreachableUrl });
+  }
 
   #event({ method, params, sessionId }) {
     if (method === 'Network.responseReceived') {
       if (params.frameId !== this.#frameId || params.type !== 'Document') return;
       this.responses.set(params.loaderId, { ...params, sessionId: sessionId === this.#main ? undefined : sessionId });
     } else if (method === 'Page.frameNavigated') {
-      const { id, loaderId, url, urlFragment = '', unreachableUrl } = params.frame;
-      if (id !== this.#frameId) return;
-      this.navigations.push({ loaderId, url: url + urlFragment, unreachableUrl });
+      if (params.frame.id !== this.#frameId) return;
+      this.#navigated(params.frame);
     } else if (method === 'Page.navigatedWithinDocument') {
       if (params.frameId !== this.#frameId) return;
       this.navigations.push({ url: params.url });
@@ -112,9 +139,12 @@ class FrameRecorder {
     }
   }
 
-  response(loaderId) {
+  async response(loaderId) {
     const received = this.responses.get(loaderId);
-    return received && /^https?:/.test(received.response.url) ? documentResponse(this.#page, received.sessionId, received) : null;
+    if (!received || !/^https?:/.test(received.response.url)) return null;
+    // A frame that moved to another process can leave the body in either one.
+    const { sessionId } = await this.#frame.target();
+    return documentResponse(this.#page, [received.sessionId, sessionId, undefined], received);
   }
 }
 
@@ -155,7 +185,7 @@ export async function gotoFrame(frame, url, { timeout, waitUntil = 'load', refer
       return null;
     }
     await recorder.until(() => frame.document.loaderId === loaderId && frame.document.has(waitUntil) || undefined, limit);
-    return recorder.response(loaderId);
+    return await recorder.response(loaderId);
   } finally { recorder.stop(); }
 }
 
@@ -170,7 +200,7 @@ export async function waitForFrameNavigation(frame, { url, waitUntil = 'load', t
     const event = await recorder.until(() => recorder.navigations.find(item => matches(item.url)), limit);
     if (event.unreachableUrl) throw new Error('Navigation to ' + event.unreachableUrl + ' failed');
     await recorder.until(() => frame.document.has(waitUntil) || undefined, limit);
-    return event.loaderId ? recorder.response(event.loaderId) : null;
+    return event.loaderId ? await recorder.response(event.loaderId) : null;
   } finally { recorder.stop(); }
 }
 

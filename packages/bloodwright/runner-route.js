@@ -176,7 +176,7 @@ export class PageRoutes {
     const wrapped = this.#wrappers.reduce((inner, wrap) => wrap(inner, sessionId), send);
     const frame = new PageRoutes(this.page, this.context, wrapped, this);
     this.#frames.set(sessionId, frame);
-    frame.#start();
+    frame.start();
   }
 
   frameDetached(sessionId) {
@@ -184,11 +184,13 @@ export class PageRoutes {
     this.#frames.delete(sessionId);
   }
 
-  #start() {
+  /** Starts routing a target that has not run yet. */
+  start() {
     const handlesAuth = this.#needsAuth();
     if (!handlesAuth && !this.#hasRoutes()) return;
     this.#networkEnabled = this.#enabled = true;
     this.#handlesAuth = handlesAuth;
+    if (!this.#shared) this.page.holdRequests(true);
     this.#updating = Promise.all(this.#enableCommands(handlesAuth)).catch(() => { this.#enabled = false; });
   }
 
@@ -316,7 +318,7 @@ export class PageRoutes {
     const { requestId, networkId, resourceType, frameId } = paused;
     const request = this.#announced(paused)
       ?? new Request({ ...paused, requestId: networkId, loaderId: resourceType === 'Document' ? networkId : undefined, type: resourceType },
-        this.page.frameById?.(frameId));
+        this.page.frameById?.(frameId), null, undefined, this.page.serviceWorker);
     request.intercept(paused.request);
     let handled = false;
     const finish = async (method, params) => {

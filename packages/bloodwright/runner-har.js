@@ -104,12 +104,12 @@ export class HarRecorder {
     this.includes = urlFilter instanceof RegExp ? url => new RegExp(urlFilter).test(url) : urlFilter ? globUrlMatcher(urlFilter, baseURL) : () => true;
   }
 
-  /** Records a page. Resolves once the browser reports its requests. */
+  /** Records a page, or a service worker, which has no page in the file. Resolves once the browser reports its requests. */
   async addPage(page) {
     const id = 'page@' + randomUUID().replaceAll('-', '');
     const opened = Date.now();
     const record = { startedDateTime: new Date(opened).toISOString(), id, title: '', pageTimings: this.full ? { onContentLoad: -1, onLoad: -1 } : {} };
-    if (this.full) this.#pages.push(record);
+    if (this.full && !page.serviceWorker) this.#pages.push(record);
     const stopped = new Promise(done => {
       page.closedSignal.addEventListener('abort', done, { once: true });
       if (page.closedSignal.aborted) done();
@@ -157,7 +157,7 @@ export class HarRecorder {
     };
     const createEntry = ({ url, method, type, frameId, wallTime }) => {
       const entry = {
-        pageref: this.full ? id : undefined, startedDateTime: new Date(wallTime * 1000).toISOString(), time: -1,
+        pageref: this.full && !page.serviceWorker ? id : undefined, startedDateTime: new Date(wallTime * 1000).toISOString(), time: -1,
         request: { method, url, httpVersion: 'HTTP/1.1', cookies: [], headers: [],
           queryString: [...new URL(url).searchParams].map(([name, value]) => ({ name, value })), headersSize: -1, bodySize: -1 },
         response: { status: -1, statusText: '', httpVersion: 'HTTP/1.1', cookies: [], headers: [], content: { size: -1, mimeType: 'x-unknown' },

@@ -40,6 +40,7 @@ function postDataOf(request) {
 export class Request {
   #event;
   #frame;
+  #serviceWorker;
   #untilClosed;
   #headers;
   #rawHeaders = Promise.withResolvers();
@@ -55,9 +56,10 @@ export class Request {
   #timing = { startTime: 0, domainLookupStart: -1, domainLookupEnd: -1, connectStart: -1, secureConnectionStart: -1,
     connectEnd: -1, requestStart: -1, responseStart: -1, responseEnd: -1 };
 
-  constructor(event, frame, redirectedFrom = null, untilClosed = promise => promise) {
+  constructor(event, frame, redirectedFrom = null, untilClosed = promise => promise, serviceWorker = null) {
     this.#event = event;
     this.#frame = frame;
+    this.#serviceWorker = serviceWorker;
     this.#untilClosed = untilClosed;
     this.#headers = headerList(event.request.headers);
     this.#postData = postDataOf(event.request);
@@ -79,7 +81,7 @@ export class Request {
   postData() { return this.postDataBuffer()?.toString('utf8') ?? null; }
   postDataJSON() { return parsePostData(this.postData(), this.headers()['content-type']); }
   isNavigationRequest() { return this.#event.type === 'Document' && this.#event.requestId === this.#event.loaderId; }
-  serviceWorker() { return null; }
+  serviceWorker() { return this.#serviceWorker; }
   redirectedFrom() { return this.#redirectedFrom; }
   redirectedTo() { return this.#redirectedTo; }
   failure() { return this.#failure === null ? null : { errorText: this.#failure }; }
@@ -92,6 +94,7 @@ export class Request {
     return response.measure();
   }
   frame() {
+    if (this.#serviceWorker) throw new Error('Service Worker requests do not have an associated frame.');
     if (!this.#frame) throw new Error('Frame for this navigation request is not available');
     return this.#frame;
   }
@@ -388,9 +391,10 @@ export class PageNetwork {
       this.#response(redirectedFrom, event.redirectResponse, sessionId, event.requestId, event.redirectHasExtraInfo);
       this.#finish(key, 'requestfinished', { timestamp: event.timestamp });
     }
-    const frame = event.frameId ? this.#page.frameById(event.frameId) : worker ? this.#page.mainFrame() : undefined;
-    if (!frame) return;
-    const request = new Request(event, frame, redirectedFrom, this.untilClosed);
+    const { serviceWorker } = this.#page;
+    const frame = serviceWorker ? undefined : event.frameId ? this.#page.frameById(event.frameId) : worker ? this.#page.mainFrame() : undefined;
+    if (!frame && !serviceWorker) return;
+    const request = new Request(event, frame, redirectedFrom, this.untilClosed, serviceWorker);
     this.#requests.set(key, request);
     if (event.requestId === event.loaderId) this.#page.emit('documentrequest', request);
     if (request.isFavicon) return;

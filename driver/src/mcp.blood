@@ -765,8 +765,8 @@ priv fn release(mut browser: Browser, object: RemoteObject) needs { std.sys.Cloc
     let _ = call_to(mut browser, object.session_id, "Runtime.releaseObject", "{\"objectId\":$id}")
 }
 
-// Chrome holds localStorage writes for up to 5 seconds and can quit without saving them. Closing a page queues its
-// writes, and the storage process answers a later command only after saving them.
+// Chrome holds localStorage writes for up to 5 seconds and can quit without saving them. Saving one site's writes saves
+// every site's, so once the pages are closed this makes a write of its own and has Chrome save that.
 priv fn save_pages(mut browser: Browser) -> Result<(), str> needs { std.sys.Clock } {
     let _ = send_message(mut browser, "Target.setDiscoverTargets", "{\"discover\":true}", "")?
     let listed = send_message(mut browser, "Target.getTargets", "{}", "")?
@@ -776,7 +776,6 @@ priv fn save_pages(mut browser: Browser) -> Result<(), str> needs { std.sys.Cloc
         if get_str(target, ["type"]) == .Some("page") { let _ = pages.insert(get_str(target, ["targetId"]) ?? "") }
     }
     if pages.len() == 0u64 { return .Ok(()) }
-    // Storage commands need a page.
     let created = send_message(mut browser, "Target.createTarget", "{\"url\":\"about:blank\"}", "")?
     let blank = q(get_str(wait_for(mut browser, created)?, ["targetId"]) ?? "")
     let attaching = send_message(mut browser, "Target.attachToTarget", "{\"targetId\":$blank,\"flatten\":true}", "")?
@@ -792,9 +791,19 @@ priv fn save_pages(mut browser: Browser) -> Result<(), str> needs { std.sys.Cloc
             let _ = pages.remove(get_str(message, ["params", "targetId"]) ?? "")
         }
     }
-    let saved = send_message(mut browser, "Storage.clearDataForOrigin",
-        "{\"origin\":\"https://bloodwright.invalid\",\"storageTypes\":\"local_storage\"}", session)?
-    let _ = wait_for(mut browser, saved)?
+    // Chrome keeps its own pages out of the browsing history.
+    let opened = send_message(mut browser, "Page.navigate", "{\"url\":\"chrome://terms/\"}", session)?
+    let _ = wait_for(mut browser, opened)?
+    let written = send_message(mut browser, "Runtime.evaluate",
+        "{\"expression\":\"localStorage.setItem('saved', '')\"}", session)?
+    let _ = wait_for(mut browser, written)?
+    // Clearing the site saves at once, but the first command can overtake the write. The last one clears a site with no
+    // data, which Chrome answers only after the save.
+    for origin in ["chrome://terms", "chrome://terms", "https://bloodwright.invalid"] {
+        let cleared = send_message(mut browser, "Storage.clearDataForOrigin",
+            "{\"origin\":\"$origin\",\"storageTypes\":\"local_storage\"}", session)?
+        let _ = wait_for(mut browser, cleared)?
+    }
     .Ok(())
 }
 

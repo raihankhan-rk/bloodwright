@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { createReadStream, mkdirSync, mkdtempSync } from 'node:fs';
+import { createReadStream, existsSync, mkdirSync, mkdtempSync } from 'node:fs';
 import { copyFile, mkdir, readFile, rm, stat } from 'node:fs/promises';
 import inspector from 'node:inspector';
 import { tmpdir } from 'node:os';
@@ -350,6 +350,13 @@ export async function poll(probe, timeout, message, signal, strict = false) {
     if (performance.now() >= deadline) break;
   }
   throw new TimeoutError(typeof message === 'function' ? message() : message);
+}
+
+const moduleStartLimit = 250;
+
+function whenModulesIdle(timeout) {
+  return document.querySelector('script[type=module],link[rel=modulepreload]') !== null
+    && new Promise(resolve => requestIdleCallback(() => resolve(true), { timeout }));
 }
 
 async function inspect({ selectors, operation, value, remaining, previous, motionEv, readKey, position, frame, engineCount, force, scroll, roleRules, readElement, plainRoles }, element) {
@@ -1483,7 +1490,8 @@ export class DownloadStore {
   #pending = new Map();
   #files = [];
 
-  constructor(client, browserContextId, pages, { acceptDownloads = true, downloadsPath } = {}) {
+  constructor(client, browserContextId, pages, { acceptDownloads = true, downloadsPath, remote } = {}) {
+    this.remote = remote;
     this.accept = acceptDownloads;
     this.downloadsPath = downloadsPath;
     this.client = client;
@@ -1508,7 +1516,11 @@ export class DownloadStore {
       };
       const readable = async () => {
         if (deleted) throw new Error(closedMessage());
-        return path();
+        await path();
+        if (this.remote && !existsSync(file)) {
+          throw new Error('The browser saved this download on another machine, and bloodwright cannot copy it from there');
+        }
+        return file;
       };
       const denied = 'Pass { acceptDownloads: true } when you are creating your browser context.';
       const refuse = async () => { throw new Error(denied); };
@@ -1518,7 +1530,10 @@ export class DownloadStore {
       page.announce('download', {
         page: () => page, url: () => url, suggestedFilename: () => suggestedFilename,
         ...(this.accept ? {
-          path, failure: () => promise,
+          failure: () => promise,
+          path: this.remote
+            ? async () => { throw new Error('Path is not available when connecting remotely. Use saveAs() to save a local copy.'); }
+            : path,
           async saveAs(destination) {
             const source = await readable();
             await mkdir(dirname(destination), { recursive: true });
@@ -1592,10 +1607,12 @@ export class Page extends DirectPage {
   #dialog;
   #enabledEvents = new Map();
   #networkLoader;
+  #startedLoader;
   #domContentLoaded = false;
   #lastNetworkActivity = performance.now();
   #networkIdle = false;
   #extraHeaders;
+  #earlyRequests = new Set();
   #opener;
   #coverage;
   #picker;
@@ -1610,7 +1627,8 @@ export class Page extends DirectPage {
     this.options = Object.create(options);
     this.getScope = getScope;
     this.webSockets = new PageWebSockets(this);
-    this.routing = new PageRoutes(this, contextRoutes, (method, params) => super.send(method, params));
+    this.routing = new PageRoutes(this, contextRoutes, (method, params) => this.#earlyRequests.has(params?.requestId)
+      ? client.send(method, params) : super.send(method, params));
     this.mouse = new Mouse(this);
     this.#clock = new Clock(this, (fn, arg) => this.#addInitScript(scriptSource(fn, arg)));
     this.media = {};
@@ -1655,12 +1673,12 @@ export class Page extends DirectPage {
           this.#resetNetworkIdle();
         }
       } else if (method === 'Network.requestWillBeSent') {
-        const { requestId, frameId, loaderId, type } = params;
+        const { requestId, frameId, loaderId, type, request } = params;
         const stale = frameId === this.sessionInfo().frameId && loaderId && this.#networkLoader
           && loaderId !== this.#networkLoader && type !== 'Document';
         if (!stale) {
           if (!this.#requests.size && performance.now() - this.#lastNetworkActivity >= 500) this.#networkIdle = true;
-          this.#requests.set(requestId, { frameId, loaderId });
+          this.#requests.set(requestId, { frameId, loaderId, script: type === 'Script' ? request.url : undefined });
         }
       } else if (method === 'Page.frameDetached') {
         this.#frameContexts.delete(params.frameId);
@@ -1915,7 +1933,7 @@ export class Page extends DirectPage {
   }
 
   /** Prepares a page the browser attached to and then lets it run. `prepare` can add settings before its first script. */
-  static async open(client, { targetId, session }, options, getScope, contextRoutes, closeContext, prepare) {
+  static async open(client, { targetId, session }, options, getScope, contextRoutes, closeContext, prepare, created) {
     const page = new Page(client, targetId, options, getScope, contextRoutes);
     page.openSession = () => session;
     page.#closeContext = closeContext;
@@ -1930,7 +1948,9 @@ export class Page extends DirectPage {
         commands.push(['Emulation.setEmulatedMedia', mediaParams(page.media)]);
       }
       commands.push(...page.frameCommands());
-      await page.attach(commands);
+      const attached = page.attach(commands);
+      created?.(page);
+      await attached;
       const { timezoneId } = options;
       if (timezoneId) {
         try { await page.send('Emulation.setTimezoneOverride', { timezoneId }); }
@@ -2031,7 +2051,7 @@ export class Page extends DirectPage {
         ];
         const results = await runBatch(clearBatch);
         const targets = results.at(-1)?.targetInfos ?? [];
-        const ctxTargets = targets.filter(t => t.browserContextId === browserContextId);
+        const ctxTargets = targets.filter(t => t.browserContextId === browserContextId && t.type !== 'browser_ui');
         if (ctxTargets.length !== 1 || ctxTargets[0].targetId !== targetId || ctxTargets[0].type !== 'page') {
           throw new Error('BrowserContext had unexpected targets during recycle');
         }
@@ -2120,6 +2140,32 @@ export class Page extends DirectPage {
       headers.set(name.toLowerCase(), [name, value]);
     }
     await this.send('Network.setExtraHTTPHeaders', { headers: Object.fromEntries(headers.values()) });
+  }
+
+  /** Handles a request that started before this page's own session could see it. The browser's session paused it. */
+  earlyRequest(params) {
+    const { requestId, networkId, redirectedRequestId, request, frameId } = params;
+    this.#earlyRequests.add(requestId);
+    if (!redirectedRequestId && !this.networkRequest(networkId)) {
+      this.emit('protocol', 'Network.requestWillBeSent', { requestId: networkId, loaderId: networkId, documentURL: request.url, request, frameId,
+        type: 'Document', initiator: { type: 'other' }, wallTime: Date.now() / 1000 });
+    }
+    if (!redirectedRequestId) this.#finishEarly(networkId);
+    this.emit('protocol', 'Fetch.requestPaused', params);
+  }
+
+  /** Chrome only reports the end of a request to sessions that were ready for it. A parsed document has also finished. */
+  #finishEarly(requestId) {
+    let answered, timestamp;
+    const listener = (method, params) => {
+      if (params?.requestId === requestId) {
+        if (method === 'Network.loadingFinished' || method === 'Network.loadingFailed') return void this.off('protocol', listener);
+        if (method === 'Network.responseReceived') answered = true;
+      } else if (method === 'Page.lifecycleEvent' && params.loaderId === requestId && params.name === 'DOMContentLoaded') timestamp = params.timestamp;
+      else return;
+      if (answered && timestamp) this.emit('protocol', 'Network.loadingFinished', { requestId, timestamp });
+    };
+    this.on('protocol', listener);
   }
 
   setOpener(page) { this.#opener = page; }
@@ -2216,6 +2262,34 @@ export class Page extends DirectPage {
     const { result, exceptionDetails } = await this.send('Runtime.evaluate', { expression: script });
     if (exceptionDetails) throw thrown(exceptionDetails);
     return result.objectId;
+  }
+
+  /**
+   * Resolves once the module scripts of a new document have run. They don't delay its `load` event, so a click right
+   * after a navigation can otherwise land before the page has attached its handlers.
+   */
+  async modulesStarted() {
+    const loader = this.#networkLoader;
+    if (!loader || loader === this.#startedLoader || !this.#isoInstalled) return;
+    const deadline = performance.now() + moduleStartLimit;
+    try {
+      for (let remaining = moduleStartLimit; remaining > 0 && loader === this.#networkLoader; remaining = deadline - performance.now()) {
+        const { result } = await this.send('Runtime.evaluate', {
+          contextId: await this.#ensureIsoContext(), expression: '(' + whenModulesIdle + ')(' + remaining + ')',
+          awaitPromise: true, returnByValue: true,
+        });
+        if (!result.value || !this.#loadingOwnScripts(loader)) break;
+      }
+    } catch (error) {
+      if (!contextLost.test(error.message)) throw error;
+      return;
+    }
+    if (loader === this.#networkLoader) this.#startedLoader = loader;
+  }
+
+  #loadingOwnScripts(loader) {
+    const { origin } = new URL(this.url());
+    return [...this.#requests.values()].some(({ loaderId, script }) => loaderId === loader && script?.startsWith(origin + '/'));
   }
 
   async #ensureIsoContext() {
@@ -3050,7 +3124,15 @@ export class Locator {
     const mask = modifiers === undefined ? this.#page.modifiers : modifierMask(modifiers);
     const deadline = hold && timeout ? performance.now() + timeout : Infinity;
     const hit = await this.#retry(async remaining => {
+      let started = false;
+      const starting = this.#page.modulesStarted().then(() => { started = true; });
+      starting.catch(() => {});
       const state = await this.inspect(operation, value, { position, force, scroll, remaining: Number.isFinite(remaining) ? remaining : undefined });
+      // Scripts that ran after the inspection can have moved the element or added hover code, so check it again below.
+      if (!started) {
+        await starting;
+        state.fastPipeline = false;
+      }
       if (!state.point || touch) return state;
       if (force) {
         await this.#page.mouse.move(state.point.x, state.point.y, { modifiers: mask });

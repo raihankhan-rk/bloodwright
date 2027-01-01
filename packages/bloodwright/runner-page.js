@@ -377,61 +377,6 @@ async function inspect({ selectors, operation, value, remaining, previous, motio
       || normalize(el.getAttribute('aria-label'));
   };
   const label = el => ariaLabel(el) || [...(el.labels ?? [])].map(labelText).join(' ');
-  const authorName = el => ariaLabel(el) || normalize(el.getAttribute('title'));
-  const authorNamedRoles = new Set([
-    'region', 'navigation', 'main', 'complementary', 'banner', 'contentinfo', 'form', 'search', 'dialog', 'alertdialog',
-  ]);
-  const accessibleName = (el, role) => {
-    if (authorNamedRoles.has(role)) return authorName(el);
-    if (role === 'group' && el.tagName === 'FIELDSET') {
-      const legend = el.querySelector(':scope > legend');
-      return ariaLabel(el) || (legend ? normalize(labelText(legend)) : '') || normalize(el.title);
-    }
-    const labeled = normalize(label(el));
-    if (labeled) return labeled;
-    if (el.matches('textarea,input:not([type=button],[type=submit],[type=reset],[type=image],[type=hidden])')) {
-      return normalize(el.title) || normalize(el.getAttribute('placeholder'));
-    }
-    return el.getAttribute('alt') || labelText(el) || el.title;
-  };
-  const roles = {
-    A: 'link', AREA: 'link', BUTTON: 'button', LI: 'listitem', UL: 'list', OL: 'list', DL: 'list',
-    DT: 'term', DD: 'definition', TEXTAREA: 'textbox', OPTION: 'option', OUTPUT: 'status',
-    TABLE: 'table', TR: 'row', TD: 'cell', TH: 'columnheader', IMG: 'img', NAV: 'navigation',
-    MAIN: 'main', ARTICLE: 'article', ASIDE: 'complementary', DIALOG: 'dialog', SEARCH: 'search', FIELDSET: 'group',
-    SUMMARY: 'button', PROGRESS: 'progressbar', METER: 'meter', HR: 'separator',
-  };
-  function role(el) {
-    const explicit = el.getAttribute('role')?.trim().split(/\s+/)[0];
-    if (explicit) return explicit;
-    if (/^H[1-6]$/.test(el.tagName)) return 'heading';
-    if (el.tagName === 'SECTION' || el.tagName === 'FORM') {
-      return authorName(el) ? (el.tagName === 'SECTION' ? 'region' : 'form') : 'generic';
-    }
-    if (el.tagName === 'FOOTER' || el.tagName === 'HEADER') {
-      return el.parentElement?.closest('article, aside, main, nav, section, [role="article"], [role="complementary"], [role="main"], [role="navigation"], [role="region"]')
-        ? 'generic' : el.tagName === 'FOOTER' ? 'contentinfo' : 'banner';
-    }
-    if (el.matches('a:not([href]),area:not([href])')) return;
-    if (el.tagName === 'SELECT') return el.multiple || el.size > 1 ? 'listbox' : 'combobox';
-    if (el.tagName === 'INPUT') {
-      if (['button', 'submit', 'reset', 'image'].includes(el.type)) return 'button';
-      if (['checkbox', 'radio'].includes(el.type)) return el.type;
-      if (el.type === 'range') return 'slider';
-      if (el.type === 'number') return 'spinbutton';
-      if (['text', 'email', 'tel', 'url', 'search'].includes(el.type)) {
-        return el.list ? 'combobox' : el.type === 'search' ? 'searchbox' : 'textbox';
-      }
-      return;
-    }
-    return roles[el.tagName];
-  }
-  function ariaLevel(el) {
-    const [, native] = /^H([1-6])$/.exec(el.tagName) ?? [];
-    if (native) return Number(native);
-    const level = ['heading', 'listitem', 'row', 'treeitem'].includes(role(el)) ? Number(el.getAttribute('aria-level')) : 0;
-    return Number.isInteger(level) && level > 0 ? level : 0;
-  }
   // Content that the browser skips, as in a closed details element, can still have a size and visible styles.
   const skipped = el => !Element.prototype.checkVisibility.call(el);
   function visible(el) {
@@ -440,17 +385,6 @@ async function inspect({ selectors, operation, value, remaining, previous, motio
       return styleOf(node).visibility === 'visible' && rect.width > 0 && rect.height > 0 && !skipped(node);
     };
     return (frame ? frame.visible : true) && visibleRect(el) && frameChain(el).every(visibleRect);
-  }
-  function ariaHidden(el) {
-    if (frame?.ariaHidden) return true;
-    for (const node of [el, ...frameChain(el)]) {
-      if (node.closest('[aria-hidden="true"]') || styleOf(node).visibility !== 'visible') return true;
-      for (let parent = node; parent; parent = parent.parentElement) {
-        if (styleOf(parent).display === 'none') return true;
-      }
-    }
-    // As in Playwright, options count even while their select shows only one. display: contents has no box to check.
-    return !el.matches('select *') && styleOf(el).display !== 'contents' && skipped(el);
   }
   const enabled = el => !el.matches(':disabled') && !el.closest('[aria-disabled="true"]');
   const checked = el => el.matches(':checked') || el.getAttribute('aria-checked') === 'true';
@@ -490,7 +424,7 @@ async function inspect({ selectors, operation, value, remaining, previous, motio
     }
     let nodes = [root];
     for (const selector of selectors) {
-      const { kind, query, index, name, includeHidden, level, negate = false } = selector;
+      const { kind, query, index, negate = false } = selector;
       if (kind === 'or') {
         nodes = [...new Set([...nodes, ...select(query, root)])].sort((a, b) => {
           if (a === b) return 0;
@@ -536,9 +470,6 @@ async function inspect({ selectors, operation, value, remaining, previous, motio
         });
       } else {
         nodes = [...new Set(nodes.flatMap(el => queryOpenRoots(el, '*')))].filter(el => {
-          if (kind === 'role') return role(el) === query && (includeHidden || !ariaHidden(el))
-            && (level === undefined || ariaLevel(el) === level)
-            && (!name || match(accessibleName(el, query), name));
           if (kind === 'label') return match(label(el), query) && (el.labels?.length
             || el.hasAttribute('aria-label') || el.hasAttribute('aria-labelledby'));
           if (kind === 'placeholder') return el.hasAttribute('placeholder') && match(el.getAttribute('placeholder'), query);
@@ -1142,12 +1073,11 @@ const attributeValue = (value, exact) => {
     : String(value).replace(/(^|[^\\])(\\\\)*(["'`])/g, '$1$2\\$3').replace(/>>/g, '\\>\\>');
 };
 
-// The attributes that only Playwright's own role engine reads.
-const ariaStates = ['checked', 'disabled', 'selected', 'expanded', 'pressed', 'description'];
-function roleSelector(role, { exact, includeHidden, ...options }) {
-  const attributes = { ...options, 'include-hidden': includeHidden };
-  return 'internal:role=' + role + [...ariaStates, 'include-hidden', 'level', 'name'].filter(key => attributes[key] !== undefined)
-    .map(key => '[' + key + '=' + (key === 'name' || key === 'description' ? attributeValue(attributes[key], exact) : attributes[key]) + ']').join('');
+function roleSelector(role, { exact, includeHidden, name, description, ...options } = {}) {
+  const text = value => value === undefined ? undefined : attributeValue(value, exact);
+  const attributes = { ...options, 'include-hidden': includeHidden, name: text(name), description: text(description) };
+  return 'internal:role=' + role + ['checked', 'disabled', 'selected', 'expanded', 'include-hidden', 'level', 'name', 'description', 'pressed']
+    .filter(key => attributes[key] !== undefined).map(key => '[' + key + '=' + attributes[key] + ']').join('');
 }
 
 const buttonBits = { left: 1, right: 2, middle: 4 };
@@ -2488,11 +2418,7 @@ export class Locator {
   }
   frameLocator(selector) { return this.locator(selector).contentFrame(); }
   contentFrame() { return new FrameLocator(this.page, this.selectors); }
-  getByRole(role, options = {}) {
-    if (ariaStates.some(key => options[key] !== undefined)) return this.locator(roleSelector(role, options));
-    const { name, exact, includeHidden, level } = options;
-    return this.#add('role', role, { name: name === undefined ? undefined : textQuery(name, exact), includeHidden, level });
-  }
+  getByRole(role, options) { return this.locator(roleSelector(role, options)); }
   getByLabel(text, { exact } = {}) { return this.#add('label', textQuery(text, exact)); }
   getByText(text, { exact } = {}) { return this.#add('text', textQuery(text, exact)); }
   getByPlaceholder(text, { exact } = {}) { return this.#add('placeholder', textQuery(text, exact)); }

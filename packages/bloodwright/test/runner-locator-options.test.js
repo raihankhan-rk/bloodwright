@@ -53,6 +53,19 @@ test('locator, filter and getByRole options select what Playwright selects', liv
     await li.filter({ hasNotText: 'pie', has: page.getByRole('button') }).getByRole('button').click();
   });
 
+  test('implicit roles and names', async ({ page }) => {
+    await page.setContent('<details open><summary id=sum>More</summary><p id=p>text</p></details><strong id=strong>s</strong><em id=em>e</em>'
+      + '<table><thead id=head><tr><th id=th scope=row>h</th></tr></thead></table><input type=password id=pw><input type=image id=img alt=Go>'
+      + '<button id=none role=none>x</button><div id=two role="bogus button">x</div><button id=slot><svg><title>Close</title></svg></button>'
+      + '<button id=wrapped> Save <b>all</b><span hidden>later</span> </button><code id=code>c</code>');
+    for (const [role, options, expected] of [
+      ['button', {}, 'img,none,two,slot,wrapped'], ['paragraph', {}, 'p'], ['strong', {}, 'strong'], ['emphasis', {}, 'em'], ['code', {}, 'code'],
+      ['rowgroup', {}, 'head'], ['rowheader', {}, 'th'], ['textbox', {}, 'pw'], ['button', { name: 'Close' }, 'slot'],
+      ['button', { name: 'Save all', exact: true }, 'wrapped'], ['button', { name: 'later' }, ''], ['button', { name: 'Go' }, 'img'],
+      ['button', { includeHidden: true }, 'img,none,two,slot,wrapped'],
+    ]) expect([role, options, await ids(page.getByRole(role, options))]).toEqual([role, options, expected]);
+  });
+
   test('role states', async ({ page }) => {
     await page.setContent(roles);
     for (const [role, options, expected] of [

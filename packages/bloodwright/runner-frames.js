@@ -26,18 +26,9 @@ const frameHostMetaFn = `function (parentFrame) {
     const rect = el.getBoundingClientRect();
     return style.visibility === 'visible' && rect.width > 0 && rect.height > 0 && !skipped(el);
   };
-  const isAriaHidden = el => {
-    const view = el.ownerDocument.defaultView;
-    if (el.closest('[aria-hidden="true"]') || view.getComputedStyle(el).visibility !== 'visible') return true;
-    for (let p = el; p; p = p.parentElement) {
-      if (view.getComputedStyle(p).display === 'none') return true;
-    }
-    return skipped(el);
-  };
   const baseX = parentFrame ? parentFrame.offsetX : 0;
   const baseY = parentFrame ? parentFrame.offsetY : 0;
   const baseVisible = parentFrame ? parentFrame.visible : true;
-  const baseAriaHidden = parentFrame ? parentFrame.ariaHidden : false;
   const baseInBox = parentFrame ? parentFrame.inBox : true;
   return this.map(el => {
     if (!el || (el.tagName !== 'IFRAME' && el.tagName !== 'FRAME')) return null;
@@ -47,7 +38,6 @@ const frameHostMetaFn = `function (parentFrame) {
       offsetX: baseX + rect.left + el.clientLeft + (parseFloat(style.paddingLeft) || 0),
       offsetY: baseY + rect.top + el.clientTop + (parseFloat(style.paddingTop) || 0),
       visible: baseVisible && visibleRect(el),
-      ariaHidden: baseAriaHidden || isAriaHidden(el),
       inBox: baseInBox && el.getClientRects().length > 0 && style.visibility === 'visible',
     };
   });

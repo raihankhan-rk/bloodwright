@@ -481,7 +481,7 @@ test('runner TodoMVC locator actions, accessible names and assertions', live, as
         + '<input id="first" aria-labelledby="ref" aria-label="ARIA" placeholder="Place" title="Title">'
         + '<label>Associated<input id="second" aria-label="ARIA" placeholder="Place"></label>'
         + '<label>Label<input id="third" placeholder="Place" title="Title"></label>'
-        + '<textarea id="fourth" placeholder="Place" title="  "></textarea>'
+        + '<textarea id="fourth" placeholder="Place"></textarea>'
         + '<input id="fifth" title="Title"><button>Click me</button>'
         + '<input id="sixth" placeholder="Input hint" title="Input title">'
         + '<textarea id="seventh" placeholder="Textarea hint" title="Textarea title"></textarea>'

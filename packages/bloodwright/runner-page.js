@@ -1261,6 +1261,23 @@ function roleSelector(role, { exact, includeHidden, name, description, ...option
 
 const buttonBits = { left: 1, right: 2, middle: 4 };
 
+class Touchscreen {
+  #page;
+  constructor(page) { this.#page = page; }
+
+  async tap(x, y) {
+    for (const [name, value] of Object.entries({ x, y })) {
+      if (typeof value !== 'number') throw new Error(`touchscreen.tap: ${name}: expected float, got ${value === null ? 'null' : typeof value}`);
+    }
+    if (!this.#page.options.hasTouch) throw new Error('touchscreen.tap: hasTouch must be enabled on the browser context before using the touchscreen.');
+    const { modifiers } = this.#page;
+    await this.#page.sendBatch([
+      ['Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }], modifiers }],
+      ['Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [], modifiers }],
+    ]);
+  }
+}
+
 class Mouse {
   #x = 0;
   #y = 0;
@@ -1593,6 +1610,7 @@ export class Page extends DirectPage {
     this.routing = new PageRoutes(this, contextRoutes, (method, params) => this.#earlyRequests.has(params?.requestId)
       ? client.send(method, params) : super.send(method, params));
     this.mouse = new Mouse(this);
+    this.touchscreen = new Touchscreen(this);
     this.#clock = new Clock(this, (fn, arg) => this.#addInitScript(scriptSource(fn, arg)));
     this.media = {};
     manageListeners(this);

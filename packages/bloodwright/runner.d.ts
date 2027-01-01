@@ -390,6 +390,7 @@ export class Page implements Finders, AsyncDisposable, Bindings {
     insertText(text: string): Promise<void>;
   };
   mouse: Mouse;
+  touchscreen: { tap(x: number, y: number): Promise<void> };
   context(): BrowserContext;
   route: Routing['route'];
   unroute: Routing['unroute'];

@@ -259,6 +259,12 @@ const scriptType: string = await (await child.addScriptTag({ content: String(siz
     const width: number | undefined = (await target.boundingBox())?.width;
     const id: string = await target.evaluate((element: { id: string }, suffix: string) => element.id + suffix, '!');
     await fastExpect(target).toBeFocused();
+    await fastExpect(target).toHaveAttribute('hidden');
+    await fastExpect(target).toHaveAttribute('id', /go/, { ignoreCase: true });
+    await fastExpect(target).toHaveCSS('color', 'red', { pseudo: 'before' });
+    await fastExpect(page).toHaveURL(url => url.pathname === '/', { ignoreCase: true });
+    // @ts-expect-error Only strings name a class that an element contains.
+    await fastExpect(target).toContainClass(/a/);
     await fastExpect(target).not.toBeAttached({ attached: false });
     await fastExpect(() => fastExpect(ready).toBe(1)).toPass({ timeout: 1, intervals: [1] });
     await fastExpect(target).toHaveCSS('color', /rgb/);

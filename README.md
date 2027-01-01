@@ -85,7 +85,7 @@ with launch_direct(engine="chromium") as cdp:
 
 ## Playwright compatibility
 
-`bloodwright test` runs a subset of Playwright Test. Of 1,010 Playwright `1.66.1` APIs and behaviors checked, it supports 821, partly supports 11, and lacks 178. At commit `dfdecc9` it passed 512 of the 2,440 Playwright page tests that stock Playwright passes in the same setup.
+`bloodwright test` runs a subset of Playwright Test. Of 1,010 Playwright `1.66.1` APIs and behaviors checked, it supports 837, partly supports 12, and lacks 161. At commit `dfdecc9` it passed 512 of the 2,440 Playwright page tests that stock Playwright passes in the same setup.
 
 Some gaps give no error. Read the [coverage report](evals/playwright-api/README.md) before you move a suite. The `bloodwright-core/compat` and `bloodwright-core/test` adapters use your installed Playwright and are not part of these counts.
 

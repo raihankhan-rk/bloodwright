@@ -4,8 +4,8 @@ import { STATUS_CODES } from 'node:http';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { crc32, deflateRawSync } from 'node:zlib';
 import { globUrlMatcher } from './runner-route.js';
+import { zip } from './runner-zip.js';
 
 // The recordHar context option. Entries have the shape and the underscored extras of Playwright's recorder.
 const textual = /^(text\/.*?|application\/(json|(x-)?javascript|xml.*?|ecmascript|graphql|x-www-form-urlencoded)|image\/svg(\+xml)?|application\/.*?(\+json|\+xml))(;\s*charset=.*)?$/;
@@ -42,36 +42,6 @@ function parseCookie(text) {
     }
   }
   return cookie;
-}
-
-function zip(files) {
-  const parts = [], directory = [];
-  let offset = 0, directorySize = 0;
-  for (const [name, content] of files) {
-    const path = Buffer.from(name), data = deflateRawSync(content);
-    const local = Buffer.alloc(30), central = Buffer.alloc(46);
-    // Version, UTF-8 names, deflate, and 1980-01-01 as the date.
-    for (const [buffer, at] of [[local, 4], [central, 6]]) {
-      [20, 0x800, 8, 0, 0x21].forEach((value, index) => buffer.writeUInt16LE(value, at + index * 2));
-      [crc32(content), data.length, content.length].forEach((value, index) => buffer.writeUInt32LE(value, at + 10 + index * 4));
-      buffer.writeUInt16LE(path.length, at + 22);
-    }
-    local.writeUInt32LE(0x04034b50);
-    central.writeUInt32LE(0x02014b50);
-    central.writeUInt16LE(20, 4);
-    central.writeUInt32LE(offset, 42);
-    parts.push(local, path, data);
-    directory.push(central, path);
-    offset += local.length + path.length + data.length;
-    directorySize += central.length + path.length;
-  }
-  const end = Buffer.alloc(22);
-  end.writeUInt32LE(0x06054b50);
-  end.writeUInt16LE(files.size, 8);
-  end.writeUInt16LE(files.size, 10);
-  end.writeUInt32LE(directorySize, 12);
-  end.writeUInt32LE(offset, 16);
-  return Buffer.concat([...parts, ...directory, end]);
 }
 
 export function checkRecordHar(options) {

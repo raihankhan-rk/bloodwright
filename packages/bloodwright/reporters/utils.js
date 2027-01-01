@@ -18,6 +18,8 @@ export const supportedColors = supportsColor ? ansiColors : noColors;
 export const stripAnsiEscapes = text => stripVTControlCharacters(text);
 export const toPosixPath = file => file.split(path.sep).join('/');
 
+export const sanitizeForFilePath = text => text.replace(/[\x00-\x2C\x2E-\x2F\x3A-\x40\x5B-\x60\x7B-\x7F]+/g, '-');
+
 /** The id that the runner gave to a public project. */
 export const getProjectId = project => project.__projectId;
 

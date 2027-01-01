@@ -1,28 +1,8 @@
 import { Buffer } from 'node:buffer';
 import { readFile } from 'node:fs/promises';
 import { dirname, isAbsolute, relative, resolve, sep } from 'node:path';
-import { inflateRawSync } from 'node:zlib';
 import { redirectNavigation } from './runner-route.js';
-
-/** Reads the files of a zip archive, by name. */
-function unzip(archive) {
-  const end = archive.lastIndexOf(Buffer.from([0x50, 0x4b, 5, 6]));
-  if (end === -1) throw new Error('The HAR file is not a zip archive');
-  const files = new Map();
-  let at = archive.readUInt32LE(end + 16);
-  for (let count = archive.readUInt16LE(end + 10); count > 0; count--) {
-    const [nameLength, extraLength, commentLength] = [28, 30, 32].map(offset => archive.readUInt16LE(at + offset));
-    const method = archive.readUInt16LE(at + 10), size = archive.readUInt32LE(at + 20), local = archive.readUInt32LE(at + 42);
-    files.set(archive.toString('utf8', at + 46, at + 46 + nameLength), () => {
-      const start = local + 30 + archive.readUInt16LE(local + 26) + archive.readUInt16LE(local + 28);
-      const data = archive.subarray(start, start + size);
-      if (method !== 0 && method !== 8) throw new Error('Unsupported zip compression method: ' + method);
-      return method ? inflateRawSync(data) : data;
-    });
-    at += 46 + nameLength + extraLength + commentLength;
-  }
-  return files;
-}
+import { unzip } from './runner-zip.js';
 
 const findHeader = (headers, name) => headers.find(header => header.name.toLowerCase() === name)?.value;
 

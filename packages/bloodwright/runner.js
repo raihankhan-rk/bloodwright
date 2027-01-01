@@ -5,6 +5,7 @@ import { existsSync } from 'node:fs';
 import { readdir, realpath, rm, stat } from 'node:fs/promises';
 import nodeModule, { register } from 'node:module';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { setImmediate as settled } from 'node:timers/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { MessageChannel } from 'node:worker_threads';
 import { launchDirect } from './direct.js';
@@ -48,6 +49,9 @@ const timerHook = createHook({
     else scope.timers?.add(timer);
   },
 });
+const exitProcess = process.exit.bind(process);
+let activeTest; // The test an error outside any awaited promise belongs to when its own test is unknown.
+let failPhase; // Fails the running test body, hook, or fixture. Set only while one runs.
 let current;
 let specRoots;
 let collected = false;
@@ -420,7 +424,7 @@ const testsIn = group => group.entries.flatMap(entry => entry.entries ? testsIn(
 /** Runs `fn` within what remains of the time budget `slot`. `message` describes the timeout. */
 async function withTimeout(fn, slot, message, info) {
   const controller = new AbortController();
-  const scope = { signal: controller.signal, timers: new Set(), timedOut: false, pendingSteps: new Set(), info };
+  const scope = { signal: controller.signal, timers: new Set(), timedOut: false, pendingSteps: new Set(), info, test: activeTest };
   let paused = 0;
   let timer, startedAt = performance.now();
   const spend = () => {
@@ -428,11 +432,14 @@ async function withTimeout(fn, slot, message, info) {
     slot.elapsed += now - startedAt;
     startedAt = now;
   };
-  function expire() {
+  function fail(error) {
     scope.timedOut = true;
+    controller.abort(error);
+    for (const pending of scope.timers ?? []) clearTimeout(pending);
+  }
+  function expire() {
     const pending = [...scope.pendingSteps].map(step => step.label + (step.reason ? ': ' + step.reason : ''));
-    controller.abort(new TestTimeout(message(slot.timeout) + (pending.length ? ' Waiting for ' + pending.join('; ') : '')));
-    for (const pending of scope.timers) clearTimeout(pending);
+    fail(new TestTimeout(message(slot.timeout) + (pending.length ? ' Waiting for ' + pending.join('; ') : '')));
   }
   function arm() {
     clearTimeout(timer);
@@ -458,8 +465,11 @@ async function withTimeout(fn, slot, message, info) {
     abort = () => reject(controller.signal.reason);
     controller.signal.addEventListener('abort', abort, { once: true });
   });
+  const outerPhase = failPhase;
+  failPhase = fail;
   try { return await Promise.race([canceled, runtime.run(scope, fn, controller.signal)]); }
   finally {
+    failPhase = outerPhase;
     clearTimeout(timer);
     if (!paused) spend();
     leave?.();
@@ -477,6 +487,45 @@ const hookTimeout = type => timeout => '"' + type + '" hook timeout of ' + timeo
 const fixtureTimeout = (title, phase) => timeout => 'Fixture "' + title + '" timeout of ' + timeout + 'ms exceeded during ' + phase + '.';
 const workerTimeout = timeout => 'Worker teardown timeout of ' + timeout + 'ms exceeded.';
 const exhausted = ({ timeout, elapsed }) => timeout > 0 && elapsed >= timeout - 1;
+
+function collectResults() {
+  const results = [];
+  return {
+    results,
+    add: result => { results.push(result); },
+    amend(index, error) {
+      const result = results[index];
+      if (result.status === 'failed') result.error += '\n' + error;
+      else Object.assign(result, { status: 'failed', error });
+    },
+  };
+}
+
+/** Keeps a stray rejection, uncaught error, or process.exit() inside the test that caused it. */
+function containStrayErrors(report) {
+  let exitError;
+  function onError(error) {
+    if (error === exitError) return;
+    const test = runtime.getStore()?.test ?? activeTest;
+    if (!test) throw error;
+    if (test.index !== undefined) report.amend(test.index, errorText(error));
+    else if (test === activeTest && failPhase) failPhase(error);
+    else test.errors.push(error);
+  }
+  const exit = process.exit;
+  process.exit = code => {
+    const error = new Error('process.exit(' + (code ?? '') + ') was called during a test');
+    onError(error);
+    throw exitError = error;
+  };
+  process.on('unhandledRejection', onError);
+  process.on('uncaughtException', onError);
+  return () => {
+    process.exit = exit;
+    process.off('unhandledRejection', onError);
+    process.off('uncaughtException', onError);
+  };
+}
 
 const parameterNames = new WeakMap();
 function fixtureNames(callback) {
@@ -512,6 +561,7 @@ function startFixture(name, setup, deps, info) {
     get timedOut() { return phase.timedOut; },
     get pendingSteps() { return phase.pendingSteps; },
     get info() { return phase.info; },
+    get test() { return phase.test; },
   };
   const done = Promise.resolve().then(() => runtime.run(scope, setup, deps, async value => {
     if (used || stopped) throw new Error('Fixture ' + name + ' called use after setup or more than once');
@@ -552,7 +602,7 @@ async function withSignalCleanup(run, worker = false) {
       for (const result of results) {
         if (result.status === 'rejected') console.error('Shutdown failed: ' + closeErrorText(result.reason));
       }
-      process.exit(exitCode);
+      exitProcess(exitCode);
     })();
   }
   const interrupt = () => stop('SIGINT', 130);
@@ -864,14 +914,15 @@ function attachedBrowser(client, timeout, workerBrowsers) {
   return browser;
 }
 
-function execute(units, options, workerIndex, shutdown, shared = false) {
+function execute(units, options, workerIndex, shutdown, report, shared = false) {
   const controller = new AbortController();
   const browsers = new Set();
-  return attachments.run({ controller, browsers, timeout: options.timeout, launch: browserOptions(options) }, () => executeWorker(units, options, workerIndex, shutdown, shared));
+  return attachments.run({ controller, browsers, timeout: options.timeout, launch: browserOptions(options) },
+    () => executeWorker(units, options, workerIndex, shutdown, report, shared));
 }
 
-async function executeWorker(units, options, workerIndex, shutdown, shared) {
-  const results = [];
+async function executeWorker(units, options, workerIndex, shutdown, report, shared) {
+  let reported = 0;
   const attached = attachments.getStore();
   const { timeout, retries = 0 } = options;
   const browsers = new Map();
@@ -1242,6 +1293,7 @@ async function executeWorker(units, options, workerIndex, shutdown, shared) {
     info.duration += Math.trunc(slot.elapsed);
   }
   timerHook.enable();
+  const release = containStrayErrors(report);
   try {
     for await (const cases of units) {
       for (const { groups } of cases) for (const group of groups) remaining.set(group, (remaining.get(group) ?? 0) + 1);
@@ -1253,8 +1305,10 @@ async function executeWorker(units, options, workerIndex, shutdown, shared) {
         let result;
         const began = performance.now();
         const endingGroups = [...entry.groups].reverse().filter(group => remaining.get(group) === 1);
-        for (let retry = 0; retry <= entryRetries; retry++) {
+        const test = activeTest = { errors: [] };
+        for (let retry = entry.retry ?? 0; retry <= entryRetries; retry++) {
           shutdown.signal.throwIfAborted();
+          if (retry) report.retry?.(retry);
           const info = new TestInfo(entry, {
             config: options.config, projectIndex: options.projectIndex, workerIndex, retry, timeout: entryTimeout,
           });
@@ -1262,6 +1316,9 @@ async function executeWorker(units, options, workerIndex, shutdown, shared) {
           try {
             if (existsSync(info.outputDir)) await rm(info.outputDir, { recursive: true, force: true });
             await run(entry, info);
+            // A rejection that nothing handles surfaces only after pending promises settle.
+            await settled();
+            for (const error of test.errors.splice(0)) info.record(error);
             for (const group of endingGroups) {
               if (info.outcome().status === 'failed' && retry < entryRetries && !started.get(group)?.failed) continue;
               if (!started.has(group)) continue;
@@ -1278,23 +1335,22 @@ async function executeWorker(units, options, workerIndex, shutdown, shared) {
           }
         }
         for (const group of entry.groups) remaining.set(group, remaining.get(group) - 1);
-        results.push({ ...result, duration: Math.round(performance.now() - began) });
+        report.add({ ...result, duration: Math.round(performance.now() - began) });
+        test.index = reported++;
       }
     }
     const errors = [];
     await tearDown(workerInstances, errors, { timeout, elapsed: 0 }, workerTimeout);
-    if (errors.length) {
-      const last = results.at(-1);
-      const details = errors.map(errorText).join('\n');
-      if (last.status === 'failed') last.error += '\n' + details;
-      else Object.assign(last, { status: 'failed', error: details });
-    }
+    if (errors.length) report.amend(reported - 1, errors.map(errorText).join('\n'));
   } finally {
     timerHook.disable();
     try { await closeBrowser(); }
     catch (error) { closeError = closeErrorText(error); }
+    await settled();
+    release();
+    activeTest = undefined;
   }
-  return { results, closeError };
+  return { closeError };
 }
 
 const workerFlag = '--bloodwright-test-worker';
@@ -1324,7 +1380,8 @@ function forkWorker() {
   return child;
 }
 
-function worker(child, nextUnit, knownFiles, options, workerIndex, shutdown, sharing, project) {
+/** Runs units in one worker. A worker that dies fails only its running test and hands back the rest as `unfinished`. */
+function worker(child, unit, nextUnit, tests, knownFiles, options, workerIndex, shutdown, sharing, project) {
   return new Promise((resolve, reject) => {
     sharing?.serve(child);
     shutdown.cleanups.push(async signal => {
@@ -1334,26 +1391,55 @@ function worker(child, nextUnit, knownFiles, options, workerIndex, shutdown, sha
       if (!await workerExitedWithin(child, 500)) throw new Error('Test worker did not exit: ' + child.pid);
     });
     let reply;
+    const report = collectResults();
+    let done = 0, attempt = unit.retry ?? 0;
     function send(message) {
       child.send(message, error => {
-        if (error && !shutdown.signal.aborted) {
+        // A dead worker also emits `exit`, which settles its tests.
+        if (error && !shutdown.signal.aborted && child.exitCode === null && child.signalCode === null) {
           child.kill();
           reject(error);
         }
       });
     }
     child.on('message', message => {
-      if (message.type === 'cdp') return;
-      if (message.type !== 'ready') reply = message;
-      else if (!shutdown.signal.aborted) send(nextUnit() ?? null);
+      switch (message.type) {
+        case 'cdp': return;
+        case 'result':
+          report.add(message.result);
+          done++;
+          attempt = 0;
+          return;
+        case 'amend': report.amend(message.index, message.error); return;
+        case 'retry': attempt = message.retry; return;
+        case 'ready':
+          if (shutdown.signal.aborted) return;
+          unit = nextUnit();
+          done = 0;
+          send(unit ?? null);
+          return;
+        default: reply = message;
+      }
     });
     child.once('error', reject);
     child.once('exit', (code, signal) => {
-      if (reply?.error) reject(new Error(reply.error));
-      else if (code !== 0 || !reply?.results) reject(new Error('Test worker exited with ' + (signal ?? code)));
-      else resolve(reply);
+      const { results } = report;
+      if (reply?.error) return reject(new Error(reply.error));
+      if (code === 0 && reply) return resolve({ results, closeError: reply.closeError });
+      const exit = 'Test worker exited with ' + (signal ?? code);
+      const [running, ...rest] = unit?.ids.slice(done) ?? [];
+      if (shutdown.signal.aborted || !running && !results.length) return reject(new Error(exit));
+      if (!running) {
+        report.amend(results.length - 1, exit + ' after its tests ran');
+        return resolve({ results, crashed: true });
+      }
+      const entry = tests.get(running);
+      const retries = Object.assign({}, ...entry.groups.map(group => group.configuration)).retries ?? options.retries ?? 0;
+      if (attempt < retries) return resolve({ results, unfinished: { file: unit.file, ids: [running, ...rest], retry: attempt + 1 } });
+      report.add({ name: entry.name, status: 'failed', duration: 0, error: exit + ' while running this test' });
+      resolve({ results, crashed: true, unfinished: rest.length ? { file: unit.file, ids: rest } : undefined });
     });
-    send({ unit: nextUnit(), knownFiles, options, workerIndex, shared: Boolean(sharing), project });
+    send({ unit, knownFiles, options, workerIndex, shared: Boolean(sharing), project });
   });
 }
 
@@ -1368,7 +1454,7 @@ async function* workerUnits(unit, knownFiles, { signal }, project, rootDir) {
   const roots = createSpecRoots(knownFiles, rootDir);
   const loaded = new Map();
   while (unit) {
-    const { file, ids } = unit;
+    const { file, ids, retry } = unit;
     let byId = loaded.get(file);
     if (!byId) {
       const cases = await collectSpecs([file], roots);
@@ -1377,7 +1463,7 @@ async function* workerUnits(unit, knownFiles, { signal }, project, rootDir) {
     }
     const selected = ids.map(id => byId.get(id));
     if (selected.some(entry => !entry || entry.skipped)) throw new Error('Worker and parent discovered different tests');
-    yield selected.map(entry => inProject(entry, project));
+    yield selected.map((entry, index) => ({ ...inProject(entry, project), retry: index ? undefined : retry }));
     signal.throwIfAborted();
     [unit] = await Promise.all([
       nextMessage(signal),
@@ -1386,6 +1472,12 @@ async function* workerUnits(unit, knownFiles, { signal }, project, rootDir) {
   }
 }
 
+const workerReport = Object.fromEntries(Object.entries({
+  add: result => ({ type: 'result', result }),
+  amend: (index, error) => ({ type: 'amend', index, error }),
+  retry: retry => ({ type: 'retry', retry }),
+}).map(([name, message]) => [name, (...args) => { if (process.connected) process.send(message(...args), () => {}); }]));
+
 function workerMain() {
   process.once('message', async ({ unit, knownFiles, options, workerIndex, shared, project }) => {
     await withSignalCleanup(async shutdown => {
@@ -1393,7 +1485,7 @@ function workerMain() {
       try {
         options.config = decodeConfig(options.config);
         reply = await assertions.run(options.expectTimeout,
-          () => execute(workerUnits(unit, knownFiles, shutdown, project, options.config.config.rootDir), options, workerIndex, shutdown, shared));
+          () => execute(workerUnits(unit, knownFiles, shutdown, project, options.config.config.rootDir), options, workerIndex, shutdown, workerReport, shared));
       } catch (error) { reply = { error: errorText(error) }; }
       if (shutdown.signal.aborted || !process.connected) return;
       await new Promise(resolve => process.send(reply, () => {
@@ -1506,18 +1598,31 @@ async function run(paths, { config: configPath, project: selected, workers: cliW
 
 async function runProject(active, units, files, workers, execution, shutdown, project, booted) {
   if (workers === 1) {
-    return [await assertions.run(execution.expectTimeout, () => execute([active], execution, 0, shutdown))];
+    const report = collectResults();
+    const { closeError } = await assertions.run(execution.expectTimeout, () => execute([active], execution, 0, shutdown, report));
+    return [{ results: report.results, closeError }];
   }
-  let next = 0;
+  const queue = [...units];
+  const tests = new Map(active.map(entry => [entry.id, entry]));
   const message = { ...execution, config: encodeConfig(execution.config) };
   const sharing = execution.shareBrowser ? shareBrowser(browserOptions(execution), shutdown.signal) : undefined;
   if (sharing) shutdown.cleanups.push(sharing.close);
-  const batches = await Promise.allSettled(Array.from({ length: Math.min(workers, units.length) },
-    (_, index) => worker(booted.shift() ?? forkWorker(), () => units[next++], files, message, index, shutdown, sharing, project)));
+  async function runSlot(index) {
+    const reports = [];
+    let unit = queue.shift();
+    while (unit) {
+      const report = await worker(booted.shift() ?? forkWorker(), unit, () => queue.shift(), tests, files, message, index,
+        shutdown, sharing, project);
+      reports.push(report);
+      unit = report.unfinished ?? (report.crashed ? queue.shift() : undefined);
+    }
+    return reports;
+  }
+  const batches = await Promise.allSettled(Array.from({ length: Math.min(workers, units.length) }, (_, index) => runSlot(index)));
   await sharing?.close();
   const error = batches.find(batch => batch.status === 'rejected');
   if (error) throw error.reason;
-  return batches.map(batch => batch.value);
+  return batches.flatMap(batch => batch.value);
 }
 
 function reportResults(reports, total, durations, shutdown) {

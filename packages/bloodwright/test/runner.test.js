@@ -1119,7 +1119,7 @@ test('extended fixtures resolve by scope and dependency and tear down after hook
     const trace: string[] = [];
     const worker = base.extend({
       shared: [async ({}, use, info) => {
-        expect(info.title).toBe('first');
+        expect(Object.keys(info).sort()).toEqual(['config', 'parallelIndex', 'project', 'workerIndex']);
         trace.push('shared+');
         await use([]);
         trace.push('shared-');

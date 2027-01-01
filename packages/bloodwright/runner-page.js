@@ -1262,6 +1262,11 @@ async function evaluationResult(value) {
   const seen = new WeakMap();
   function visit(item) {
     if (!item || typeof item !== 'object') return item;
+    // These cannot be copied. The result names them, as in Playwright.
+    const { window, Document, Node } = globalThis;
+    if (item === window) return 'ref: <Window>';
+    if (typeof Document === 'function' && item instanceof Document) return 'ref: <Document>';
+    if (typeof Node === 'function' && item instanceof Node) return 'ref: <Node>';
     const type = Object.prototype.toString.call(item);
     if (type === '[object DOMRect]' || type === '[object DOMRectReadOnly]') {
       return DOMRectReadOnly.prototype.toJSON.call(item);

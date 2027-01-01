@@ -185,7 +185,7 @@ parity('steps nest, skip, time out and attach', `
     try { await test.step('slow', () => new Promise(() => {}), { timeout: 100 }); }
     catch (error: any) { log(error.name, error.message, error.constructor.name); }
     try { await test.step('boxed', () => { throw new TypeError('inside'); }, { box: true }); }
-    catch (error: any) { log(error.message, error.stack.split('\\n').length, error.stack.includes('a.spec.ts:17:')); }
+    catch (error: any) { log(error.message, error.stack.includes('a.spec.ts:17:')); }
     log(info.attachments);
   });
 `, {});

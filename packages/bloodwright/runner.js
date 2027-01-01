@@ -19,6 +19,7 @@ import { closedMessage, manageListeners, TimeoutError, waitForEvent } from './ru
 import { expect, setExpectScope } from './runner-expect.js';
 import { checkHeaders, DownloadStore, initScriptSource, Page, selectors } from './runner-page.js';
 import { Routes } from './runner-route.js';
+import { WebSocketRoutes } from './runner-websocket.js';
 import { APIRequestContext, createRequestContext, request } from './runner-request.js';
 import { applyStorageState, saveStorageState } from './runner-storage.js';
 import { withLocation } from './runner-location.js';
@@ -704,6 +705,7 @@ async function createRunnerContext(client, browserValue, settings, activeDownloa
   const getScope = () => runtime.getStore();
   const pages = new Set();
   const livePages = () => [...pages].filter(page => !page.isClosed());
+  const webSocketRoutes = new WebSocketRoutes(settings.baseURL);
   const routes = new Routes(settings.baseURL, () => Promise.all(livePages().map(page => page.routing.update())));
   const downloads = new DownloadStore(client, browserContextId, livePages, settings.acceptDownloads);
   const scripts = new Set();
@@ -847,6 +849,13 @@ async function createRunnerContext(client, browserValue, settings, activeDownloa
       });
     },
     exposeFunction: (name, callback) => context.exposeBinding(name, (source, ...args) => callback(...args)),
+    webSocketRoutes,
+    async routeWebSocket(url, handler) {
+      touched = true;
+      webSocketRoutes.add(url, handler);
+      if (webSocketRoutes.size === 1) await addScript(page => page.webSockets.install());
+      else await Promise.all(livePages().map(page => page.webSockets.install()));
+    },
     route: (...args) => { touched = true; return routes.route(...args); },
     unroute: (...args) => { touched = true; return routes.unroute(...args); },
     unrouteAll: () => { touched = true; return routes.unrouteAll(); },

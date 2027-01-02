@@ -1,6 +1,10 @@
 // Role, accessible name, element state and ARIA snapshot rules from Playwright 1.66.1 (https://github.com/microsoft/playwright).
 // Copyright (c) Microsoft Corporation. Licensed under the Apache License, Version 2.0.
 // Bundled from packages/injected/src/roleUtils.ts and ariaSnapshot.ts. The function runs in the page, so it refers to nothing outside itself.
+export function ariaRefState(document) {
+  return document[Symbol.for('bloodwright: aria snapshot')] ??= { lastRef: 0, refs: new WeakMap(), info: new Map() };
+}
+
 export function roleUtils() {
   var between = function(num, first, last) {
     return num >= first && num <= last;
@@ -2658,7 +2662,6 @@ export function roleUtils() {
     unwrapSingleChildGenerics
   ];
 
-  var lastRef = 0;
   function toInternalOptions(options) {
     const renderBoxes = options.boxes;
     if (options.mode === "ai") {
@@ -2666,6 +2669,7 @@ export function roleUtils() {
         visibility: "ariaOrVisible",
         refs: "interactable",
         refPrefix: options.refPrefix,
+        refState: options.refState,
         includeGenericRole: true,
         renderActive: !options.doNotRenderActive,
         renderCursorPointer: true,
@@ -2813,10 +2817,11 @@ export function roleUtils() {
     if (options.refs === "interactable" && (!ariaNode.box.visible || !ariaNode.receivesPointerEvents))
       return;
     const element = ariaNodeElement(ariaNode);
-    let ariaRef = element._ariaRef;
+    const state = options.refState;
+    let ariaRef = state.refs.get(element);
     if (!ariaRef || ariaRef.role !== ariaNode.role || ariaRef.name !== ariaNode.name) {
-      ariaRef = { role: ariaNode.role, name: ariaNode.name, ref: (options.refPrefix ?? "") + "e" + ++lastRef };
-      element._ariaRef = ariaRef;
+      ariaRef = { role: ariaNode.role, name: ariaNode.name, ref: (options.refPrefix ?? "") + "e" + ++state.lastRef };
+      state.refs.set(element, ariaRef);
     }
     ariaNode.ref = ariaRef.ref;
   }
@@ -3097,6 +3102,9 @@ export function roleUtils() {
     getElementAccessibleErrorMessage,
     getElementAccessibleNameText,
     getReadonly,
+    generateAriaTree,
     matchesExpectAriaTemplate,
+    renderAriaSnapshotAsYaml,
+    renderAriaTreeAsJSON,
   };
 }

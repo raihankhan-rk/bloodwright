@@ -8,7 +8,7 @@ const paced = new Set(['blur', 'check', 'clear', 'click', 'dblclick', 'dispatchE
   'focus', 'goBack', 'goForward', 'goto', 'hover', 'insertText', 'move', 'press', 'pressSequentially', 'reload', 'scrollIntoViewIfNeeded',
   'selectOption', 'selectText', 'setChecked', 'setInputFiles', 'tap', 'type', 'uncheck', 'up', 'wheel']);
 const logged = new Set([...paced, 'addCookies', 'addInitScript', 'addScriptTag', 'addStyleTag', 'allInnerTexts', 'allTextContents',
-  'ariaSnapshot', 'boundingBox', 'bringToFront', 'clearCookies', 'clearPermissions', 'close', 'content', 'cookies', 'count',
+  'ariaSnapshot', 'ariaSnapshotJSON', 'boundingBox', 'bringToFront', 'clearCookies', 'clearPermissions', 'close', 'content', 'cookies', 'count',
   'emulateMedia', 'evaluate', 'evaluateAll', 'evaluateHandle', 'getAttribute', 'grantPermissions', 'innerHTML', 'innerText',
   'inputValue', 'isChecked', 'isDisabled', 'isEditable', 'isEnabled', 'isHidden', 'isVisible', 'newPage', 'pdf', 'route', 'screenshot',
   'setContent', 'setExtraHTTPHeaders', 'setGeolocation', 'setOffline', 'setViewportSize', 'storageState', 'textContent', 'title',

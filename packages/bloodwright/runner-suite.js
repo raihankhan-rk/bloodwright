@@ -143,11 +143,14 @@ function identity(value) {
   if (!identities.has(value)) identities.set(value, ++lastIdentity);
   return identities.get(value);
 }
+function fixtureSetups({ setup, inherited }) {
+  return [identity(setup), ...(inherited ? fixtureSetups(inherited) : [])];
+}
 function workerKey(project, test) {
   const { fixtures, groups } = test.entry;
   const options = new Map(groups.flatMap(group => [...group.fixtureOptions]));
-  const own = [...fixtures].filter(([, { scope }]) => scope === 'worker').map(([name, { setup, optionKey }]) =>
-    [name, identity(setup), options.has(optionKey) ? identity(options.get(optionKey)) : 0]);
+  const own = [...fixtures].filter(([, { scope }]) => scope === 'worker').map(([name, definition]) =>
+    [name, fixtureSetups(definition), options.has(definition.optionKey) ? identity(options.get(definition.optionKey)) : 0]);
   return JSON.stringify([project.id, test.repeatEachIndex, own]);
 }
 

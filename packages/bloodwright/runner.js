@@ -178,7 +178,39 @@ const optionDefaults = { viewport: { width: 1280, height: 720 }, colorScheme: 'l
 /** The fixtures that exist once per worker without a definition in the suite. */
 const workerBuiltIns = new Set(['browser', 'browserName', 'playwright', 'headless', 'defaultBrowserType', ...newBrowserOptions]);
 
-function createTest(fixtures = new Map()) {
+const fixtureBlocks = new WeakMap();
+
+function appendFixtures(fixtures, { entries, location }) {
+  const extended = new Map(fixtures);
+  for (const [name, value, registrations] of entries) {
+    const inherited = fixtures.get(name);
+    let registration = registrations.get(inherited);
+    if (!registration) {
+      if (newBrowserOptions.includes(name)) throw new Error('bloodwright test cannot override ' + name + ' in test.extend(). Set it in test.use() or the config.');
+      const options = Array.isArray(value) && value[1];
+      const isTuple = Array.isArray(value) && value.length === 2 && options
+        && typeof options === 'object' && !Array.isArray(options)
+        && (typeof value[0] === 'function'
+          || ['option', 'scope', 'auto', 'box', 'timeout', 'title'].some(key => Object.hasOwn(options, key)));
+      const [valueOrSetup, { scope = inherited?.scope ?? (workerBuiltIns.has(name) ? 'worker' : 'test'),
+        auto = inherited?.auto ?? false, option = Boolean(inherited?.optionKey), timeout = inherited?.timeout,
+        title = inherited?.title ?? name, box = inherited?.box } = {}] = isTuple ? value : [value];
+      const setup = typeof valueOrSetup === 'function' ? valueOrSetup : async ({}, use) => use(valueOrSetup);
+      if (!['test', 'worker'].includes(scope)) {
+        throw new TypeError('Invalid lightweight runner fixture: ' + name);
+      }
+      const optionKey = option === true ? inherited?.optionKey ?? {} : undefined;
+      if (timeout !== undefined) operationTimeout(timeout);
+      registration = { setup, scope, auto, inherited, optionKey, timeout, title, box, configurable: isTuple && options.option === true,
+        step: box || option ? undefined : { title: 'Fixture "' + title + '"', category: 'fixture', location } };
+      registrations.set(inherited, registration);
+    }
+    extended.set(name, registration);
+  }
+  return extended;
+}
+
+function createTest(fixtures = new Map(), blocks = []) {
   const definer = options => withLocation((location, ...args) => define(fixtures, options, location, ...args));
   const describer = options => withLocation((location, ...args) => describe(options, location, ...args));
   const modifier = type => withLocation((location, ...args) => {
@@ -312,33 +344,38 @@ function createTest(fixtures = new Map()) {
     });
   }
   test.extend = withLocation((location, definitions) => {
-    const extended = new Map(fixtures);
-    for (const [name, value] of Object.entries(definitions)) {
-      if (newBrowserOptions.includes(name)) throw new Error('bloodwright test cannot override ' + name + ' in test.extend(). Set it in test.use() or the config.');
-      const inherited = fixtures.get(name);
-      const options = Array.isArray(value) && value[1];
-      const isTuple = Array.isArray(value) && value.length === 2 && options
-        && typeof options === 'object' && !Array.isArray(options)
-        && (typeof value[0] === 'function'
-          || ['option', 'scope', 'auto', 'box', 'timeout', 'title'].some(key => Object.hasOwn(options, key)));
-      const [valueOrSetup, { scope = inherited?.scope ?? (workerBuiltIns.has(name) ? 'worker' : 'test'),
-        auto = inherited?.auto ?? false, option = Boolean(inherited?.optionKey), timeout = inherited?.timeout,
-        title = inherited?.title ?? name, box = inherited?.box } = {}] = isTuple ? value : [value];
-      const setup = typeof valueOrSetup === 'function' ? valueOrSetup : async ({}, use) => use(valueOrSetup);
-      if (!['test', 'worker'].includes(scope)) {
-        throw new TypeError('Invalid lightweight runner fixture: ' + name);
-      }
-      const optionKey = option === true ? inherited?.optionKey ?? {} : undefined;
-      if (timeout !== undefined) operationTimeout(timeout);
-      extended.set(name, { setup, scope, auto, inherited, optionKey, timeout, title, box, configurable: isTuple && options.option === true,
-        step: box || option ? undefined : { title: 'Fixture "' + title + '"', category: 'fixture', location } });
+    if (fixtureBlocks.has(definitions)) {
+      throw new Error('test.extend() accepts fixtures object, not a test object.\nDid you mean to call mergeTests()?');
     }
-    return createTest(extended);
+    const block = { definitions, location, entries: Object.entries(definitions).map(([name, value]) => [name, value, new Map()]) };
+    return createTest(appendFixtures(fixtures, block), [...blocks, block]);
   });
+  fixtureBlocks.set(test, blocks);
   return test;
 }
+const rootTest = createTest();
 export const test = createTest();
 export default test;
+
+export function mergeTests(...tests) {
+  if (!tests.length) return rootTest;
+  let fixtures = new Map();
+  const blocks = [];
+  const seen = new Set();
+  for (const source of tests) {
+    const sourceBlocks = fixtureBlocks.get(source);
+    if (!sourceBlocks) {
+      throw new Error('mergeTests() accepts "test" functions as parameters.\nDid you mean to call test.extend() with fixtures instead?');
+    }
+    const added = sourceBlocks.filter(block => !seen.has(block.definitions));
+    for (const block of added) {
+      fixtures = appendFixtures(fixtures, block);
+      blocks.push(block);
+      seen.add(block.definitions);
+    }
+  }
+  return createTest(fixtures, blocks);
+}
 
 async function collect(files, rootDir) {
   if (collected) throw new Error('The lightweight runner supports one run per process; start a new process to run again');
@@ -1189,15 +1226,18 @@ export const chromium = {
     if (typeof endpoint !== 'string') ({ wsEndpoint: endpoint, ...options } = endpoint);
     if (!endpoint) throw new Error('options.wsEndpoint is required');
     const { exposeNetwork, headers, launchOptions, slowMo, timeout } = options;
-    if (exposeNetwork) throw new Error('chromium.connect() does not support exposeNetwork in bloodwright');
+    if (exposeNetwork !== undefined && (typeof exposeNetwork !== 'string' || /[^\t\x20-\x7e]/.test(exposeNetwork))) {
+      throw new TypeError('exposeNetwork: expected a network rule string');
+    }
     const client = await openConnection(endpoint, {
       timeout,
       headers: {
         'x-playwright-browser': 'chromium',
+        ...exposeNetwork && { 'x-playwright-proxy': exposeNetwork },
         ...launchOptions && { 'x-playwright-launch-options': asciiJson(launchOptions) },
         ...headers,
       },
-      adaptTransport: playwrightServerTransport,
+      adaptTransport: (transport, signal) => playwrightServerTransport(transport, exposeNetwork, signal),
     }, 'The endpoint did not respond as a browser server');
     return attachedBrowser(client, { launched: defined({ slowMo, remote: true }) });
   },
@@ -1254,7 +1294,8 @@ async function openConnection(endpoint, options, silent) {
   let probing = false;
   const abort = () => { void client.close(); };
   try {
-    client = await openOutside({ cdpUrl: endpoint, timeout: baseTimeout && Math.max(baseTimeout, timeout), headers: options.headers, adaptTransport: options.adaptTransport }, signal);
+    const adaptTransport = options.adaptTransport && (transport => options.adaptTransport(transport, signal));
+    client = await openOutside({ cdpUrl: endpoint, timeout: baseTimeout && Math.max(baseTimeout, timeout), headers: options.headers, adaptTransport }, signal);
     signal.throwIfAborted();
     signal.addEventListener('abort', abort, { once: true });
     probing = true;

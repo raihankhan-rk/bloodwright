@@ -163,7 +163,11 @@ export async function inspectAcrossFrames(page, args, { returnByValue = true, us
       }
       if (frameMeta) frameMeta = { ...frameMeta, offsetX, offsetY };
     }
-    const payload = { ...frameArgs, engineCount: args.engineCount, ...(frameMeta && { frame: frameMeta }) };
+    const payload = { ...frameArgs, engineCount: args.engineCount, ...(frameMeta && { frame: frameMeta }),
+      ...(frameArgs.operation === 'aria-snapshot' && {
+        value: { ...frameArgs.value, refPrefix: page.ariaRefPrefix(frameCtx.frameId), frameId: frameCtx.frameId },
+      }),
+    };
     const [root] = payload.selectors;
     const element = root?.kind === 'element' ? root : undefined;
     const contextId = element ? undefined : await resolveContextId(frameCtx, mainWorld || !byValue);
@@ -292,10 +296,21 @@ export async function inspectAcrossFrames(page, args, { returnByValue = true, us
   /** Follows the first frame of each segment. */
   async function enter(frame, segments, oopifs) {
     for (const segment of segments) {
+      frame = await jumpToRefFrame(frame, segment, oopifs);
       if (!frame) return;
       [frame] = await stepIntoFrames(frame, segment, oopifs);
     }
     return frame;
+  }
+
+  async function jumpToRefFrame(frame, segment, oopifs) {
+    const ref = segment[0]?.part?.name === 'aria-ref' && segment[0].part.body;
+    const match = ref && /^f(\d+)e\d+$/.exec(ref);
+    if (!match) return frame;
+    const referenced = page.ariaRefFrame(Number(match[1]));
+    if (!referenced) throw new Error('Invalid frame in aria-ref selector "' + segment[0].query + '"');
+    if (referenced.id === frame?.frameId) return frame;
+    return enter(top, splitFrameSegments(referenced.path()).slice(0, -1), oopifs);
   }
 
   async function withFramesBelow(frame, oopifs, hosts = anyHost) {
@@ -324,9 +339,9 @@ export async function inspectAcrossFrames(page, args, { returnByValue = true, us
 
   const { selectors, operation, ...extraArgs } = args;
   const nothing = () => !returnByValue && operation === 'elements' ? emptyElementsObject(page) : emptyResult(operation, returnByValue);
+  const top = { sessionId: undefined, frameId: page.sessionInfo().frameId, isSessionMainFrame: true, frame: null, ancestors: [] };
   try {
     const oopifs = await page.oopifSessions();
-    const top = { sessionId: undefined, frameId: page.sessionInfo().frameId, isSessionMainFrame: true, frame: null, ancestors: [] };
     const any = selectors.findIndex(({ kind }) => kind === 'anyFrame');
     const segments = splitFrameSegments(selectors.slice(any + 1));
     const tail = segments.pop();
@@ -339,6 +354,7 @@ export async function inspectAcrossFrames(page, args, { returnByValue = true, us
       const found = start && await anyFrame(start, scope, segments, tail, oopifs);
       if (found) ({ frame, selectors: last } = found);
     }
+    if (frame) frame = await jumpToRefFrame(frame, last, oopifs);
     if (!frame) return tail[0]?.kind === 'element' ? staleElement(operation, { ...extraArgs, selectors: tail }) : nothing();
     try { return await evalInspect(frame, { ...extraArgs, selectors: last, operation }); }
     catch (error) {

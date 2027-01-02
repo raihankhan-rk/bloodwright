@@ -7,7 +7,7 @@ import * as directAlias from 'bloodwright-core/direct';
 import { createMcpServer, startMcpServer, type McpOptions } from 'bloodwright-core/mcp';
 import { findNativeBinary, getNativePlatform, NATIVE_PLATFORMS, spawnNativeBinary } from 'bloodwright-core/native';
 import { BrowserPool, reapZombieProfiles, type BrowserLeaseIds, type BrowserPoolOptions, type PoolStatus } from 'bloodwright-core/pool';
-import { defineConfig, expect as fastExpect, mergeExpects, request as runnerRequest, runTests, test as fastTest, type APIRequestContext, type Clock, type Page, type Response, type StorageState, type TestInfo } from 'bloodwright-core/runner';
+import { defineConfig, expect as fastExpect, mergeExpects, mergeTests, request as runnerRequest, runTests, test as fastTest, type APIRequestContext, type Clock, type Page, type Response, type StorageState, type TestInfo } from 'bloodwright-core/runner';
 import { chromium as runnerChromium, devices as runnerDevices, type APIResponse, type AttachedBrowser, type DeviceDescriptor, type FrameLocator, type RouteFetchOptions, type RouteFulfillOptions } from 'bloodwright-core/runner';
 import { ActionError, SessionManager, type ActionStatus, type SessionSnapshot } from 'bloodwright-core/session';
 import { diffSnapshots, formatAriaTree, parseRef } from 'bloodwright-core/snapshot';
@@ -144,6 +144,11 @@ export async function checkDevTools(manager: SessionManager): Promise<number> {
 
 export async function checkRunner(paths: string[]): Promise<number> {
   return (await runTests(paths, { workers: '50%', headless: true, config: 'playwright.config.ts', project: ['chrome'] })).failed;
+}
+
+export async function checkRunnerConnect(endpoint: string) {
+  await (await runnerChromium.connect(endpoint, { exposeNetwork: '*' })).close();
+  await (await runnerChromium.connect({ wsEndpoint: endpoint, exposeNetwork: '<loopback>' })).close();
 }
 
 const desktop: DeviceDescriptor = runnerDevices['Desktop Chrome'];
@@ -343,6 +348,20 @@ const extended = fastTest.extend<{ cart: number[]; splash: boolean }, { worker: 
   splash: [false, { option: true }],
 });
 extended.use({ splash: true });
+const labelsTest = fastTest.extend<{ label: string }>({ label: 'cart' });
+const merged = mergeTests(extended, labelsTest);
+merged.use({ splash: true });
+merged.beforeEach(({ cart, label, worker, page }) => {
+  const items: number[] = cart;
+  const index: number = worker;
+  const title: string = label;
+  const mergedPage: Page = page;
+  void [items, index, title, mergedPage];
+  // @ts-expect-error Merging tests does not add arbitrary fixtures.
+  worker.toUpperCase();
+});
+mergeTests(extended)('one source', ({ cart }) => { cart.push(1); });
+mergeTests()('no sources', ({}) => {});
 fastTest('details', { tag: '@a', annotation: { type: 'issue' }, lock: 'db' }, () => {
   fastTest.slow();
   fastTest.fixme(fastTest.info().retry > 0, 'flaky');
@@ -360,6 +379,14 @@ extended('page shorthand types', async ({ page }) => {
   await page.click('button', { timeout: 100 });
   const value: string = await page.inputValue('input', { timeout: 100 });
   await page.press('input', value);
+});
+fastTest('ARIA snapshot types', async ({ page }) => {
+  const text: string = await page.ariaSnapshot();
+  const [node] = await page.ariaSnapshotJSON({ mode: 'ai', depth: 2, boxes: true });
+  const locator = page.getByRef(node.ref ?? '');
+  const target: string = await locator.ariaSnapshot({ timeout: 100, signal: new AbortController().signal });
+  const role: string = (await locator.ariaSnapshotJSON({ mode: 'default' }))[0].role;
+  void [text, target, role];
 });
 fastTest('context settings and page event types', async ({ page, context, isMobile, browserName }) => {
   const mobile: boolean = isMobile;

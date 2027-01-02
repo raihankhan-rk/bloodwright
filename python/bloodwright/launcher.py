@@ -119,6 +119,16 @@ def discover_browser(
     raise FileNotFoundError("No supported browser found; install one or set BLOODWRIGHT_BROWSER_PATH")
 
 
+def chromium_by_default(
+    engine: Engine | None, executable_path: str | os.PathLike | None, env: Mapping[str, str] | None,
+) -> Engine:
+    """Code written for Playwright expects Chromium, so `auto`, which prefers Blood Browser, is not its default."""
+    if engine is not None:
+        return engine
+    named = executable_path is not None or "BLOODWRIGHT_BROWSER_PATH" in {**os.environ, **(env or {})}
+    return "auto" if named else "chromium"
+
+
 def _opens_page(arg: str) -> bool:
     if arg.startswith(("--app=", "-app=")):
         return True

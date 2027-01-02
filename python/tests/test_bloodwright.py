@@ -17,7 +17,7 @@ from bloodwright import CDPClient, CDPError, connect_direct, launch_direct
 from bloodwright.async_api import async_playwright
 from bloodwright.cdp import _WebSocket, _websocket_url
 from bloodwright.launcher import (
-    _spawn, _stderr_endpoint, discover_browser, launch_args, launch_browser, pipe_launch_options,
+    _spawn, _stderr_endpoint, chromium_by_default, discover_browser, launch_args, launch_browser, pipe_launch_options,
 )
 from bloodwright.sync_api import sync_playwright
 
@@ -102,6 +102,14 @@ class LauncherTests(unittest.TestCase):
                 discover_browser(env={"PATH": os.path.relpath(directory)})
             with self.assertRaisesRegex(ValueError, "Unknown browser engine"):
                 discover_browser(engine="unknown")
+
+    def test_playwright_api_defaults_to_chromium_unless_blood_browser_is_named(self):
+        with patch.dict(os.environ, clear=True):
+            self.assertEqual(chromium_by_default(None, None, None), "chromium")
+            self.assertEqual(chromium_by_default("blood", None, None), "blood")
+            self.assertEqual(chromium_by_default("auto", None, None), "auto")
+            self.assertEqual(chromium_by_default(None, "blood-browser", None), "auto")
+            self.assertEqual(chromium_by_default(None, None, {"BLOODWRIGHT_BROWSER_PATH": "blood-browser"}), "auto")
 
     @unittest.skipUnless(os.name == "posix", "Blood Browser home discovery is POSIX-only")
     def test_discovery_finds_home_blood_browser_without_a_path_override(self):

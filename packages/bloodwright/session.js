@@ -557,7 +557,7 @@ export class SessionManager {
         return { browser: context.browser(), context, remove };
       }
     }
-    return { browser: await withBloodwright(playwright.chromium).launch(options) };
+    return { browser: await withBloodwright(playwright.chromium).launch({ ...options, engine: options.engine ?? 'auto' }) };
   }
 
   // Identifies launch options that would start the same browser.

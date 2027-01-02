@@ -29,7 +29,7 @@ the Chrome sandbox cannot run.
 ## Native CLI client
 
 `driver/install.sh` builds the binary and links it as `~/.local/bin/bloodwright`.
-The npm package bundles it for Linux x64/arm64 (glibc 2.36+) and macOS arm64 (macOS
+The npm package bundles it for Linux x64/arm64 (glibc 2.34+) and macOS arm64 (macOS
 15+). The PyPI distribution provides platform wheels on those same platforms, and
 a universal wheel without a native binary elsewhere. Neither package needs a Blood
 toolchain at runtime.

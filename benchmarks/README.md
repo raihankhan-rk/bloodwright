@@ -45,7 +45,8 @@ show a smaller ratio.
 | Node direct session vs. `playwright-core` | 8 | 1,522 → 682 ms | 2.23× | 2,043 → 1,112 MiB | 1.84× | 1,070 → 535 ms | 2.00× | 1,268 → 674 MiB | 1.88× |
 
 - **Use the rows without the wait for speed claims.** Playwright MCP waits 500 ms after each action by default, in case the
-  page reacts. `--timeout-settle 0` turns that off. The default rows mostly measure this wait.
+  page reacts. `--timeout-settle 0` turns that off. It is about one second of
+  each default Playwright time.
 - **Loss against our own direct path:** for 15 tasks in one Node process, the native driver was slower per command than the
   direct session: 620 ms against 541 ms on full Chrome, 507 ms against 459 ms on the shell.
 - **Older claim:** the prototype's 2.60× and 2.11× at eight agents compared native MCP with the driver that Playwright's

@@ -1197,6 +1197,7 @@ async function inspect({ selectors, operation, value, remaining, previous, motio
     }
     return res;
   };
+  const start = box();
   const animBefore = hasAnim(el);
   const treeMotion = probeTreeMotion(el);
   const canFastClick = !frame && view === window && (operation === 'click' || operation === 'check')
@@ -1208,13 +1209,24 @@ async function inspect({ selectors, operation, value, remaining, previous, motio
       timing.cancelAnimationFrame(frame);
       resolve();
     }, Math.max(0, remaining));
+    const settle = (before, after) => {
+      timing.clearTimeout(timer);
+      resolve(sameBox(before, after) ? after : undefined);
+    };
     let frame = internalRaf(() => {
       const first = box();
-      frame = internalRaf(() => {
-        timing.clearTimeout(timer);
-        const second = box();
-        resolve(sameBox(first, second) ? second : undefined);
-      });
+      frame = internalRaf(() => settle(first, box()));
+      if (!canFastClick || !sameBox(start, first)) return;
+      // The second frame is not needed on a page with nothing pending that could move the element. Resize and
+      // intersection observers run last in a frame, so this one tells when the page's own have run.
+      new IntersectionObserver((_, observer) => {
+        observer.disconnect();
+        internalSt(() => {
+          if (!sameBox(first, box()) || hasAnim(el) || probeTreeMotion(el) !== 1) return;
+          timing.cancelAnimationFrame(frame);
+          settle(start, first);
+        }, 0);
+      }).observe(el);
     });
   });
   return finishStability(stable, canFastClick && hoverSafe, hoverGuardRejected);

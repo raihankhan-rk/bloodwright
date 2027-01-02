@@ -1844,3 +1844,84 @@ test('clicks targets that hover styles, observers, or transitions move, without 
   const { stdout } = await run(path, '--workers', '1', '--executable-path', executablePath);
   assert.match(stdout, /5 passed, 0 failed, 0 skipped/);
 });
+
+test('a click takes one frame on a quiet page and two while the page can still move', live, async t => {
+  const { path, root } = await spec(t, `
+    import assert from 'node:assert/strict';
+    import { test } from '@playwright/test';
+    const url = new URL('./fixture.html', import.meta.url).href;
+
+    test('frames', async ({ page }) => {
+      await page.goto(url);
+      const target = page.locator('#target');
+      const medianClick = async () => {
+        const times = [];
+        for (let i = 0; i < 21; i++) {
+          const start = performance.now();
+          await target.click();
+          times.push(performance.now() - start);
+        }
+        return times.sort((a, b) => a - b)[10];
+      };
+      await page.waitForTimeout(100);
+      const quiet = await medianClick();
+      await page.evaluate(() => { setInterval(() => {}, 200); });
+      const busy = await medianClick();
+      assert.ok(quiet < busy * 0.75, quiet + ' ms on a quiet page, ' + busy + ' ms on a busy one');
+      assert.equal(await page.evaluate('window.hits'), 42);
+    });
+
+    for (const name of ['ResizeObserver', 'IntersectionObserver']) test(name, async ({ page }) => {
+      await page.goto(url);
+      await page.evaluate(name => {
+        const side = document.querySelector('#side'), target = document.querySelector('#target');
+        new window[name](() => { target.style.top = side.offsetHeight > 10 ? '200px' : '300px'; }).observe(side);
+      }, name);
+      await page.waitForTimeout(100);
+      for (let i = 0; i < 10; i++) {
+        await page.evaluate(i => {
+          Object.assign(document.querySelector('#side').style, i % 2 ? { height: '10px', marginLeft: 0 } : { height: '60px', marginLeft: '-9000px' });
+        }, i);
+        await page.locator('#target').click();
+      }
+      assert.deepEqual(await page.evaluate(() => [window.hits, window.misses]), [10, 0]);
+    });
+
+    test('smooth scroll', async ({ page }) => {
+      await page.goto(url);
+      await page.waitForTimeout(100);
+      for (const top of [150, 0, 150]) {
+        await page.evaluate(top => window.scrollTo({ top, behavior: 'smooth' }), top);
+        await page.locator('#target').click();
+      }
+      assert.deepEqual(await page.evaluate(() => [window.hits, window.misses]), [3, 0]);
+    });
+  `);
+  await writeFile(join(root, 'fixture.html'), `<!doctype html>
+    <body style="height:4000px"><div id="side" style="height:10px"></div>
+    <button id="target" style="position:absolute;top:300px;height:20px">Target</button>
+    <script>
+      window.hits = window.misses = 0;
+      document.addEventListener('click', event => { if (event.target.id === 'target') hits++; else misses++; });
+    </script>`);
+  const { stdout } = await run(path, '--workers', '1', '--executable-path', executablePath);
+  assert.match(stdout, /4 passed, 0 failed, 0 skipped/);
+});
+
+test('the test command and its workers keep compiled code between runs', async t => {
+  const { path, root } = await spec(t, `
+    import { test } from '@playwright/test';
+    import { getCompileCacheDir } from 'node:module';
+    test.describe.configure({ mode: 'parallel' });
+    for (const name of ['first', 'second']) test(name, () => { console.log('cache: ' + getCompileCacheDir()); });
+  `);
+  // Node puts its default cache in the temporary folder.
+  const env = { ...process.env, TMPDIR: root, TEMP: root, TMP: root };
+  for (const name of ['NODE_V8_COVERAGE', 'NODE_COMPILE_CACHE', 'NODE_DISABLE_COMPILE_CACHE']) delete env[name];
+  const { stdout } = await exec(process.execPath, [cli, 'test', path, '--workers', '2'], { timeout: 20_000, env });
+  const directory = join(root, 'node-compile-cache');
+  const lines = stdout.match(/cache: .*/g);
+  assert.equal(lines?.length, 2);
+  for (const line of lines) assert.ok(line.startsWith('cache: ' + directory), line);
+  assert.ok((await readdir(directory, { recursive: true })).length > 20);
+});

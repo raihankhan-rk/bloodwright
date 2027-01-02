@@ -78,7 +78,6 @@ That is 2.2x faster and 2.8x less memory than stock. Only trivial pages and 8 cl
 
 - **Chrome is most of the memory.** With the engine, 164 of 204 MiB is the browser. A client that used zero bytes would improve the total by 1.25x at most. Further memory gains come only from fewer browser processes, the shell, or releasing page memory.
 - **Navigation is the browser's.** `goto` costs the same on every arm. Suites dominated by page loads and server waits gain little, as the real-suite table shows.
-- **A click waits on the browser's input pipeline.** About 26 ms of the engine's click is not client work.
 - **3x or more is not supported by any measurement here** for a single process. The shared browser reaches 2.8x memory only with many clients.
 
 ## Ranked proposals
@@ -128,6 +127,8 @@ Calling `module.enableCompileCache()` first in each entry point cut import time 
 
 - **Gain:** 16 to 70 ms per process. **Risk:** very low.
 
+`bloodwright test` and its workers now do this. See [Startup and click time in the runner](#startup-and-click-time-in-the-runner).
+
 ### 7. Release page memory on reuse
 
 Earlier real-suite work found that collecting garbage when a page is reused, with the shell and one browser, reached up to 1.99x less peak memory than Playwright on full Chrome, and that Bloodwright loses memory on the Mermaid suites without it. Not re-measured here.
@@ -140,6 +141,24 @@ Earlier real-suite work found that collecting garbage when a page is reused, wit
 ## What can be claimed if 1, 2 and 6 ship
 
 For scripts: about 2x faster start-to-finish on short runs and about 1.5x less memory, measured against Playwright's default shell. For suites under `bloodwright test`: none to about 1.8x, depending on how much of the suite is browser work. For many parallel clients with a shared browser: up to about 2.8x less memory. None of these is a universal number, and the parity gate in proposal 1 decides whether any of it can be the default.
+
+## Startup and click time in the runner
+
+Medians on the machine above with `chrome-headless-shell`, arm order shuffled. Startup is the whole command from a warm cache.
+
+| Change | Before | After | Outcome |
+|---|---:|---:|---|
+| One frame instead of two for a click on a quiet page | 33.3 ms | 16.7 ms per click | Shipped |
+| Compile cache, and a `test` command that loads only the runner: 1 file, 1 worker | 338 ms | 316 ms | Shipped |
+| The same, 3 files, 3 workers | 512 ms | 452 ms | Shipped |
+| `--disable-frame-rate-limit`, two frames | 33.3 ms | 18.2 ms per click | Rejected |
+| esbuild bundle on top of the cache, 3 workers | 452 ms | 461 ms | Rejected |
+| `Runtime.runIfWaitingForDebugger` in the page setup batch | 18.8 ms | 18.6 ms per page | Rejected |
+
+- **Clicks.** Chrome handles the three mouse events in about 2 ms. The rest was the runner comparing the element's box over two frames, not the input pipeline, as an earlier version of this document said. When the page has no pending timer, frame, scroll or moving animation before and after one frame, and the box is unchanged once resize and intersection observers have run, the click no longer waits for the second frame.
+- **Frame-rate flag.** Any page with an animation then uses about two CPU cores instead of less than 0.1 (shell and full Chrome, CSS and canvas), which would slow every other worker.
+- **Bundle.** It saves 4 ms with one worker and nothing with three, and would need a build step for the published package.
+- **Page setup.** It already sends its commands in one batch. Most of the time is Chrome starting a renderer.
 
 ## Reproduce
 

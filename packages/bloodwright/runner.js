@@ -1967,6 +1967,7 @@ const builtInCalls = { browser: 'Launch browser', context: 'Create context', req
 const builtInStep = name => ({ title: 'Fixture "' + name + '"', category: 'fixture' });
 
 const workerFlag = '--bloodwright-test-worker';
+const workerFile = fileURLToPath(new URL('./runner-worker-process.js', import.meta.url));
 
 async function workerExitedWithin(child, timeout) {
   if (!child.pid || child.exitCode !== null || child.signalCode !== null) return true;
@@ -1982,7 +1983,7 @@ async function workerExitedWithin(child, timeout) {
 /** Starts a worker process. `env` is the environment it inherited. */
 function forkWorker() {
   const env = { ...process.env };
-  const child = fork(fileURLToPath(import.meta.url), [workerFlag], { execArgv: [], env });
+  const child = fork(workerFile, [workerFlag], { execArgv: [], env });
   // An early spawn failure also fails the first send.
   child.on('error', () => {});
   return { child, env };
@@ -2536,4 +2537,4 @@ async function run(paths, { config: configPath, list = false, lastFailed, lastFa
 }
 
 provideTestPackage(testPackage);
-if (process.send && process.argv[2] === workerFlag && process.argv[1] === fileURLToPath(import.meta.url)) void workerMain();
+if (process.send && process.argv[2] === workerFlag && process.argv[1] === workerFile) void workerMain();

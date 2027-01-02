@@ -1,5 +1,66 @@
 # Benchmarks
 
+## Commit `70c0ada` against Playwright `1.66.1`
+
+One 8-CPU Linux machine, Node `24.22.3`, Chrome for Testing `156.0.8078.47` and its headless shell, which is Playwright's
+default. Both tools always ran on the same browser. Cells are medians of five rounds in random order after one discarded
+warmup, as Playwright → Bloodwright. Ratios are Playwright divided by Bloodwright, so below 1× Bloodwright is worse.
+Memory is the peak PSS of the whole process tree, including Chrome. Time and memory come from separate runs.
+
+### Real suites
+
+Path: `bloodwright test`, two workers, no retries. This path does not use the native driver. No run failed.
+
+| Suite (tests) | Time, full Chrome | | Memory, full Chrome | | Time, headless shell | | Memory, headless shell | |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Playwright TodoMVC (24) | 5.03 → 2.17 s | 2.32× | 885 → 626 MiB | 1.41× | 3.71 → 1.97 s | 1.88× | 697 → 531 MiB | 1.31× |
+| SvelteKit hash routing (13) | 6.78 → 4.71 s | 1.44× | 1,163 → 832 MiB | 1.40× | 5.86 → 4.64 s | 1.26× | 1,000 → 828 MiB | 1.21× |
+| SvelteKit adapter-node (20) | 5.11 → 3.44 s | 1.49× | 767 → 722 MiB | 1.06× | 4.68 → 3.18 s | 1.47× | 770 → 722 MiB | 1.07× |
+| Mermaid JSON-fold (6) | 5.04 → 3.72 s | 1.36× | 1,628 → 1,616 MiB | 1.01× | 4.63 → 3.85 s | 1.20× | 1,444 → 1,454 MiB | 0.99× |
+| Mermaid full DOM (63) | 28.65 → 24.06 s | 1.19× | 1,894 → 2,335 MiB | 0.81× | 27.61 → 23.11 s | 1.19× | 1,672 → 2,147 MiB | 0.78× |
+| Astro Alpine (3) | 6.86 → 5.26 s | 1.30× | 1,495 → 1,221 MiB | 1.22× | 5.84 → 5.60 s | 1.04× | 1,323 → 1,116 MiB | 1.19× |
+
+- **Losses:** Mermaid full DOM uses about a quarter more memory. Mermaid JSON-fold uses the same memory.
+- **Astro Alpine:** the time ranges overlap on both browsers, so treat its speed as no difference.
+
+### Parallel agents
+
+Each agent starts its own process and browser, opens a local page, fills a field, clicks, reads the result, takes a
+snapshot, and closes. Time covers all of that for all agents together, so startup dominates it. Longer sessions will
+show a smaller ratio.
+
+| Path | Agents | Time, full Chrome | | Memory, full Chrome | | Time, headless shell | | Memory, headless shell | |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Native MCP vs. Playwright MCP | 1 | 1,938 → 257 ms | 7.54× | 381 → 183 MiB | 2.09× | 1,747 → 133 ms | 13.10× | 313 → 164 MiB | 1.91× |
+| Native MCP vs. Playwright MCP | 4 | 2,225 → 339 ms | 6.57× | 1,243 → 537 MiB | 2.32× | 1,891 → 176 ms | 10.77× | 843 → 314 MiB | 2.68× |
+| Native MCP vs. Playwright MCP | 8 | 3,009 → 611 ms | 4.92× | 2,328 → 947 MiB | 2.46× | 2,340 → 277 ms | 8.44× | 1,551 → 504 MiB | 3.08× |
+| Native MCP vs. Playwright MCP without its wait | 1 | 903 → 257 ms | 3.51× | 383 → 183 MiB | 2.09× | 743 → 133 ms | 5.57× | 313 → 164 MiB | 1.91× |
+| Native MCP vs. Playwright MCP without its wait | 4 | 1,187 → 339 ms | 3.50× | 1,242 → 537 MiB | 2.31× | 901 → 176 ms | 5.13× | 844 → 314 MiB | 2.69× |
+| Native MCP vs. Playwright MCP without its wait | 8 | 2,000 → 611 ms | 3.27× | 2,326 → 947 MiB | 2.46× | 1,263 → 277 ms | 4.56× | 1,548 → 504 MiB | 3.07× |
+| Node native driver vs. `playwright-core` | 1 | 627 → 264 ms | 2.37× | 339 → 211 MiB | 1.61× | 506 → 201 ms | 2.52× | 269 → 195 MiB | 1.38× |
+| Node native driver vs. `playwright-core` | 4 | 962 → 408 ms | 2.36× | 1,098 → 629 MiB | 1.74× | 719 → 232 ms | 3.10× | 693 → 409 MiB | 1.69× |
+| Node native driver vs. `playwright-core` | 8 | 1,522 → 624 ms | 2.44× | 2,043 → 1,106 MiB | 1.85× | 1,070 → 440 ms | 2.43× | 1,268 → 668 MiB | 1.90× |
+| Node direct session vs. `playwright-core` | 1 | 627 → 309 ms | 2.03× | 339 → 210 MiB | 1.61× | 506 → 211 ms | 2.40× | 269 → 194 MiB | 1.39× |
+| Node direct session vs. `playwright-core` | 4 | 962 → 443 ms | 2.17× | 1,098 → 632 MiB | 1.74× | 719 → 271 ms | 2.65× | 693 → 412 MiB | 1.68× |
+| Node direct session vs. `playwright-core` | 8 | 1,522 → 682 ms | 2.23× | 2,043 → 1,112 MiB | 1.84× | 1,070 → 535 ms | 2.00× | 1,268 → 674 MiB | 1.88× |
+
+- **Use the rows without the wait for speed claims.** Playwright MCP waits 500 ms after each action by default, in case the
+  page reacts. `--timeout-settle 0` turns that off. The default rows mostly measure this wait.
+- **Loss against our own direct path:** for 15 tasks in one Node process, the native driver was slower per command than the
+  direct session: 620 ms against 541 ms on full Chrome, 507 ms against 459 ms on the shell.
+- **Older claim:** the prototype's 2.60× and 2.11× at eight agents compared native MCP with the driver that Playwright's
+  Python client starts. The same comparison now gives 2.68× and 2.16× on full Chrome. Those are different
+  kinds of client, so the MCP rows above are the fairer comparison.
+
+[Raw results](main-vs-playwright-results.json) include every round and the browser hashes. The harness commits in it change
+only `benchmarks/`. To reproduce, set up the suites and build the native driver, then run:
+
+```sh
+node benchmarks/real-suites.mjs --root /path/to/suites --browser /path/to/chrome --shell /path/to/chrome-headless-shell --memory
+node benchmarks/native-driver-bench.mjs --chrome /path/to/browser --output memory.json
+node benchmarks/native-driver-bench.mjs --chrome /path/to/browser --no-memory --output time.json
+```
+
 ## Playwright's default headless shell and full Chrome
 
 Playwright runs headless Chromium tests on `chrome-headless-shell` by default, a smaller build than full Chrome.

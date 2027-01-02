@@ -12,8 +12,8 @@ import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { processChildren } from './memory.mjs';
 
-/** @typedef {'stock' | 'direct' | 'native'} Arm */
-/** @typedef {'suite' | 'agents' | 'drivers'} Workload */
+/** @typedef {'stock' | 'stock-no-settle' | 'direct' | 'native'} Arm */
+/** @typedef {'suite' | 'agents' | 'drivers' | 'mcp'} Workload */
 /** @typedef {{ arm: Arm, chrome: string, base: string, suite: boolean, agent: number }} WorkerConfig */
 /** @typedef {{ totalPssMiB: number, nonChromePssMiB: number }} Pss */
 /** @typedef {Pss & { elapsedMs: number, chromeProcesses: number, measuredPids: number[] }} Sample */
@@ -31,13 +31,17 @@ import { processChildren } from './memory.mjs';
 /** @typedef {{ goto(url: string, options: { waitUntil: 'load' }): Promise<unknown>, locator(selector: string): { fill(value: string): Promise<unknown>, click(): Promise<unknown> }, evaluate(source: string): Promise<unknown>, setViewportSize(size: { width: number, height: number }): Promise<unknown>, send(method: 'Accessibility.getFullAXTree'): Promise<{nodes: unknown[]}>, close(): Promise<void> }} DirectPage */
 
 // Linux + Python 3, installed package dependencies, Chrome and a built native driver.
-// Run: node benchmarks/native-driver-bench.mjs [--chrome PATH] [--native PATH] [--output PATH]
+// Run: node benchmarks/native-driver-bench.mjs [--chrome PATH] [--native PATH] [--output PATH] [--no-memory]
+// Sampling memory costs CPU, and more of it for arms with more processes. --no-memory times without it.
 const file = fileURLToPath(import.meta.url);
 const repo = fileURLToPath(new URL('../', import.meta.url));
 const pkg = join(repo, 'packages/bloodwright');
 const require = createRequire(join(pkg, 'package.json'));
 /** @type {Arm[]} */
-const arms = ['stock', 'direct', 'native'];
+const arms = ['stock', 'stock-no-settle', 'direct', 'native'];
+// Playwright MCP waits 500 ms after each action by default, so MCP also runs without that wait.
+/** @param {Workload} workload */
+const armsFor = workload => arms.filter(arm => workload === 'mcp' || arm !== 'stock-no-settle');
 const sampleDelayMs = 30;
 const timeout = 60_000;
 const { values: options } = parseArgs({ options: {
@@ -46,6 +50,7 @@ const { values: options } = parseArgs({ options: {
   output: { type: 'string' },
   seed: { type: 'string', default: '7321' },
   smoke: { type: 'boolean' },
+  'no-memory': { type: 'boolean' },
   worker: { type: 'string' },
 } });
 const native = resolve(options.native);
@@ -156,12 +161,13 @@ function sampler(start) {
   const samples = [];
   let stopped = false;
   async function take() {
+    if (options['no-memory']) return;
     const sample = await memory(start);
     samples.push(sample);
     return sample;
   }
   const loop = (async () => {
-    while (!stopped) {
+    while (!stopped && !options['no-memory']) {
       await take();
       if (!stopped) await delay(sampleDelayMs);
     }
@@ -308,8 +314,12 @@ function nodeAgent(config) {
 
 /** @param {Arm} arm @param {string} chrome @returns {StandaloneAgent} */
 function mcpAgent(arm, chrome) {
+  const stock = arm === 'stock' || arm === 'stock-no-settle';
   const child = spawn(arm === 'native' ? native : process.execPath,
-    arm === 'native' ? ['mcp', '--native', '--engine', 'chromium'] : [join(pkg, 'cli.js'), 'mcp', '--engine', 'chromium'], {
+    arm === 'native' ? ['mcp', '--native', '--engine', 'chromium']
+      : stock ? [join(pkg, 'node_modules/playwright/cli.js'), 'mcp', '--headless', '--isolated', '--executable-path', chrome,
+        ...(arm === 'stock-no-settle' ? ['--timeout-settle', '0'] : [])]
+        : [join(pkg, 'cli.js'), 'mcp', '--no-native', '--engine', 'chromium'], {
       env: { ...process.env, BLOODWRIGHT_BROWSER_PATH: chrome, BLOODWRIGHT_DRIVER: 'direct' },
       stdio: ['pipe', 'pipe', 'inherit'],
     });
@@ -365,10 +375,12 @@ function mcpAgent(arm, chrome) {
       child.stdin.write('{"jsonrpc":"2.0","method":"notifications/initialized"}\n');
     }),
     async run(url, item) {
-      await tool('open', { url });
-      await tool('fill', { target: '#task', value: item });
+      await tool(stock ? 'navigate' : 'open', { url });
+      await tool(stock ? 'type' : 'fill', { target: '#task', [stock ? 'text' : 'value']: item });
       await tool('click', { target: '#add' });
-      assert((await tool('text', { target: '#summary' })).includes('3 tasks'));
+      const summary = stock ? await tool('evaluate', { function: "() => document.querySelector('#summary').textContent" })
+        : await tool('text', { target: '#summary' });
+      assert(summary.includes('3 tasks'));
       assert((await tool('snapshot', {})).includes(item), 'Task missing from MCP snapshot');
     },
     closeBrowser: () => tool('close', {}),
@@ -436,9 +448,9 @@ async function runTrial({ workload, n, arm, chrome, base, stockStart }) {
   let excludedMs = 0;
   let phaseStart = 0;
   try {
-    if (workload === 'drivers') {
+    if (workload === 'drivers' || workload === 'mcp') {
       const drivers = Array.from({ length: n }, () => {
-        const agent = arm === 'stock' ? stockDriver(chrome, stockStart) : mcpAgent(arm, chrome);
+        const agent = arm === 'stock' && workload === 'drivers' ? stockDriver(chrome, stockStart) : mcpAgent(arm, chrome);
         agents.push(agent);
         return agent;
       });
@@ -484,6 +496,7 @@ async function runTrial({ workload, n, arm, chrome, base, stockStart }) {
     }
   }
   if (idleSamples && n > 8) return { readyMs, driverPssMiB: peaks(idleSamples).nonChromePssMiB, idleSamples };
+  if (options['no-memory']) return { wallMs, commandMs, readyMs };
   assert(samples.some(sample => sample.chromeProcesses > 0), 'Missing browser PSS samples');
   /** @type {Trial} */
   const result = { wallMs, ...peaks(samples), samples };
@@ -532,6 +545,8 @@ function printTables(results) {
     agents: [['wallMs', 'Wall ms'], ['totalPssMiB', 'Total PSS MiB'], ['nonChromePssMiB', 'Non-Chrome PSS MiB']],
     drivers: [['readyMs', 'Ready ms'], ['driverPssMiB', 'Driver-only PSS MiB'], ['wallMs', 'Wall ms'],
       ['totalPssMiB', 'Total PSS MiB'], ['nonChromePssMiB', 'Non-Chrome PSS MiB']],
+    mcp: [['readyMs', 'Ready ms'], ['driverPssMiB', 'Server-only PSS MiB'], ['wallMs', 'Wall ms'],
+      ['totalPssMiB', 'Total PSS MiB'], ['nonChromePssMiB', 'Non-Chrome PSS MiB']],
   };
   for (const [workload, columns] of Object.entries(fields)) {
     console.log('\n' + workload + ': medians (stock / arm ratio)');
@@ -569,15 +584,16 @@ async function main() {
   const base = 'http://127.0.0.1:' + address.port;
   const rows = [];
   /** @type {[Workload, number][]} */
-  const plan = options.smoke ? [['suite', 1], ['agents', 1], ['drivers', 1], ['drivers', 16]] : [
+  const plan = options.smoke ? [['suite', 1], ['agents', 1], ['drivers', 1], ['drivers', 16], ['mcp', 1]] : [
     ['suite', 1], ['agents', 1], ['agents', 4], ['agents', 8],
     ['drivers', 1], ['drivers', 4], ['drivers', 8], ['drivers', 16],
+    ['mcp', 1], ['mcp', 4], ['mcp', 8],
   ];
   try {
     for (const [workload, n] of plan) {
-      const rounds = options.smoke ? 1 : n >= 8 ? 3 : 5;
+      const rounds = options.smoke ? 1 : 5;
       for (let round = options.smoke ? 1 : 0; round <= rounds; round++) {
-        for (const arm of shuffled(arms, random)) {
+        for (const arm of shuffled(armsFor(workload), random)) {
           const result = await runTrial({ workload, n, arm, chrome, base, stockStart })
             .catch(error => { throw new Error(`${workload} N=${n} ${arm} round=${round}`, { cause: error }); });
           rows.push({ workload, n, arm, round, warmup: round === 0, ...result });
@@ -595,7 +611,7 @@ async function main() {
     host: { node: process.version, kernel: release(), cpus: availableParallelism(), ramMiB: Math.round(totalmem() / 2 ** 20) },
     chrome, chromeVersion, playwright: require('playwright-core/package.json').version,
     revision: execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repo, encoding: 'utf8' }).trim(),
-    native, seed, sampleDelayMs, smoke: options.smoke ?? false, rows, results,
+    native, seed, sampleDelayMs, smoke: options.smoke ?? false, sampledMemory: !options['no-memory'], rows, results,
   };
   const output = options.output ?? (options.smoke ? undefined : join(repo, 'benchmarks/native-driver-results.json'));
   if (output) await writeFile(output, JSON.stringify(report, null, 2) + '\n');

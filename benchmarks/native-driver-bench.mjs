@@ -31,7 +31,8 @@ import { processChildren } from './memory.mjs';
 /** @typedef {{ goto(url: string, options: { waitUntil: 'load' }): Promise<unknown>, locator(selector: string): { fill(value: string): Promise<unknown>, click(): Promise<unknown> }, evaluate(source: string): Promise<unknown>, setViewportSize(size: { width: number, height: number }): Promise<unknown>, send(method: 'Accessibility.getFullAXTree'): Promise<{nodes: unknown[]}>, close(): Promise<void> }} DirectPage */
 
 // Linux + Python 3, installed package dependencies, Chrome and a built native driver.
-// Run: node benchmarks/native-driver-bench.mjs [--chrome PATH] [--native PATH] [--output PATH]
+// Run: node benchmarks/native-driver-bench.mjs [--chrome PATH] [--native PATH] [--output PATH] [--no-memory]
+// Sampling memory costs CPU, and more of it for arms with more processes. --no-memory times without it.
 const file = fileURLToPath(import.meta.url);
 const repo = fileURLToPath(new URL('../', import.meta.url));
 const pkg = join(repo, 'packages/bloodwright');
@@ -49,6 +50,7 @@ const { values: options } = parseArgs({ options: {
   output: { type: 'string' },
   seed: { type: 'string', default: '7321' },
   smoke: { type: 'boolean' },
+  'no-memory': { type: 'boolean' },
   worker: { type: 'string' },
 } });
 const native = resolve(options.native);
@@ -159,12 +161,13 @@ function sampler(start) {
   const samples = [];
   let stopped = false;
   async function take() {
+    if (options['no-memory']) return;
     const sample = await memory(start);
     samples.push(sample);
     return sample;
   }
   const loop = (async () => {
-    while (!stopped) {
+    while (!stopped && !options['no-memory']) {
       await take();
       if (!stopped) await delay(sampleDelayMs);
     }
@@ -493,6 +496,7 @@ async function runTrial({ workload, n, arm, chrome, base, stockStart }) {
     }
   }
   if (idleSamples && n > 8) return { readyMs, driverPssMiB: peaks(idleSamples).nonChromePssMiB, idleSamples };
+  if (options['no-memory']) return { wallMs, commandMs, readyMs };
   assert(samples.some(sample => sample.chromeProcesses > 0), 'Missing browser PSS samples');
   /** @type {Trial} */
   const result = { wallMs, ...peaks(samples), samples };
@@ -607,7 +611,7 @@ async function main() {
     host: { node: process.version, kernel: release(), cpus: availableParallelism(), ramMiB: Math.round(totalmem() / 2 ** 20) },
     chrome, chromeVersion, playwright: require('playwright-core/package.json').version,
     revision: execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repo, encoding: 'utf8' }).trim(),
-    native, seed, sampleDelayMs, smoke: options.smoke ?? false, rows, results,
+    native, seed, sampleDelayMs, smoke: options.smoke ?? false, sampledMemory: !options['no-memory'], rows, results,
   };
   const output = options.output ?? (options.smoke ? undefined : join(repo, 'benchmarks/native-driver-results.json'));
   if (output) await writeFile(output, JSON.stringify(report, null, 2) + '\n');

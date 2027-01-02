@@ -1,5 +1,6 @@
 (export).errors
 (export).mergeExpects
+(export).mergeTests
 (export).request
 (export).selectors
 APIRequest.newContext
@@ -156,6 +157,7 @@ BrowserServer.event:close
 BrowserServer.kill
 BrowserServer.process
 BrowserServer.wsEndpoint
+BrowserType.connect
 BrowserType.connectOverCDP
 BrowserType.executablePath
 BrowserType.launch
@@ -453,6 +455,8 @@ Locator.all
 Locator.allInnerTexts
 Locator.allTextContents
 Locator.and
+Locator.ariaSnapshot
+Locator.ariaSnapshotJSON
 Locator.blur
 Locator.boundingBox
 Locator.check
@@ -562,6 +566,8 @@ Page.addInitScript
 Page.addLocatorHandler
 Page.addScriptTag
 Page.addStyleTag
+Page.ariaSnapshot
+Page.ariaSnapshotJSON
 Page.bringToFront
 Page.cancelPickLocator
 Page.check
@@ -609,6 +615,7 @@ Page.getAttribute
 Page.getByAltText
 Page.getByLabel
 Page.getByPlaceholder
+Page.getByRef
 Page.getByRole
 Page.getByTestId
 Page.getByText

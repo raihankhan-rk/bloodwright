@@ -1,8 +1,8 @@
 # Playwright API coverage
 
-This measures `bloodwright test`, the standalone runner that works without Playwright, on `main` at commit `f4b2987` against Playwright `1.66.1`. `main` can have runner APIs that the latest npm release lacks. It does not measure the `bloodwright-core/compat` and `bloodwright-core/test` adapters, which run on an installed Playwright.
+This measures `bloodwright test`, the standalone runner that works without Playwright, on `main` at commit `2531dea` against Playwright `1.66.1`. `main` can have runner APIs that the latest npm release lacks. It does not measure the `bloodwright-core/compat` and `bloodwright-core/test` adapters, which run on an installed Playwright.
 
-**Of 1,010 public APIs and behaviors checked, Bloodwright supports 997, partly supports 2, and lacks 11.**
+**Of 1,010 public APIs and behaviors checked, Bloodwright supports 1004, partly supports 1, and lacks 5.**
 
 On Playwright's own page tests, run at commit dfdecc9, 512 of the 2,440 that pass on stock Playwright pass on Bloodwright (21%).
 
@@ -12,16 +12,16 @@ On Playwright's own page tests, run at commit dfdecc9, 512 of the 2,440 that pas
 
 | Area | Supported | Partial | Missing | Total |
 |---|---:|---:|---:|---:|
-| Locators and selectors | 108 | 0 | 2 | 110 |
-| Page and page objects | 198 | 0 | 3 | 201 |
+| Locators and selectors | 110 | 0 | 0 | 110 |
+| Page and page objects | 201 | 0 | 0 | 201 |
 | Frames and handles | 105 | 0 | 0 | 105 |
 | Network and API requests | 101 | 0 | 0 | 101 |
-| Context, browser, launch | 161 | 1 | 5 | 167 |
+| Context, browser, launch | 163 | 0 | 4 | 167 |
 | Assertions | 81 | 0 | 0 | 81 |
 | Test declarations, testInfo, fixtures | 77 | 0 | 0 | 77 |
 | Config, projects, use options, loading | 109 | 1 | 1 | 111 |
 | CLI and reporters | 57 | 0 | 0 | 57 |
-| **Total** | **997** | **2** | **11** | **1010** |
+| **Total** | **1004** | **1** | **5** | **1010** |
 
 <!-- counts:end -->
 
@@ -135,27 +135,24 @@ The [page-tests](page-tests) directory holds the scripts for the cross-check abo
 
 <!-- apis:start -->
 
-### Missing (11)
+### Missing (5)
 
-- **Locator:** `ariaSnapshot`, `ariaSnapshotJSON`
-- **Page:** `getByRef`, `ariaSnapshot`, `ariaSnapshotJSON`
-- **(export):** `firefox`, `webkit`, `_electron`, `_android`, `mergeTests`
+- **(export):** `firefox`, `webkit`, `_electron`, `_android`
 - **UseOption:** `browserName`
 
-### Partial (2)
+### Partial (1)
 
 | API | Failed checks |
 |---|---|
-| `BrowserType.connect` | exposeNetwork |
 | `UseOption.reuseContext` | carries-permissions-offline-and-headers |
 
-### Supported (997)
+### Supported (1004)
 
-- **Locator:** `click`, `dblclick`, `hover`, `tap`, `check`, `uncheck`, `setChecked`, `fill`, `focus`, `press`, `type`, `selectOption`, `setInputFiles`, `dispatchEvent`, `getAttribute`, `innerHTML`, `innerText`, `textContent`, `inputValue`, `isChecked`, `isDisabled`, `isEditable`, `isEnabled`, `isHidden`, `isVisible`, `screenshot`, `boundingBox`, `scrollIntoViewIfNeeded`, `selectText`, `page`, `count`, `all`, `allInnerTexts`, `allTextContents`, `first`, `last`, `nth`, `and`, `or`, `filter`, `locator`, `within`, `visible`, `normalize`, `describe`, `description`, `toString`, `blur`, `clear`, `pressSequentially`, `dragTo`, `drop`, `elementHandle`, `elementHandles`, `evaluate`, `evaluateAll`, `evaluateHandle`, `waitForFunction`, `highlight`, `hideHighlight`, `waitFor`, `contentFrame`, `frameLocator`, `getByAltText`, `getByLabel`, `getByPlaceholder`, `getByTitle`, `getByText`, `getByTestId`, `getByRole`
+- **Locator:** `click`, `dblclick`, `hover`, `tap`, `check`, `uncheck`, `setChecked`, `fill`, `focus`, `press`, `type`, `selectOption`, `setInputFiles`, `dispatchEvent`, `getAttribute`, `innerHTML`, `innerText`, `textContent`, `inputValue`, `isChecked`, `isDisabled`, `isEditable`, `isEnabled`, `isHidden`, `isVisible`, `screenshot`, `boundingBox`, `scrollIntoViewIfNeeded`, `selectText`, `page`, `count`, `all`, `allInnerTexts`, `allTextContents`, `first`, `last`, `nth`, `and`, `or`, `filter`, `locator`, `within`, `visible`, `normalize`, `describe`, `description`, `toString`, `blur`, `clear`, `pressSequentially`, `dragTo`, `drop`, `elementHandle`, `elementHandles`, `evaluate`, `evaluateAll`, `evaluateHandle`, `waitForFunction`, `highlight`, `hideHighlight`, `waitFor`, `ariaSnapshot`, `ariaSnapshotJSON`, `contentFrame`, `frameLocator`, `getByAltText`, `getByLabel`, `getByPlaceholder`, `getByTitle`, `getByText`, `getByTestId`, `getByRole`
 - **FrameLocator:** `getByAltText`, `getByLabel`, `getByPlaceholder`, `getByTitle`, `getByText`, `getByTestId`, `getByRole`, `frameLocator`, `locator`, `first`, `last`, `nth`, `owner`
 - **SelectorEngine:** `css`, `css-has-text`, `css-text`, `css-text-is`, `css-visible`, `css-has`, `css-is`, `css-nth-match`, `css-right-of`, `xpath`, `xpath-prefix`, `text`, `text-quoted`, `chained`, `nth=`, `visible=`, `id=`, `data-testid=`, `role=`, `role-pressed`, `comma`, `star`, `internal-has`
 - **Selectors:** `setTestIdAttribute`, `register`
-- **Page:** `click`, `dblclick`, `hover`, `tap`, `check`, `uncheck`, `setChecked`, `fill`, `focus`, `press`, `type`, `selectOption`, `setInputFiles`, `dispatchEvent`, `getAttribute`, `innerHTML`, `innerText`, `textContent`, `inputValue`, `isChecked`, `isDisabled`, `isEditable`, `isEnabled`, `isHidden`, `isVisible`, `dragAndDrop`, `getByAltText`, `getByLabel`, `getByPlaceholder`, `getByTitle`, `getByText`, `getByTestId`, `getByRole`, `frameLocator`, `locator`, `goto`, `setContent`, `content`, `title`, `url`, `evaluate`, `evaluateHandle`, `addScriptTag`, `addStyleTag`, `waitForFunction`, `waitForLoadState`, `waitForURL`, `waitForNavigation`, `waitForSelector`, `waitForTimeout`, `$`, `$$`, `$eval`, `$$eval`, `goBack`, `goForward`, `reload`, `context`, `mainFrame`, `frames`, `frame`, `isClosed`, `close`, `opener`, `bringToFront`, `viewportSize`, `setViewportSize`, `emulateMedia`, `addInitScript`, `exposeFunction`, `exposeBinding`, `setDefaultTimeout`, `setDefaultNavigationTimeout`, `setExtraHTTPHeaders`, `screenshot`, `pdf`, `consoleMessages`, `clearConsoleMessages`, `pageErrors`, `clearPageErrors`, `requests`, `requestGC`, `workers`, `video`, `addLocatorHandler`, `removeLocatorHandler`, `waitForRequest`, `waitForResponse`, `waitForEvent`, `pause`, `event:close`, `event:console`, `event:crash`, `event:domcontentloaded`, `event:load`, `event:dialog`, `event:download`, `event:frameattached`, `event:framenavigated`, `event:framedetached`, `event:pageerror`, `event:popup`, `event:request`, `event:requestfinished`, `event:requestfailed`, `event:response`, `event:worker`, `event:websocket`, `event:filechooser`, `once`, `off`, `removeListener`, `removeAllListeners`, `[Symbol.asyncDispose]`, `request`, `route`, `unroute`, `unrouteAll`, `routeFromHAR`, `routeWebSocket`, `event:dialogclosed`, `cancelPickLocator`, `hideHighlight`, `pickLocator`
+- **Page:** `click`, `dblclick`, `hover`, `tap`, `check`, `uncheck`, `setChecked`, `fill`, `focus`, `press`, `type`, `selectOption`, `setInputFiles`, `dispatchEvent`, `getAttribute`, `innerHTML`, `innerText`, `textContent`, `inputValue`, `isChecked`, `isDisabled`, `isEditable`, `isEnabled`, `isHidden`, `isVisible`, `dragAndDrop`, `getByAltText`, `getByLabel`, `getByPlaceholder`, `getByTitle`, `getByText`, `getByTestId`, `getByRole`, `frameLocator`, `locator`, `getByRef`, `goto`, `setContent`, `content`, `title`, `url`, `evaluate`, `evaluateHandle`, `addScriptTag`, `addStyleTag`, `waitForFunction`, `waitForLoadState`, `waitForURL`, `waitForNavigation`, `waitForSelector`, `waitForTimeout`, `$`, `$$`, `$eval`, `$$eval`, `goBack`, `goForward`, `reload`, `context`, `mainFrame`, `frames`, `frame`, `isClosed`, `close`, `opener`, `bringToFront`, `viewportSize`, `setViewportSize`, `emulateMedia`, `addInitScript`, `exposeFunction`, `exposeBinding`, `setDefaultTimeout`, `setDefaultNavigationTimeout`, `setExtraHTTPHeaders`, `screenshot`, `pdf`, `ariaSnapshot`, `ariaSnapshotJSON`, `consoleMessages`, `clearConsoleMessages`, `pageErrors`, `clearPageErrors`, `requests`, `requestGC`, `workers`, `video`, `addLocatorHandler`, `removeLocatorHandler`, `waitForRequest`, `waitForResponse`, `waitForEvent`, `pause`, `event:close`, `event:console`, `event:crash`, `event:domcontentloaded`, `event:load`, `event:dialog`, `event:download`, `event:frameattached`, `event:framenavigated`, `event:framedetached`, `event:pageerror`, `event:popup`, `event:request`, `event:requestfinished`, `event:requestfailed`, `event:response`, `event:worker`, `event:websocket`, `event:filechooser`, `once`, `off`, `removeListener`, `removeAllListeners`, `[Symbol.asyncDispose]`, `request`, `route`, `unroute`, `unrouteAll`, `routeFromHAR`, `routeWebSocket`, `event:dialogclosed`, `cancelPickLocator`, `hideHighlight`, `pickLocator`
 - **Keyboard:** `press`, `type`, `insertText`, `down`, `up`
 - **Mouse:** `click`, `dblclick`, `move`, `down`, `up`, `wheel`
 - **Touchscreen:** `tap`
@@ -188,9 +185,9 @@ The [page-tests](page-tests) directory holds the scripts for the cross-check abo
 - **DeviceDescriptor:** `spread`
 - **devices:** `catalog`
 - **Browser:** `newContext`, `newPage`, `contexts`, `isConnected`, `version`, `browserType`, `newBrowserCDPSession`, `event:context`, `startTracing`, `stopTracing`, `close`, `event:disconnected`, `removeAllListeners`, `bind`, `unbind`, `[Symbol.asyncDispose]`
-- **BrowserType:** `launch`, `launchPersistentContext`, `launchServer`, `connectOverCDP`, `name`, `executablePath`
+- **BrowserType:** `launch`, `launchPersistentContext`, `launchServer`, `connect`, `connectOverCDP`, `name`, `executablePath`
 - **LaunchOptions:** `args`, `headless`, `timeout`, `slowMo`, `chromiumSandbox`, `env`, `downloadsPath`, `ignoreDefaultArgs`, `channel`, `proxy`, `tracesDir`, `artifactsDir`, `handleSIGINT`, `handleSIGTERM`, `handleSIGHUP`, `logger`
-- **(export):** `request`, `selectors`, `errors`, `mergeExpects`
+- **(export):** `request`, `selectors`, `errors`, `mergeExpects`, `mergeTests`
 - **Tracing:** `start`, `stop`, `startChunk`, `stopChunk`, `group`, `groupEnd`, `startHar`, `stopHar`
 - **Credentials:** `install`, `create`, `get`, `delete`
 - **Debugger:** `pausedDetails`, `requestPause`, `resume`, `next`, `runTo`, `event:pausedstatechanged`

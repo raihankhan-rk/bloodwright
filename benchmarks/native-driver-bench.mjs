@@ -12,7 +12,7 @@ import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { processChildren } from './memory.mjs';
 
-/** @typedef {'stock' | 'direct' | 'native'} Arm */
+/** @typedef {'stock' | 'stock-no-settle' | 'direct' | 'native'} Arm */
 /** @typedef {'suite' | 'agents' | 'drivers' | 'mcp'} Workload */
 /** @typedef {{ arm: Arm, chrome: string, base: string, suite: boolean, agent: number }} WorkerConfig */
 /** @typedef {{ totalPssMiB: number, nonChromePssMiB: number }} Pss */
@@ -37,7 +37,10 @@ const repo = fileURLToPath(new URL('../', import.meta.url));
 const pkg = join(repo, 'packages/bloodwright');
 const require = createRequire(join(pkg, 'package.json'));
 /** @type {Arm[]} */
-const arms = ['stock', 'direct', 'native'];
+const arms = ['stock', 'stock-no-settle', 'direct', 'native'];
+// Playwright MCP waits 500 ms after each action by default, so MCP also runs without that wait.
+/** @param {Workload} workload */
+const armsFor = workload => arms.filter(arm => workload === 'mcp' || arm !== 'stock-no-settle');
 const sampleDelayMs = 30;
 const timeout = 60_000;
 const { values: options } = parseArgs({ options: {
@@ -308,10 +311,11 @@ function nodeAgent(config) {
 
 /** @param {Arm} arm @param {string} chrome @returns {StandaloneAgent} */
 function mcpAgent(arm, chrome) {
-  const stock = arm === 'stock';
+  const stock = arm === 'stock' || arm === 'stock-no-settle';
   const child = spawn(arm === 'native' ? native : process.execPath,
     arm === 'native' ? ['mcp', '--native', '--engine', 'chromium']
-      : stock ? [join(pkg, 'node_modules/playwright/cli.js'), 'mcp', '--headless', '--isolated', '--executable-path', chrome]
+      : stock ? [join(pkg, 'node_modules/playwright/cli.js'), 'mcp', '--headless', '--isolated', '--executable-path', chrome,
+        ...(arm === 'stock-no-settle' ? ['--timeout-settle', '0'] : [])]
         : [join(pkg, 'cli.js'), 'mcp', '--no-native', '--engine', 'chromium'], {
       env: { ...process.env, BLOODWRIGHT_BROWSER_PATH: chrome, BLOODWRIGHT_DRIVER: 'direct' },
       stdio: ['pipe', 'pipe', 'inherit'],
@@ -583,9 +587,9 @@ async function main() {
   ];
   try {
     for (const [workload, n] of plan) {
-      const rounds = options.smoke ? 1 : n >= 8 ? 3 : 5;
+      const rounds = options.smoke ? 1 : 5;
       for (let round = options.smoke ? 1 : 0; round <= rounds; round++) {
-        for (const arm of shuffled(arms, random)) {
+        for (const arm of shuffled(armsFor(workload), random)) {
           const result = await runTrial({ workload, n, arm, chrome, base, stockStart })
             .catch(error => { throw new Error(`${workload} N=${n} ${arm} round=${round}`, { cause: error }); });
           rows.push({ workload, n, arm, round, warmup: round === 0, ...result });

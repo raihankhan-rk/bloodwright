@@ -175,6 +175,7 @@ CLI.--grep
 CLI.--grep-invert
 CLI.--ignore-snapshots
 CLI.--last-failed
+CLI.--list
 CLI.--max-failures
 CLI.--no-deps
 CLI.--only-changed
@@ -797,6 +798,7 @@ TestConfig.outputDir
 TestConfig.preserveOutput
 TestConfig.quiet
 TestConfig.repeatEach
+TestConfig.reportSlowTests
 TestConfig.reporter
 TestConfig.respectGitIgnore
 TestConfig.retries

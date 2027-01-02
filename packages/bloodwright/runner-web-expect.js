@@ -6,7 +6,7 @@ import { debuggable, subtitle } from './runner-debugger.js';
 import { closedMessage } from './runner-events.js';
 import { getUtils } from './runner-expect-library.js';
 import { isTransientFrameError } from './runner-frames.js';
-import { callElement, contextLost, inspectorSource, Locator, Page, within } from './runner-page.js';
+import { callElement, contextLost, inspectorSource, Locator, Page, stylesApplied, within } from './runner-page.js';
 import { APIResponse } from './runner-request.js';
 import { roleUtils } from './runner-role-utils.js';
 import { defaultSnapshotFailure, matchScreenshot, readSnapshot, snapshotResult, snapshotTestInfo, writeSnapshot } from './runner-snapshots.js';
@@ -143,7 +143,10 @@ async function retry(state, receiver, matcherName, { timeout = state.timeout, si
         const result = await (limit === Infinity && !signal ? read() : within(read(), Math.min(limit, 2 ** 31 - 1), signal));
         if (!result) return finish({ timedOut: true });
         if (result.error) return finish({ errorMessage: 'Error: ' + result.error, received: undefined });
-        if (!result.missing && result.matches !== isNot) return { matches: !isNot };
+        if (!result.missing && result.matches !== isNot) {
+          if (result.stylesPending) await stylesApplied(receiver, deadline, signal);
+          return { matches: !isNot };
+        }
         last = result;
         if (result.line) lines.push('  locator resolved to ' + result.line);
         if (!result.missing && !Array.isArray(result.received)) lines.push(`  unexpected value "${result.received}"`);
@@ -174,7 +177,7 @@ async function readOne(receiver, value, compare = result => result.matches) {
   if (result.error) return result;
   if (result.count > 1) return { error: strictMessage(receiver, result) };
   if (!result.count) return { missing: true };
-  return { matches: result.received !== null && compare(result), received: result.received, line: result.preview,
+  return { matches: result.received !== null && compare(result), received: result.received, line: result.preview, stylesPending: result.stylesPending,
     ...(result.snapshot !== undefined ? { snapshot: result.snapshot } : {}) };
 }
 

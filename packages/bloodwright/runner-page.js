@@ -354,6 +354,17 @@ export async function poll(probe, timeout, message, signal, strict = false) {
   throw new TimeoutError(typeof message === 'function' ? message() : message);
 }
 
+/** Waits for the stylesheets that are loading around a visible element. It never fails: the element was already visible. */
+export async function stylesApplied(locator, deadline, signal) {
+  try {
+    for (let interval = 8; performance.now() < deadline; interval = Math.min(50, interval * 2)) {
+      await delay(Math.min(interval, deadline - performance.now()), undefined, { signal });
+      const state = await within(locator.inspect('state'), Math.min(1_000, deadline - performance.now()), signal);
+      if (!state?.stylesPending) return;
+    }
+  } catch { signal?.throwIfAborted(); }
+}
+
 const moduleStartLimit = 250;
 
 function whenModulesIdle(timeout) {
@@ -413,6 +424,18 @@ async function inspect({ selectors, operation, value, remaining, previous, motio
       || normalize(el.getAttribute('aria-label'));
   };
   const label = el => ariaLabel(el) || [...(el.labels ?? [])].map(labelText).join(' ');
+  // A stylesheet that a script added does not hold back rendering, so its element shows before it has its styles.
+  // Each stylesheet counts for a limited time, because one that was blocked can look the same as one that is loading.
+  function stylesPending(el) {
+    const seen = inspect.stylesheets ??= new WeakMap();
+    const now = new Event('now').timeStamp;
+    return [...new Set([el.ownerDocument, el.getRootNode()])].some(root => [...root.querySelectorAll('link[rel~=stylesheet i][href]')].some(link => {
+      if (link.sheet || link.disabled || link.relList.contains('alternate')) return false;
+      if (link.ownerDocument.defaultView.performance.getEntriesByName(link.href).length) return false;
+      if (!seen.has(link)) seen.set(link, now);
+      return now - seen.get(link) < 500;
+    }));
+  }
   // Content that the browser skips, as in a closed details element, can still have a size and visible styles.
   const skipped = el => !Element.prototype.checkVisibility.call(el);
   function visible(el) {
@@ -644,8 +667,9 @@ async function inspect({ selectors, operation, value, remaining, previous, motio
     if (!nodes.length) return { count: 0 };
     const needsRoles = Symbol('needs roles');
     try {
-      return readElement(nodes.length > 1 ? nodes : nodes[0], value,
+      const result = readElement(nodes.length > 1 ? nodes : nodes[0], value,
         { roles: roleRules ?? plainRoles(needsRoles), visible, textOf: assertionText });
+      return value.expression === 'visible' && result.matches ? { ...result, stylesPending: stylesPending(nodes[0]) } : result;
     } catch (error) {
       if (error !== needsRoles) throw error;
       return { needsRoles: true };
@@ -662,7 +686,10 @@ async function inspect({ selectors, operation, value, remaining, previous, motio
     state.info = snapshot.info;
     return { count: 1, ...rendered, baseURI: doc.baseURI, frameId: value.frameId };
   }
-  if (operation === 'state') return { count: nodes.length, visible: nodes.length === 1 && visible(nodes[0]) };
+  if (operation === 'state') {
+    const shown = nodes.length === 1 && visible(nodes[0]);
+    return { count: nodes.length, visible: shown, stylesPending: shown && stylesPending(nodes[0]) };
+  }
   if (operation === 'element') return nodes.length === 1 ? nodes[0] : nodes.length;
   if (operation === 'file-input') {
     if (nodes.length !== 1) return nodes.length;
@@ -3731,13 +3758,19 @@ export class Locator {
       visible: result => result.visible, hidden: result => !result.visible,
     };
     if (!Object.hasOwn(predicates, state)) throw new Error('Unknown locator state: ' + state);
-    await this.#step('waitFor', step => poll(
-      async remaining => {
-        if (this.#page.hasLocatorHandlers) await this.#page.runLocatorHandlers(remaining);
-        return predicates[state](this.#unique(await this.inspect('state'))) || undefined;
-      },
-      timeout, 'Timed out waiting for locator to be ' + state, step.signal,
-    ), { signal });
+    await this.#step('waitFor', async step => {
+      const ms = operationTimeout(timeout);
+      const deadline = ms ? performance.now() + ms : Infinity;
+      const result = await poll(
+        async remaining => {
+          if (this.#page.hasLocatorHandlers) await this.#page.runLocatorHandlers(remaining);
+          const found = this.#unique(await this.inspect('state'));
+          return predicates[state](found) ? found : undefined;
+        },
+        timeout, 'Timed out waiting for locator to be ' + state, step.signal,
+      );
+      if (state === 'visible' && result.stylesPending) await stylesApplied(this, deadline, step.signal);
+    }, { signal });
   }
 }
 

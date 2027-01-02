@@ -201,6 +201,10 @@ priv fn text_children(nodes: [Node], children: [Vec<u64>], node: u64) -> Option<
 priv struct Visit { node: u64, depth: u64 }
 
 priv fn format_tree(nodes: [Node], interactive: bool) -> Tree {
+    format_tree_with_root(nodes, interactive, false, .None)
+}
+
+priv fn format_tree_with_root(nodes: [Node], interactive: bool, aria: bool, root: Option<u64>) -> Tree {
     let index: Map<str, u64> = Map.new()
     for i in 0..nodes.len() { index.insert(nodes[i].id.clone(), i) }
     let children: Vec<Vec<u64>> = Vec.new()
@@ -234,7 +238,10 @@ priv fn format_tree(nodes: [Node], interactive: bool) -> Tree {
     let r = nodes.len()
     while r > 0u64 {
         r = r - 1u64
-        if !listed[r] { pending.push(Visit { node: r, depth: 0u64 }) }
+        if (root is .Some(_) && nodes[r].backend == root && nodes[r].session_id == "")
+            || (root is .None && !listed[r]) {
+            pending.push(Visit { node: r, depth: 0u64 })
+        }
     }
     while pending.len() > 0u64 {
         let .Ok(visit) = try pending.pop() else { break }
@@ -246,7 +253,7 @@ priv fn format_tree(nodes: [Node], interactive: bool) -> Tree {
         let actionable = interactive_role(role) || nodes[i].focusable
         let identifiable = actionable || role == "heading" || role == "img" || role == "cell"
         let referable = identifiable && nodes[i].backend is .Some(_)
-        let emit = !nodes[i].ignored && !structural(role) && (role != "generic" || name != "")
+        let emit = !nodes[i].ignored && !structural(role) && (role != "generic" || name != "") && (!aria || role != "RootWebArea")
             && (role != "StaticText" || visible(name)) && (!interactive || (actionable && referable))
 
         let inline = ""
@@ -272,21 +279,25 @@ priv fn format_tree(nodes: [Node], interactive: bool) -> Tree {
             total = total + 1u64
             let line = ""
             for _ in 0..visit.depth { line.push("  ") }
-            line.push("- $role")
+            let output_role = if aria && role == "StaticText" { "text:" } else { role.clone() }
+            line.push("- $output_role")
             if name != "" {
                 line.push(" ")
                 line.push(q(name))
             }
-            if referable {
+            if referable && !aria {
                 let backend = nodes[i].backend ?? 0u64
                 let number = refs.len() + 1u64
                 let ref = "e$number"
                 line.push(" [ref=$ref]")
                 refs.push(Ref { backend, ref: move ref, session_id: nodes[i].session_id.clone() })
             }
-            line.push(nodes[i].states)
+            if !aria { line.push(nodes[i].states) }
+            else {
+                for part in nodes[i].states.split(" [focused]") { line.push(part) }
+            }
             if nodes[i].value is .Some(value) {
-                line.push(" value=")
+                line.push(if aria { ": " } else { " value=" })
                 line.push(q(value))
             }
             if inline != "" {
@@ -539,6 +550,7 @@ priv struct Browser {
     url: str,
     frame: str,
     same_document: bool,
+    driver_response: Option<str>,
 }
 
 priv fn send_message(mut browser: Browser, method: str, params: str, session: str) -> Result<u64, str> {
@@ -610,6 +622,11 @@ priv fn detach_oopif(mut browser: Browser, session_id: str) {
 priv fn handle_event(mut browser: Browser, message: str) {
     let method = get_str(message, ["method"]) ?? ""
     let session = get_str(message, ["sessionId"]) ?? ""
+    if browser.driver_response is .Some(_) && session == browser.tab && method == "Network.responseReceived"
+        && get_str(message, ["params", "type"]) == .Some("Document")
+        && get_str(message, ["params", "frameId"]) == .Some(browser.frame.clone()) {
+        browser.driver_response = at(message, ["params"])
+    }
     if method == "Page.javascriptDialogOpening" {
         let _ = send_message(mut browser, "Page.handleJavaScriptDialog", "{\"accept\":false}", session)
     } else if session == browser.tab && method == "Page.frameNavigated" && at(message, ["params", "frame", "parentId"]) is .None {

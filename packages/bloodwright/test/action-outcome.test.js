@@ -141,7 +141,7 @@ test('CLI exposes action evidence in JSON and retry guidance in human output', l
 });
 
 for (const [label, command, args] of [
-  ['Node', process.execPath, [cli, 'mcp', '--engine', 'chromium']],
+  ['Node', process.execPath, [cli, 'mcp', '--no-native', '--engine', 'chromium']],
   ['native Blood', native, ['mcp', '--native', '--engine', 'chromium']],
 ]) {
   test(`${label} MCP reports completed, rejected and indeterminate actions`, {

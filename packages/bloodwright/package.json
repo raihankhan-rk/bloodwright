@@ -80,6 +80,10 @@
       "types": "./native.d.ts",
       "default": "./native.js"
     },
+    "./native-driver": {
+      "types": "./native-driver.d.ts",
+      "default": "./native-driver.js"
+    },
     "./package.json": "./package.json"
   },
   "files": [
@@ -192,6 +196,8 @@
     "mcp.d.ts",
     "native.js",
     "native.d.ts",
+    "native-driver.js",
+    "native-driver.d.ts",
     "native",
     "cli-test.js",
     "cli-timeout.js",

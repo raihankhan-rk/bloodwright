@@ -63,7 +63,7 @@ async function serve(t) {
 
 test('native MCP server answers like mcp.js', { skip }, async t => {
   const url = await serve(t);
-  const node = connect(t, process.execPath, [cli, 'mcp', '--engine', 'chromium']);
+  const node = connect(t, process.execPath, [cli, 'mcp', '--no-native', '--engine', 'chromium']);
   const server = connect(t, resolve(native), ['mcp', '--native']);
   for (const client of [node, server]) await client.request('initialize', { protocolVersion: '2025-11-25' });
   // Script stack positions depend on the sender's source layout.
@@ -441,7 +441,7 @@ test('native MCP DOMSnapshot fast path matches mcp.js on plain HTML and falls ba
   t.after(() => { httpServer.close(); httpServer.closeAllConnections(); });
   const url = `http://127.0.0.1:${httpServer.address().port}/`;
 
-  const node = connect(t, process.execPath, [cli, 'mcp', '--engine', 'chromium']);
+  const node = connect(t, process.execPath, [cli, 'mcp', '--no-native', '--engine', 'chromium']);
   const server = connect(t, resolve(native), ['mcp', '--native', '--warm', '--engine', 'chromium']);
   for (const client of [node, server]) await client.request('initialize', { protocolVersion: '2025-11-25' });
 

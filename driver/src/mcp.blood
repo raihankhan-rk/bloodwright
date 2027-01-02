@@ -532,7 +532,7 @@ priv fn capture_report(mut capture: Capture, console: bool, clear: bool) -> str 
     "{\"session\":\"default\",\"$field\":[$list],\"unsupported\":[$unsupported]}"
 }
 
-priv struct Oopif { session_id: str, target_id: str, parent_session_id: str }
+priv struct Oopif { session_id: str, target_id: str, parent_session_id: str, page_session: str }
 
 priv struct Browser {
     chrome: std.sys.IoChild,
@@ -551,6 +551,7 @@ priv struct Browser {
     frame: str,
     same_document: bool,
     driver_response: Option<str>,
+    driver: DriverState,
 }
 
 priv fn send_message(mut browser: Browser, method: str, params: str, session: str) -> Result<u64, str> {
@@ -604,8 +605,12 @@ priv fn has_oopif(browser: Browser, session_id: str) -> bool {
     false
 }
 
+priv fn page_has_oopifs(browser: Browser) -> bool {
+    for frame in browser.oopifs { if frame.page_session == browser.tab { return true } }
+    false
+}
+
 priv fn detach_oopif(mut browser: Browser, session_id: str) {
-    if !has_oopif(browser, session_id) { return }
     let removed: Set<str> = Set.new()
     let _ = removed.insert(session_id.clone())
     let kept: Vec<Oopif> = Vec.new()
@@ -619,9 +624,20 @@ priv fn detach_oopif(mut browser: Browser, session_id: str) {
     browser.oopifs = move kept
 }
 
+priv fn oopif_page(browser: Browser, session: str) -> Option<str> {
+    if session != "" && (session == browser.tab || driver_session(browser.driver, session) is .Some(_)) {
+        return .Some(session.clone())
+    }
+    for frame in browser.oopifs {
+        if frame.session_id == session { return .Some(frame.page_session.clone()) }
+    }
+    .None
+}
+
 priv fn handle_event(mut browser: Browser, message: str) {
     let method = get_str(message, ["method"]) ?? ""
     let session = get_str(message, ["sessionId"]) ?? ""
+    let page = driver_session(browser.driver, session)
     if browser.driver_response is .Some(_) && session == browser.tab && method == "Network.responseReceived"
         && get_str(message, ["params", "type"]) == .Some("Document")
         && get_str(message, ["params", "frameId"]) == .Some(browser.frame.clone()) {
@@ -629,29 +645,45 @@ priv fn handle_event(mut browser: Browser, message: str) {
     }
     if method == "Page.javascriptDialogOpening" {
         let _ = send_message(mut browser, "Page.handleJavaScriptDialog", "{\"accept\":false}", session)
-    } else if session == browser.tab && method == "Page.frameNavigated" && at(message, ["params", "frame", "parentId"]) is .None {
-        browser.frame = get_str(message, ["params", "frame", "id"]) ?? ""
+    } else if (session == browser.tab || page is .Some(_)) && method == "Page.frameNavigated" && at(message, ["params", "frame", "parentId"]) is .None {
+        let frame = get_str(message, ["params", "frame", "id"]) ?? ""
         let url = get_str(message, ["params", "frame", "url"]) ?? ""
         let fragment = get_str(message, ["params", "frame", "urlFragment"]) ?? ""
-        browser.url = "$url$fragment"
-        if get_str(message, ["params", "type"]) == .Some("BackForwardCacheRestore") { browser.same_document = true }
-    } else if session == browser.tab && method == "Page.navigatedWithinDocument" && get_str(message, ["params", "frameId"]) == .Some(browser.frame.clone()) {
-        browser.url = get_str(message, ["params", "url"]) ?? ""
-        browser.same_document = true
+        let address = "$url$fragment"
+        if page is .Some(i) {
+            browser.driver.pages[i].frame = frame.clone()
+            browser.driver.pages[i].url = address.clone()
+        }
+        if session == browser.tab {
+            browser.frame = move frame
+            browser.url = move address
+            if get_str(message, ["params", "type"]) == .Some("BackForwardCacheRestore") { browser.same_document = true }
+        }
+    } else if method == "Page.navigatedWithinDocument" {
+        let frame = get_str(message, ["params", "frameId"])
+        let address = get_str(message, ["params", "url"]) ?? ""
+        if page is .Some(i) && frame == .Some(browser.driver.pages[i].frame.clone()) {
+            browser.driver.pages[i].url = address.clone()
+        }
+        if session == browser.tab && frame == .Some(browser.frame.clone()) {
+            browser.url = move address
+            browser.same_document = true
+        }
     } else if session == browser.tab && method == "Page.lifecycleEvent" && get_str(message, ["params", "frameId"]) == .Some(browser.frame.clone()) && get_str(message, ["params", "name"]) == .Some("load") {
         browser.loads.push(get_str(message, ["params", "loaderId"]) ?? "")
     } else if method == "Target.attachedToTarget" && get_str(message, ["params", "targetInfo", "type"]) == .Some("iframe")
-        && (session == browser.tab || has_oopif(browser, session)) {
+        && oopif_page(browser, session) is .Some(root) {
         let child = get_str(message, ["params", "sessionId"]) ?? ""
         let target_id = get_str(message, ["params", "targetInfo", "targetId"]) ?? ""
         if child != "" && target_id != "" && !has_oopif(browser, child) {
             let _ = auto_attach(mut browser, child)
-            browser.oopifs.push(Oopif { session_id: move child, target_id: move target_id, parent_session_id: session.clone() })
+            browser.oopifs.push(Oopif {
+                session_id: move child, target_id: move target_id, parent_session_id: session.clone(), page_session: root.clone(),
+            })
         }
     } else if method == "Target.detachedFromTarget" {
         let detached = get_str(message, ["params", "sessionId"]) ?? ""
-        if detached == browser.tab { browser.oopifs = Vec.new() }
-        else { detach_oopif(mut browser, detached) }
+        if detached != "" { detach_oopif(mut browser, detached) }
     }
     if !browser.capture.enabled || session != browser.tab { return }
     if method == "Runtime.consoleAPICalled" || method == "Runtime.exceptionThrown" || method == "Log.entryAdded" {

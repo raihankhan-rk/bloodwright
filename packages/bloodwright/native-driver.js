@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
-import { findNativeBinary } from './native.js';
+import { discoverBrowser } from './launcher.js';
+import { findNativeBinary, supportsNativeBundle } from './native.js';
 
 class Driver {
   #child;
@@ -83,19 +84,20 @@ function navigationResponse(response) {
 function browserApi(driver) {
   let closed;
   return {
+    backend: 'native',
     async newContext() {
       if (closed) throw new Error('Browser is closed');
-      await driver.call('newContext');
+      const { contextId } = await driver.call('newContext');
       let contextClosed;
       return {
         async newPage() {
           if (closed || contextClosed) throw new Error('Context is closed');
-          await driver.call('newPage');
-          return pageApi(driver, () => closed || contextClosed);
+          const { pageId } = await driver.call('newPage', { contextId });
+          return pageApi(driver, pageId, () => closed || contextClosed);
         },
         async close() {
           if (closed) return;
-          return contextClosed ??= driver.call('closeContext').then(() => undefined);
+          return contextClosed ??= driver.call('closeContext', { contextId }).then(() => undefined);
         },
       };
     },
@@ -105,12 +107,12 @@ function browserApi(driver) {
   };
 }
 
-function pageApi(driver, contextClosed) {
+function pageApi(driver, pageId, contextClosed) {
   let address = 'about:blank';
   let closed;
   async function call(method, params) {
     if (closed || contextClosed()) throw new Error('Page is closed');
-    const { value, url } = await driver.call(method, params);
+    const { value, url } = await driver.call(method, { ...params, pageId });
     address = url;
     return value;
   }
@@ -147,18 +149,24 @@ function pageApi(driver, contextClosed) {
     },
     async close() {
       if (contextClosed()) return;
-      return closed ??= driver.call('closePage').then(() => undefined);
+      return closed ??= driver.call('closePage', { pageId }).then(() => undefined);
     },
   };
 }
 
 export const chromium = {
   async launch(options = {}) {
-    const { executablePath, chromiumSandbox, headless = true } = options;
-    if (!headless || Object.keys(options).some(key => !['executablePath', 'chromiumSandbox', 'headless'].includes(key)))
-      throw new Error('The native prototype supports headless Chromium with executablePath and chromiumSandbox');
-    const binary = findNativeBinary({ includeBundled: false });
-    if (!binary) throw new Error('Native prototype binary not found; build driver/build/bloodwright');
+    const { executablePath, chromiumSandbox = false, headless = true, native = true } = options;
+    if (Object.keys(options).some(key => !['executablePath', 'chromiumSandbox', 'headless', 'native'].includes(key)))
+      throw new Error('Unsupported browser launch options for bloodwright-core/native-driver');
+    const binary = headless && native && process.env.BLOODWRIGHT_NATIVE !== '0'
+      && findNativeBinary({ includeBundled: supportsNativeBundle() });
+    if (!binary) {
+      const { chromium: direct } = await import('./runner.js');
+      const resolved = await discoverBrowser({ engine: 'chromium', executablePath });
+      const browser = await direct.launch({ executablePath: resolved.executablePath, chromiumSandbox, headless });
+      return Object.assign(browser, { backend: 'direct' });
+    }
     const env = executablePath ? { ...process.env, BLOODWRIGHT_BROWSER_PATH: executablePath } : process.env;
     const driver = new Driver(binary, env);
     try {

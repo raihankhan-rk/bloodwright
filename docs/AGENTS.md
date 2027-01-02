@@ -76,7 +76,7 @@ The Node MCP server exposes `browser_run_trace_start` with `path` and optional `
 
 ## MCP server
 
-The server runs over stdio and needs Node.js 22.4+ and a CDP-compatible browser, but not Playwright. Use snapshot refs, CSS selectors, or `text=` selectors. Use `bloodwright-core` `0.1.0` or later. Add it to your MCP client:
+The server runs over stdio and needs a CDP-compatible browser, but not Playwright. The npm launcher needs Node.js 22.4+ and starts the native Blood server by default when available. Use snapshot refs or CSS selectors with either backend; use `--no-native` to select the Node server for `text=` selectors and other Node-only tools. Add it to your MCP client:
 
 ```json
 {

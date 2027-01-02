@@ -147,7 +147,8 @@ priv fn help_text() -> str {
         "  status | sessions | close",
         "  daemon start | stop | status",
         "  pool status | warm [count] | reap | drain",
-        "  mcp [--engine auto|blood|chromium] [--headed] [--cdp-url <url>] [--warm] [--native] [--profile <dir>]",
+        "  mcp [--engine auto|blood|chromium] [--headed] [--cdp-url <url>] [--warm] [--native|--no-native] [--profile <dir>]",
+        "       Native is the default when available and compatible with the requested flags.",
         "  test [paths[:line[:column]]...] [--config|-c PATH] [--project NAME...] [--workers|-j N|PERCENT] [--grep|-g PATTERN] [--grep-invert|-G PATTERN] [--durations]",
         "       [--browser NAME] [--executable-path PATH] [--headless|--headed] [--no-sandbox] [--share-browser] [--timeout MS] [--global-timeout MS]",
         "       [--retries N] [--repeat-each N] [--max-failures N|-x] [--fail-on-flaky-tests] [--forbid-only] [--pass-with-no-tests] [--list] [--no-deps] [--reporter NAME|PATH,...] [--add-reporter NAME|PATH,...]",
@@ -175,6 +176,9 @@ priv fn parse_native_mcp(args: [str]) -> Result<Option<NativeMcpArgs>, str> {
     let profile: Option<str> = .None
     for word in args { if word == "--native" { native = true } }
     if !native { return .Ok(.None) }
+    for word in args {
+        if word == "--no-native" { return .Err("Use either --native or --no-native, not both") }
+    }
     let i = 1u64
     while i < args.len() {
         let arg = args[i].clone()
@@ -237,7 +241,7 @@ pub fn main() -> u8
         }
         return serve_protocol(false, "chromium", .None, true)
     }
-    // Without --native, `mcp` goes to cli.js, which has every tool.
+    if verb == "mcp" && std.sys.Env.var("BLOODWRIGHT_NATIVE") == .Some("0") { return client(args) }
     match parse_native_mcp(args.clone()) {
         .Ok(.Some(opts)) => return serve(opts.warm, opts.engine, opts.profile)
         .Ok(.None) => {}
@@ -284,6 +288,8 @@ test "version endpoint requires a successful complete browser response" {
 test "parse_native_mcp accepts --native, --warm, and --engine" {
     assert parse_native_mcp(["mcp"]) is .Ok(.None)
     assert parse_native_mcp(["mcp", "--warm"]) is .Ok(.None)
+    assert parse_native_mcp(["mcp", "--no-native"]) is .Ok(.None)
+    assert parse_native_mcp(["mcp", "--native", "--no-native"]) is .Err("Use either --native or --no-native, not both")
     assert parse_native_mcp(["mcp", "--native", "--warm", "--engine", "chromium"]) is .Ok(.Some(_))
     assert parse_native_mcp(["mcp", "--native", "--engine=auto"]) is .Ok(.Some(_))
     assert parse_native_mcp(["mcp", "--profile", "profiles/sign-in", "--native"]) is .Ok(.Some(_))

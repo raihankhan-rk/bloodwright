@@ -2,6 +2,7 @@ import type { StdioOptions } from 'node:child_process';
 
 export const NATIVE_PLATFORMS: readonly ['linux-x64', 'linux-arm64', 'darwin-arm64'];
 export function getNativePlatform(platform?: string, arch?: string): string;
+export function supportsNativeBundle(): boolean;
 
 export interface NativeDiscoveryOptions {
   env?: NodeJS.ProcessEnv;

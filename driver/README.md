@@ -52,9 +52,10 @@ user. `open --profile <dir>` is forwarded to the Node CLI.
 
 `build/bloodwright mcp --native [--warm] [--profile <dir>] [--engine auto|blood|chromium]` serves MCP
 over stdio and drives the browser itself over `--remote-debugging-pipe`, without
-Node. With the npm CLI, run `bloodwright mcp --native` to use the bundled server;
-if it is unavailable, the CLI reports that on stderr and serves MCP over Node
-direct CDP. Plain `mcp` still runs `cli.js`. The browser comes from
+Node. The npm CLI uses the native server by default if a compatible binary is
+available. Otherwise it silently falls back to Node direct CDP (unless
+`--native` was explicit, in which case it reports the fallback). Use
+`--no-native` or `BLOODWRIGHT_NATIVE=0` to force the Node server. The browser comes from
 `BLOODWRIGHT_BROWSER_PATH` or PATH; explicit `--engine blood` searches PATH only for
 `blood-browser`. It runs headless with its sandbox on and gets
 a private temporary profile by default. Use `--profile <dir>` or the `browser_open`
@@ -95,10 +96,15 @@ does not run on Windows. Only Linux is tested.
 
 ## Capability boundaries
 
-The experimental `driver --native` stdio endpoint is used by
-`packages/bloodwright/native-driver.js`, an opt-in adapter with Playwright's
-method names for headless Chromium workflows. It does not replace the SDK or
-test runner. It supports one open context and page per browser, CSS selectors,
+The `bloodwright-core/native-driver` entry point exports `chromium` for
+agent workflows. `chromium.launch()` uses the native driver for headless
+Chromium when a compatible binary is available, and otherwise uses JS direct
+CDP. Set `BLOODWRIGHT_NATIVE=0` or pass `{ native: false }` to force direct CDP.
+`browser.backend` reports `'native'` or `'direct'`. This entry point does not
+replace the Playwright-compatible SDK or test runner.
+
+The native `driver --native` stdio endpoint supports multiple isolated contexts
+and pages per browser, CSS selectors,
 JSON-compatible evaluation, and `goto` with `waitUntil: 'load'`. The navigation
 response exposes status, URL, and headers, not the complete Playwright response
 interface. The locator's ARIA text is generated from the native Chromium
@@ -106,6 +112,11 @@ snapshot and can differ from Playwright's formatter; `page.url()` reflects
 navigation events processed during driver calls. The adapter defaults to
 Playwright's `chromiumSandbox: false`; pass `chromiumSandbox: true` to enable
 the sandbox.
+
+For direct JSON-RPC clients, `newContext` returns `{ contextId }` and
+`newPage` returns `{ pageId }`. Pass `contextId` to `newPage` and
+`closeContext`, and `pageId` to page methods including `closePage`.
+Omitting an ID selects the most recently created open context or page.
 
 Discovery needs environment/filesystem access; launch and teardown own the
 process handle and profile; the health check needs networking and a clock,

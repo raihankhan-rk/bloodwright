@@ -10,7 +10,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
 import { launchDirect } from './direct.js';
 import { shareBrowser, sharedBrowserClient } from './shared-browser.js';
-import { browserPath, operationTimeout, timeoutSignal } from './launcher.js';
+import { browserPath, chromiumByDefault, operationTimeout, timeoutSignal } from './launcher.js';
 import { disposable, exposeSource, installBinding } from './runner-bindings.js';
 import { devices } from './runner-devices.js';
 import { cookieFilter, filterCookies, fromProtocolCookie, toProtocolCookie } from './runner-cookies.js';
@@ -1169,7 +1169,7 @@ const launchOptionNames = new Set(['args', 'artifactsDir', 'channel', 'chromiumS
 
 export const chromium = {
   name: () => 'chromium',
-  executablePath: () => browserPath(attachments.getStore()?.launchDefaults?.() ?? {}),
+  executablePath: () => browserPath(chromiumByDefault(attachments.getStore()?.launchDefaults?.())),
   /** Launches another browser. Options left out come from `use.launchOptions`, as in Playwright Test. */
   async launch(options = {}) {
     if (options.userDataDir) {
@@ -1278,7 +1278,7 @@ async function launchClient(options, { profile, startupPage } = {}) {
   const signal = AbortSignal.any([runtime.getStore()?.signal, worker?.controller.signal].filter(Boolean));
   const launch = { ...launchSettings({ launchOptions: settings }), engine: settings.engine, headless: settings.headless, ...defined({ profile }) };
   if (startupPage) launch.args = [...launch.args ?? [], 'about:blank'];
-  return { client: logProtocol(await openOutside(launch, signal), settings.logger), settings };
+  return { client: logProtocol(await openOutside(chromiumByDefault(launch), signal), settings.logger), settings };
 }
 
 /** Opens a browser outside the running test or hook, because later events, such as popups, would stop with it. */
@@ -1424,7 +1424,7 @@ async function executeWorker(jobs, options, slot, shutdown, report, shared) {
       const launch = { ...browserOptions({ ...options, use: { channel, launchOptions } }), headless };
       const client = shared && target === configTarget
         ? Promise.resolve(sharedBrowserClient(launch.timeout))
-        : launchDirect(launch, shutdown.signal);
+        : launchDirect(chromiumByDefault(launch), shutdown.signal);
       browsers.set(target, launchOptions.logger ? client.then(client => logProtocol(client, launchOptions.logger)) : client);
     }
     return browsers.get(target);
@@ -2388,7 +2388,7 @@ async function runPhases({ resolved, overrides, known, suites, phases, options, 
   const shareFor = project => {
     if (!options.shareBrowser || config.workers === 1) return;
     if (!sharings.has(project)) {
-      const sharing = shareBrowser(browserOptions(workerOptions(options, resolved, project.index)), shutdown.signal);
+      const sharing = shareBrowser(chromiumByDefault(browserOptions(workerOptions(options, resolved, project.index))), shutdown.signal);
       shutdown.cleanups.push(sharing.close);
       sharings.set(project, sharing);
     }

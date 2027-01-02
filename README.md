@@ -4,7 +4,7 @@ A fast, low-resource Playwright alternative built for AI agents.
 
 ## Quickstart
 
-`bloodwright-core` pairs with [Blood Browser](https://github.com/context-dot-dev/blood-browser) by default through the optional npm dependency `@context-dot-dev/blood-browser`. If Blood Browser is unavailable, it looks for an installed Chrome or Chromium. Use `--engine chromium` to skip Blood Browser or set `BLOODWRIGHT_BROWSER_PATH` to select a specific executable.
+Code swapped over from Playwright runs Chromium by default: `bloodwright test`, `bloodwright-core/test`, `bloodwright-core/compat`, and Python's `bloodwright.sync_api` and `bloodwright.async_api` use Blood Browser only when you name it. The CLI, the MCP server, and the direct CDP APIs pair with [Blood Browser](https://github.com/context-dot-dev/blood-browser) by default through the optional npm dependency `@context-dot-dev/blood-browser`, and look for an installed Chrome or Chromium if it is unavailable; use `--engine chromium` to skip it. Set `BLOODWRIGHT_BROWSER_PATH` to select a specific executable anywhere.
 
 ### Node.js and TypeScript
 
@@ -91,7 +91,7 @@ Some gaps give no error. Read the [coverage report](evals/playwright-api/README.
 
 ## Benchmarks
 
-Six open-source suites, 2 workers, medians of five rounds. Each number is Playwright divided by Bloodwright: above 1 favors Bloodwright, below 1 favors Playwright. "Shell" is `chrome-headless-shell`, which Playwright uses by default for headless Chromium. Bloodwright does not select the shell by itself, so the last column of each group compares Playwright on the shell with Bloodwright on full Chrome. Blood Browser was not measured here.
+Six open-source suites, 2 workers, medians of five rounds. Each number is Playwright divided by Bloodwright: above 1 favors Bloodwright, below 1 favors Playwright. "Shell" is `chrome-headless-shell`, which Playwright uses by default for headless Chromium. The last column of each group compares Playwright on the shell with Bloodwright on full Chrome. Blood Browser was not measured here.
 
 | Suite (tests) | Time, both on shell | Time, both on full Chrome | Time, Playwright on shell vs. Bloodwright on full Chrome | Memory, both on shell | Memory, both on full Chrome | Memory, Playwright on shell vs. Bloodwright on full Chrome |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |

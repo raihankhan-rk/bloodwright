@@ -73,7 +73,7 @@ Java and .NET use the stock bindings: [attach](#attach-over-cdp) or [override th
 
 | Launch option (JS / Python) | What it does |
 | --- | --- |
-| `engine` | `auto` (default) looks for Blood Browser first, then Chrome, Chromium, Edge, or Brave on PATH. Set `blood` or `chromium` to restrict the search. |
+| `engine` | `chromium` (default): in JS, headless launches prefer `chrome-headless-shell` from Playwright's browser cache, then Chrome, Chromium, Edge, or Brave on PATH; Python searches PATH. Set `blood` to run Blood Browser, or `auto` to prefer it when it is installed. An `executablePath` / `executable_path` or `BLOODWRIGHT_BROWSER_PATH` that names Blood Browser also selects it. The direct CDP APIs, the CLI, and the MCP server default to `auto`. |
 | `executablePath` / `executable_path` | Select a binary explicitly. You can also set `BLOODWRIGHT_BROWSER_PATH`. |
 | `cdpUrl` / `cdp_url` | Attach instead of launching. Closing the connection doesn't shut down the remote browser. |
 | `lowMemory` / `low_memory` | Local Chromium-family launches default to low-memory flags. Set `lowMemory: false` / `low_memory=False` to opt out. |

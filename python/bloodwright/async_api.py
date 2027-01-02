@@ -5,7 +5,9 @@ from threading import Event
 from typing import TYPE_CHECKING
 
 from ._compat import hide_default_context, playwright_api
-from .launcher import BrowserProcess, Engine, discover_browser, launch_browser, opens_page, pipe_launch_options
+from .launcher import (
+    BrowserProcess, Engine, chromium_by_default, discover_browser, launch_browser, opens_page, pipe_launch_options,
+)
 
 if TYPE_CHECKING:
     from playwright.async_api import Browser, Playwright
@@ -54,7 +56,7 @@ class _PlaywrightContext:
 
         async def launch(
             *,
-            engine: Engine = "auto",
+            engine: Engine | None = None,
             executable_path: str | os.PathLike | None = None,
             cdp_url: str | None = None,
             headless: bool = True,
@@ -69,7 +71,8 @@ class _PlaywrightContext:
         ) -> "Browser":
             if cdp_url is not None:
                 return await connect(cdp_url, timeout=timeout, slow_mo=slow_mo, headers=headers)
-            executable_path, engine = discover_browser(engine=engine, executable_path=executable_path, env=env)
+            executable_path, engine = discover_browser(
+                engine=chromium_by_default(engine, executable_path, env), executable_path=executable_path, env=env)
             # A page opened by `args` lives in the default context, which only CDP attachment exposes.
             if engine == "chromium" and not opens_page(args):
                 return await native(**pipe_launch_options(

@@ -6,6 +6,7 @@ export interface ConnectOptions {
 }
 
 export interface LaunchOptions extends ConnectOptions {
+  /** 'auto' (default) prefers Blood Browser when it is installed. */
   engine?: 'auto' | 'blood' | 'chromium';
   executablePath?: string;
   cdpUrl?: string;

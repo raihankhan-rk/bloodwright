@@ -170,6 +170,18 @@ function sandboxRestricted() {
     || setting('user/max_user_namespaces') === '0';
 }
 
+const noBrowser = engine => new Error('No supported browser found; ' + (engine === 'blood' ? 'install Blood Browser'
+  : 'run `npx bloodwright install` for headless runs, install Chrome or Chromium,') + ' or set BLOODWRIGHT_BROWSER_PATH');
+
+/**
+ * Code written for Playwright expects Chromium, so its entry points skip Blood Browser, which `auto` prefers,
+ * unless the engine or an executable names it.
+ */
+export function chromiumByDefault(options = {}) {
+  const named = options.executablePath ?? { ...process.env, ...options.env }.BLOODWRIGHT_BROWSER_PATH;
+  return { ...options, engine: options.engine ?? (named === undefined ? 'chromium' : 'auto') };
+}
+
 const extensionSwitch = /^--(?:load-extension|disable-extensions-except)=/;
 
 /**
@@ -208,7 +220,7 @@ export async function discoverBrowser({
     }
     if (shell) return { executablePath: shell, engine: 'chromium' };
   }
-  throw new Error('No supported browser found; install one or set BLOODWRIGHT_BROWSER_PATH');
+  throw noBrowser(engine);
 }
 
 /** The full browser, which also runs headed, or the headless shell when that is all there is. Playwright's `executablePath()` is synchronous, so this search is too. */
@@ -224,7 +236,7 @@ export function browserPath({ engine = 'auto', executablePath, env = {} } = {}) 
   }
   const shell = given === undefined && engine !== 'blood' ? findHeadlessShell(searchEnv) : undefined;
   if (shell) return shell;
-  throw new Error('No supported browser found; install one or set BLOODWRIGHT_BROWSER_PATH');
+  throw noBrowser(engine);
 }
 
 function proxyArgs(proxy) {

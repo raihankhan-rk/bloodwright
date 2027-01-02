@@ -1,6 +1,6 @@
 import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
-import { browserEnvironment, discoverBrowser, launchArgs, launchBrowser, operationTimeout, opensPage } from './launcher.js';
+import { browserEnvironment, chromiumByDefault, discoverBrowser, launchArgs, launchBrowser, operationTimeout, opensPage } from './launcher.js';
 
 const supportedOptions = new Set([
   'engine', 'executablePath', 'channel', 'cdpUrl', 'headless', 'args', 'ignoreDefaultArgs', 'chromiumSandbox',
@@ -85,7 +85,7 @@ export async function launch(browserType, options = {}, { useProxy = () => undef
     return browser;
   };
   if (cdpUrl !== undefined) return connect(cdpUrl);
-  const { executablePath, engine } = await discoverBrowser(options);
+  const { executablePath, engine } = await discoverBrowser(chromiumByDefault(options));
   const { args, ignoreDefaultArgs } = options;
   // A startup page needs the browser's default context, which only CDP attachment exposes.
   const startupPage = opensPage(args) || ignoreDefaultArgs === true

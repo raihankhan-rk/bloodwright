@@ -65,7 +65,7 @@ node benchmarks/native-driver-bench.mjs --chrome /path/to/browser --no-memory --
 ## Playwright's default headless shell and full Chrome
 
 Playwright runs headless Chromium tests on `chrome-headless-shell` by default, a smaller build than full Chrome.
-Bloodwright does not select the shell by itself: without Blood Browser, it runs an installed Chrome or Chromium. This
+This
 section measures six open-source suites on both browsers, not on Blood Browser. Every other
 Chromium comparison on this page ran both tools on full Chrome. All six speedups below are smaller on the shell, so do
 not read the other sections as results against Playwright's default.
@@ -480,9 +480,8 @@ node benchmarks/suite.mjs --runs 5 --cwd /path/to/app \
 ```
 
 For the Bloodwright configurations, use a second checkout of the app with
-`@playwright/test` imports swapped for `bloodwright-core/test`, and pass
-`bloodwright: { engine: 'chromium' }` (or `executablePath`) in `use` so auto-detect
-can't pick Blood Browser. A test that times out is still counted once as failed, so
+`@playwright/test` imports swapped for `bloodwright-core/test`, and pass the same
+`bloodwright: { executablePath }` in `use` so every configuration runs one browser. A test that times out is still counted once as failed, so
 compare elapsed time only when both configurations pass the same tests. Record the
 app commit, Node, browser builds and paths, `bloodwright-core` version, worker
 count, CPU count and RAM with the results.

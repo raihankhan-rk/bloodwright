@@ -95,6 +95,18 @@ does not run on Windows. Only Linux is tested.
 
 ## Capability boundaries
 
+The experimental `driver --native` stdio endpoint is used by
+`packages/bloodwright/native-driver.js`, an opt-in adapter with Playwright's
+method names for headless Chromium workflows. It does not replace the SDK or
+test runner. It supports one open context and page per browser, CSS selectors,
+JSON-compatible evaluation, and `goto` with `waitUntil: 'load'`. The navigation
+response exposes status, URL, and headers, not the complete Playwright response
+interface. The locator's ARIA text is generated from the native Chromium
+snapshot and can differ from Playwright's formatter; `page.url()` reflects
+navigation events processed during driver calls. The adapter defaults to
+Playwright's `chromiumSandbox: false`; pass `chromiumSandbox: true` to enable
+the sandbox.
+
 Discovery needs environment/filesystem access; launch and teardown own the
 process handle and profile; the health check needs networking and a clock,
 and connects only to the spawned browser's loopback port. The MCP server talks to

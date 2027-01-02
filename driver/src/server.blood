@@ -56,7 +56,7 @@ priv fn profile_directory(path: str) -> Result<str, str> needs { std.sys.Fs } {
     .Ok(move resolved)
 }
 
-priv fn spawn_chrome(executable: str, requested: Option<str>) -> Result<Browser, str> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random } {
+priv fn spawn_chrome(executable: str, requested: Option<str>, no_sandbox: bool) -> Result<Browser, str> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random } {
     if std.os.target() is .Windows { return .Err("The native driver needs a POSIX system") }
     let persistent = requested is .Some(_)
     let profile = if requested is .Some(path) {
@@ -95,6 +95,7 @@ priv fn spawn_chrome(executable: str, requested: Option<str>) -> Result<Browser,
     ] {
         std.sys.arg(mut command, flag)
     }
+    if no_sandbox { std.sys.arg(mut command, "--no-sandbox") }
     std.sys.arg(mut command, "--user-data-dir=$profile")
     let options = std.sys.SpawnOptions {
         stdin: .Pipe, stdout: .Capture, stderr: .Null, own_group: true, reset_sigpipe: true
@@ -106,7 +107,7 @@ priv fn spawn_chrome(executable: str, requested: Option<str>) -> Result<Browser,
     .Ok(Browser {
         chrome: move chrome, pending: std.bytes.Bytes.new(), loads: Vec.new(), profile: move profile,
         persistent, capture: new_capture(), next: 0u64, tab: "", oopifs: Vec.new(), deadline: 0u64,
-        dispatched: false, url: "about:blank", frame: "", same_document: false,
+        dispatched: false, url: "about:blank", frame: "", same_document: false, driver_response: .None,
     })
 }
 
@@ -116,7 +117,7 @@ priv fn launch(engine: str, profile: Option<str>) -> Result<Browser, str> needs 
         if engine == "blood" { return .Err("No blood-browser executable found on PATH") }
         return .Err("No browser executable found; set BLOODWRIGHT_BROWSER_PATH")
     }
-    let browser = spawn_chrome(executable, profile)?
+    let browser = spawn_chrome(executable, profile, false)?
     match attach(mut browser) {
         .Ok(_) => .Ok(move browser)
         .Err(message) => {
@@ -139,7 +140,11 @@ priv fn discover_chromium() -> Option<str> needs { std.sys.Env, std.sys.Fs } {
 
 priv fn attach_with_create(mut browser: Browser, create_id: u64) -> Result<(), str> needs { std.sys.Clock } {
     let created = wait_for(mut browser, create_id)?
-    let target = q(get_str(created, ["targetId"]) ?? "")
+    attach_target(mut browser, get_str(created, ["targetId"]) ?? "")
+}
+
+priv fn attach_target(mut browser: Browser, target_id: str) -> Result<(), str> needs { std.sys.Clock } {
+    let target = q(target_id)
     let attached = call(mut browser, "Target.attachToTarget", "{\"targetId\":$target,\"flatten\":true}")?
     browser.tab = get_str(attached, ["sessionId"]) ?? ""
     let tab = browser.tab.clone()
@@ -175,7 +180,7 @@ priv fn set_standby(mut server: Server, move next: Option<Standby>) needs { std.
 priv fn start_standby(mut server: Server) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock } {
     if !server.warm || server.standby is .Some(_) || server.browser is .Some(_) { return }
     let .Some(executable) = discover_for(server.default_engine) else { return }
-    let .Ok(browser) = spawn_chrome(executable.clone(), server.default_profile.clone()) else { return }
+    let .Ok(browser) = spawn_chrome(executable.clone(), server.default_profile.clone(), false) else { return }
     let .Ok(create_id) = send_message(mut browser, "Target.createTarget", "{\"url\":\"about:blank\"}", "") else {
         close_browser(move browser)
         return
@@ -383,9 +388,15 @@ priv fn target_object(server: Server, mut browser: Browser, target: str) -> Resu
         return .Err("Unknown ref: $ref; take a snapshot first")
     }
     if target.starts_with("text=") { return .Err("The native driver does not support text= selectors") }
+    css_object(mut browser, target, true)
+}
+
+priv fn css_object(mut browser: Browser, target: str, strict: bool) -> Result<RemoteObject, str> needs { std.sys.Clock } {
     let selector = q(target)
-    let found = evaluate(mut browser,
-        "(() => { const matches = document.querySelectorAll($selector); if (matches.length > 1) throw new Error('CSS selector matched multiple elements'); return matches[0]; })()")?
+    let expression = if strict {
+        "(() => { const matches = document.querySelectorAll($selector); if (matches.length > 1) throw new Error('CSS selector matched multiple elements'); return matches[0]; })()"
+    } else { "document.querySelector($selector)" }
+    let found = evaluate(mut browser, expression)?
     .Ok(RemoteObject { id: get_str(found, ["objectId"]) ?? "", session_id: "" })
 }
 
@@ -393,11 +404,19 @@ priv fn target_object(server: Server, mut browser: Browser, target: str) -> Resu
 priv fn ready(server: Server, mut browser: Browser, target: str, state: str, timeout: u64) -> Result<RemoteObject, str>
     needs { std.sys.Clock }
 {
+    wait_target(server, mut browser, target, state, timeout, .None)
+}
+
+priv fn wait_target(server: Server, mut browser: Browser, target: str, state: str, timeout: u64, css_strict: Option<bool>) -> Result<RemoteObject, str>
+    needs { std.sys.Clock }
+{
     let deadline = std.sys.Clock.now() + std.num.min(timeout, 86400000u64) * 1000000u64
     let wanted = q(state)
     loop {
-        let object = target_object(server, mut browser, target)?
+        let object = if css_strict is .Some(strict) { css_object(mut browser, target, strict)? }
+            else { target_object(server, mut browser, target)? }
         if object.id != "" {
+            if state == "attached" { return .Ok(move object) }
             let check = call_on(mut browser, object,
                 "function (state) { if (!this.isConnected) return false; const rect = this.getBoundingClientRect(); if (!rect.width || !rect.height || getComputedStyle(this).visibility !== 'visible') return false; return state !== 'enabled' || !(this.matches(':disabled') || this.closest('[aria-disabled=\"true\"]')); }",
                 "{\"value\":$wanted}")?
@@ -1264,7 +1283,8 @@ priv fn tool_list() -> str {
 }
 
 priv fn rpc_error(id: str, code: str, message: str) -> str {
-    "{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":$code,\"message\":\"$message\"}}"
+    let encoded = q(message)
+    "{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":$code,\"message\":$encoded}}"
 }
 
 priv fn tool_error(tool: str, args: str, message: str) -> Answer {
@@ -1371,7 +1391,14 @@ priv fn new_server(warm: bool, default_engine: str, default_profile: Option<str>
 priv fn serve(warm: bool, default_engine: str, default_profile: Option<str>) -> u8
     needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock, std.sys.Stdio, std.sys.Poll }
 {
+    serve_protocol(warm, default_engine, default_profile, false)
+}
+
+priv fn serve_protocol(warm: bool, default_engine: str, default_profile: Option<str>, driver: bool) -> u8
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock, std.sys.Stdio, std.sys.Poll }
+{
     let server = new_server(warm, default_engine, default_profile)
+    let state = DriverState { context: "", target: "" }
     if warm { start_standby(mut server) }
     let input = std.bytes.Bytes.new()
     let discarding = false
@@ -1399,7 +1426,9 @@ priv fn serve(warm: bool, default_engine: str, default_profile: Option<str>) -> 
                 send_reply(too_long())
             } else {
                 let line = (std.bytes.to_str(input.view_of()[from..i]) ?? "").trim().clone()
-                if line != "" { send_reply(answer_line(mut server, line)) }
+                if line != "" {
+                    send_reply(if driver { driver_reply(mut server, mut state, line) } else { answer_line(mut server, line) })
+                }
             }
         }
         let rest = std.bytes.Bytes.new()

@@ -230,6 +230,13 @@ pub fn main() -> u8
         args.push(move arg)
         i = i + 1u64
     }
+    if verb == "driver" {
+        if args.len() != 2u64 || args[1u64] != "--native" {
+            std.sys.Stdio.eprintln("Usage: bloodwright driver --native")
+            return 2
+        }
+        return serve_protocol(false, "chromium", .None, true)
+    }
     // Without --native, `mcp` goes to cli.js, which has every tool.
     match parse_native_mcp(args.clone()) {
         .Ok(.Some(opts)) => return serve(opts.warm, opts.engine, opts.profile)

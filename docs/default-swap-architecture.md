@@ -160,6 +160,25 @@ Medians on the machine above with `chrome-headless-shell`, arm order shuffled. S
 - **Bundle.** It saves 4 ms with one worker and nothing with three, and would need a build step for the published package.
 - **Page setup.** It already sends its commands in one batch. Most of the time is Chrome starting a renderer.
 
+## Ubuntu 23.10 and later
+
+These systems let only approved programs create user namespaces, which Chrome's sandbox needs. Google Chrome is approved and `chrome-headless-shell` is not. Playwright is unaffected because it turns the sandbox off. Bloodwright keeps it on, so it had to use full Chrome there. It now starts the shell with the setuid sandbox helper that an installed Google Chrome, Edge, Brave or Debian Chromium ships, which leaves the sandbox on.
+
+GitHub-hosted Ubuntu 24.04, 4 CPUs, restriction on, medians of 7 rounds, wall time and peak PSS. Raw rows are in `benchmarks/default-swap/results/ubuntu-24.04-sandbox.json`.
+
+| Case | Stock default | Engine before (full Chrome) | Engine now (shell, sandboxed) | `compat` before | `compat` now |
+|---|---:|---:|---:|---:|---:|
+| 1 process, 1 iteration | 551 ms, 300 MiB | 393 ms, 339 MiB | 259 ms, 212 MiB | 648 ms, 392 MiB | 488 ms, 268 MiB |
+| 4 processes, 1 iteration | 1,055 ms, 750 MiB | 874 ms, 675 MiB | 510 ms, 414 MiB | 1,296 ms, 894 MiB | 902 ms, 612 MiB |
+| 1 process, 50 iterations | 3,847 ms, 427 MiB | 1,758 ms, 444 MiB | 1,146 ms, 322 MiB | 3,956 ms, 533 MiB | 3,674 ms, 407 MiB |
+
+Turning the sandbox off instead gives 248 ms and 212 MiB, 452 ms and 407 MiB, and 1,101 ms and 320 MiB for the engine.
+
+Two setups do not get the shell:
+
+- **GitHub-hosted runners.** Their image removes the setuid bit from Chrome's helper, so launches stay on full Chrome, the "before" columns. The table needed `chown root:root` and `chmod 4755` on `/opt/google/chrome/chrome-sandbox`, which are the package's own permissions.
+- **No helper and no full browser, only Playwright's shell.** The launch fails, with a message that says why. An AppArmor profile that allows the shell fixes it and keeps the sandbox, but needs root once. `chromiumSandbox: false` also works.
+
 ## Reproduce
 
 ```sh

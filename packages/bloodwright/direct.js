@@ -349,7 +349,7 @@ async function launchPipe(options, timeout, signal, fallbackToWebSocket = false)
     if (fallbackToWebSocket && local.engine === 'blood' && /^CDP pipe (?:closed|failed)$/.test(error.message)) {
       return launchWebSocket(options, timeout, signal);
     }
-    throw new Error('Browser exited before its DevTools pipe was ready or did not respond: ' + error.message, { cause: error });
+    throw new Error('Browser exited before its DevTools pipe was ready or did not respond: ' + error.message + local.exitHelp, { cause: error });
   } finally {
     signal?.removeEventListener('abort', abort);
   }

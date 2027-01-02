@@ -113,7 +113,7 @@ export function checkSettings(config, projects) {
     ...unsupported(table.expect, config.expect, 'expect.'),
     ...[config.webServer ?? []].flat().flatMap(server => unsupported(table.webServer, server, 'webServer.')),
     ...projects.flatMap(({ use }) => [
-      ...unsupported(table.use, use, 'use.'),
+      ...unsupported(table.use, use?.browserName === undefined ? use : { ...use, defaultBrowserType: undefined }, 'use.'),
       ...unsupported(table.launch, use?.launchOptions, 'use.launchOptions.'),
     ]),
     ...projects.flatMap(project => [

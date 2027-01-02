@@ -45,7 +45,7 @@ import { changedFiles } from './runner-git-info.js';
 import { configureLoader, filesAffectedBy, provideTestPackage } from './runner-loader.js';
 import * as testPackage from './runner.js';
 import { Dispatcher } from './runner-dispatcher.js';
-import { createFileFinder, filterProjects, loadTestList, locationFilters, projectClosure, projectPhases, setupsOf } from './runner-projects.js';
+import { createFileFinder, filterBrowserProjects, filterProjects, loadTestList, locationFilters, projectClosure, projectPhases, setupsOf } from './runner-projects.js';
 import { createMergeReporters, createReporters, isReporting, readLastFailed, writeLastRun } from './runner-reporter.js';
 import { createJobs, projectSuite, shardJobs, shuffleJobs, Suite, TestPlan } from './runner-suite.js';
 
@@ -1615,7 +1615,8 @@ async function executeWorker(jobs, options, slot, shutdown, report, shared) {
         }
         if (name === 'playwright') return { instance: playwright, value: playwright };
         if (name === 'browserName' || builtInOptions.has(name)) {
-          const value = name === 'headless' ? headless : baseOptions[name === 'browserName' ? 'defaultBrowserType' : name];
+          const value = name === 'headless' ? headless : name === 'browserName'
+            ? baseOptions.browserName ?? baseOptions.defaultBrowserType : baseOptions[name];
           return { instance: value, value };
         }
         if (name === 'browser') {
@@ -2439,11 +2440,11 @@ async function run(paths, { config: configPath, list = false, lastFailed, lastFa
     Object.assign(project.project, { dependencies: [], teardown: undefined });
   }
   const { config } = resolved;
-  const projects = filterProjects(resolved.projects, selected === undefined ? undefined : [selected].flat());
+  const { projects, closure } = filterBrowserProjects(filterProjects(resolved.projects, selected === undefined ? undefined : [selected].flat()));
   config.filteredProjects = projects.map(({ project }) => project);
   const { reporter, isReported } = await createReporters(resolved, { durations, list, load: path => importDefault(path, 'class'),
     selection: { project: selected, paths, grep, grepInvert, onlyChanged, testList, testListInvert } });
-  const ignored = checkSettings(loaded.config, [...projectClosure(projects).keys()]
+  const ignored = checkSettings(loaded.config, [...closure.keys()]
     .map(({ index, project: { use } }) => ({ ...loaded.config.projects?.[index], use })));
   if (ignored.length) console.warn('bloodwright test ignores these config settings: ' + ignored.join(', '));
 

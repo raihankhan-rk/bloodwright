@@ -86,7 +86,7 @@ jobs:
           node-version: 22
           package-manager-cache: false
       - run: npm ci --ignore-scripts
-      - run: npm exec -- playwright install ffmpeg
+      - run: npm exec -- playwright install chromium-headless-shell ffmpeg
       - run: npm run typecheck
       # A new runner can take over 30 seconds to read Chrome from disk, which is the launch limit.
       - name: Load Chrome into memory

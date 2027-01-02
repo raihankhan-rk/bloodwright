@@ -2,15 +2,13 @@ import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
 import { access, copyFile, mkdir, open, readdir, rm } from 'node:fs/promises';
-import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
+import { playwrightCache } from './playwright-cache.js';
 
 let encoder;
 async function findEncoder() {
-  const configured = process.env.PLAYWRIGHT_BROWSERS_PATH;
-  const cache = configured === '0' ? undefined : configured || join(homedir(),
-    process.platform === 'darwin' ? 'Library/Caches' : process.platform === 'win32' ? 'AppData/Local' : '.cache', 'ms-playwright');
+  const cache = playwrightCache();
   const binary = { linux: 'ffmpeg-linux', darwin: 'ffmpeg-mac', win32: 'ffmpeg-win64.exe' }[process.platform];
   if (cache && binary) {
     const versions = (await readdir(cache).catch(() => [])).filter(name => /^ffmpeg-\d+$/.test(name));

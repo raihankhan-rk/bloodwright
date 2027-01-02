@@ -102,6 +102,7 @@
     "runner-api-steps.js",
     "runner-lazy.js",
     "runner-loader.js",
+    "runner-worker-process.js",
     "runner-loader-thread.js",
     "runner-certificates.js",
     "runner-har.js",
@@ -200,7 +201,10 @@
     "native-driver.js",
     "native-driver.d.ts",
     "native",
+    "cli-commands.js",
+    "cli-help.js",
     "cli-test.js",
+    "compile-cache.js",
     "cli-timeout.js",
     "cli.js"
   ],

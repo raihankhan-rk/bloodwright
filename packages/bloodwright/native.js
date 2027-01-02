@@ -16,7 +16,7 @@ export function supportsNativeBundle() {
   if (process.platform === 'linux') {
     const version = process.report.getReport().header.glibcVersionRuntime;
     const [major, minor] = version?.split('.').map(Number) ?? [];
-    return major > 2 || (major === 2 && minor >= 36);
+    return major > 2 || (major === 2 && minor >= 34);
   }
   if (process.platform === 'darwin') return Number.parseInt(release(), 10) >= 24;
   return true;

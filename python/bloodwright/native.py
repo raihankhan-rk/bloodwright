@@ -28,7 +28,7 @@ def _supports_native_bundle() -> bool:
         parts = version.split(".")[:2]
         return (
             libc == "glibc" and len(parts) == 2 and all(part.isdecimal() for part in parts)
-            and tuple(map(int, parts)) >= (2, 36)
+            and tuple(map(int, parts)) >= (2, 34)
         )
     major = platform.release().split(".")[0]
     return major.isdecimal() and int(major) >= 24

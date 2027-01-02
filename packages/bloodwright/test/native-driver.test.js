@@ -190,7 +190,7 @@ test('the packed driver uses its bundled binary and runs over direct CDP when un
       import assert from 'node:assert/strict';
       import { chromium } from 'bloodwright-core/native-driver';
       if (process.platform === 'linux') {
-        process.report.getReport = () => ({ header: { glibcVersionRuntime: ${JSON.stringify(incompatible ? '2.35' : '2.36')} } });
+        process.report.getReport = () => ({ header: { glibcVersionRuntime: ${JSON.stringify(incompatible ? '2.33' : '2.34')} } });
       }
       const browser = await chromium.launch(${JSON.stringify({ executablePath, native })});
       try {

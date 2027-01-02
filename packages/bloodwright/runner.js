@@ -526,17 +526,37 @@ function containStrayErrors(onFatal) {
 }
 
 const parameterNames = new WeakMap();
+const require = nodeModule.createRequire(import.meta.url);
+
+function nestedFixtureNames(source) {
+  const { transformSync } = require('./babel-bundle.cjs');
+  const parse = expression => {
+    try { return transformSync(expression, { ast: true, code: false, babelrc: false, configFile: false }).ast.program.body[0].expression; }
+    catch { return undefined; }
+  };
+  const callback = parse('(' + source + '\n)') ?? parse('({' + source + '\n})')?.properties[0];
+  const pattern = callback?.params?.[0];
+  if (pattern?.type !== 'ObjectPattern') throw new Error('Unsupported fixture callback parameters');
+  return pattern.properties.map(property => {
+    if (property.type === 'RestElement') throw new Error('Unsupported fixture binding: ...' + property.argument.name);
+    if (property.computed || property.key?.type !== 'Identifier') {
+      throw new Error('Unsupported fixture callback parameters');
+    }
+    return property.key.name;
+  });
+}
+
 function fixtureNames(callback) {
   if (parameterNames.has(callback)) return parameterNames.get(callback);
-  const source = Function.prototype.toString.call(callback).replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, '').trim();
+  const original = Function.prototype.toString.call(callback);
+  const source = original.replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, '').trim();
   const match = /^[^(=]*\(\s*(?:\{([^{}]*)\}\s*(?=[,)])|\))/.exec(source);
   const named = /^(?:async\s+)?[$\w]+\s*=>/.test(source) || /^[^(=]*\(\s*[$\w]+\s*(?=[,)])/.test(source);
-  if (!match && !named) throw new Error('Unsupported fixture callback parameters');
   const names = match ? (match[1] ?? '').split(',').map(part => part.trim()).filter(Boolean).map(part => {
     const binding = /^([$\w]+)(?:\s*:\s*[$\w]+)?$/.exec(part);
     if (!binding) throw new Error('Unsupported fixture binding: ' + part);
     return binding[1];
-  }) : null;
+  }) : named ? null : nestedFixtureNames(original);
   parameterNames.set(callback, names);
   return names;
 }

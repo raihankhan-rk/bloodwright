@@ -587,11 +587,38 @@ async function inspect({ selectors, operation, value, remaining, previous, motio
     }
     return nodes;
   }
+  function pointerTargets() {
+    const key = Symbol.for('bloodwright.pointerTargets');
+    if (globalThis[key]) return globalThis[key];
+    const ids = new WeakMap();
+    const targets = new Map();
+    const collected = new FinalizationRegistry(id => targets.delete(id));
+    const prefix = Math.random().toString(36).slice(2) + ':';
+    let nextId = 0;
+    return globalThis[key] = {
+      remember(target) {
+        let id = ids.get(target);
+        if (id !== undefined) return id;
+        id = prefix + ++nextId;
+        ids.set(target, id);
+        targets.set(id, new WeakRef(target));
+        collected.register(target, id);
+        return id;
+      },
+      get(id) { return targets.get(id)?.deref(); },
+    };
+  }
   let nodes;
-  try { nodes = select(selectors); }
-  catch (error) {
-    if (error === needsEngines) return 'bloodwright: needs engines';
-    throw error;
+  if (previous) {
+    const target = pointerTargets().get(previous.targetId);
+    if (!target?.isConnected) return { count: 0 };
+    nodes = [target];
+  } else {
+    try { nodes = select(selectors); }
+    catch (error) {
+      if (error === needsEngines) return 'bloodwright: needs engines';
+      throw error;
+    }
   }
   const removed = operation !== 'count' && nodes.length && selectors.find(({ part }) => part?.name.endsWith(':light'));
   if (removed) throw new Error('"' + removed.part.name + '" selector is not supported');
@@ -1123,6 +1150,7 @@ async function inspect({ selectors, operation, value, remaining, previous, motio
     if (!visible(el)) return blocked('element not visible');
     if (operation !== 'hover' && !enabled(el)) return blocked('element disabled');
     const res = { ...hitTest(clickPoint(stable)), box: stable };
+    if (res.point) res.targetId = pointerTargets().remember(el);
     if (fast && res.point && (operation === 'click' || operation === 'check')) {
       res.fastPipeline = true;
     } else if (recheckHover && res.point && operation !== 'hover') {
@@ -1744,11 +1772,11 @@ export class Page extends DirectPage {
       if (method === 'Inspector.workerScriptLoaded') worker.started();
       this.#observe(method, params, sessionId, worker);
     });
-    const { down, press } = this.keyboard;
+    const { down } = this.keyboard;
     const cancelsDrag = async key => key === 'Escape' && await this.mouse.cancelDrag();
     Object.assign(this.keyboard, {
       down: async key => { if (!await cancelsDrag(key)) await down(key); },
-      press: async (key, ...args) => { if (!await cancelsDrag(key)) await press(key, ...args); },
+      press: async (key, options) => { if (!await cancelsDrag(key)) await this.pressKey(key, options); },
       insertText: text => this.#insertText(text),
       type: async (text, { delay: pause = 0, signal = this.signal } = {}) => {
         for (const char of text) {
@@ -1924,18 +1952,18 @@ export class Page extends DirectPage {
 
   /** Presses a key or a chord and holds the last key for `delay` milliseconds. */
   async pressKey(chord, { delay: hold = 0, signal = this.signal } = {}) {
-    if (!hold) {
+    const keys = chord === '+' ? ['+'] : chord.replace(/\+\+$/, '+PLUS').split('+').map(key => key === 'PLUS' ? '+' : key);
+    if (!hold && keys.length === 1) {
       await this.press(chord);
       return;
     }
-    const keys = chord === '+' ? ['+'] : chord.replace(/\+\+$/, '+PLUS').split('+').map(key => key === 'PLUS' ? '+' : key);
     const down = [];
     try {
       for (const key of keys) {
         await this.keyboard.down(key);
         down.unshift(key);
       }
-      await delay(hold, undefined, { signal });
+      if (hold) await delay(hold, undefined, { signal });
     } finally {
       for (const key of down) await this.keyboard.up(key);
     }

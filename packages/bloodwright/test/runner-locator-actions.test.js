@@ -4,6 +4,30 @@ import { passesOnBothTools } from './fixtures/both-tools.js';
 const chrome = process.env.BLOODWRIGHT_TEST_CHROME;
 const live = { skip: !chrome && 'Set BLOODWRIGHT_TEST_CHROME for live Chrome tests', timeout: 90_000 };
 
+test('pointer clicks keep their resolved target when hover adds a matching descendant', live, t => passesOnBothTools(t, String.raw`
+  import { test, expect } from '@playwright/test';
+
+  test('matching descendant added during pointer movement', async ({ page }) => {
+    await page.setContent('<button data-date="end">end</button>');
+    await page.evaluate(() => {
+      const button = document.querySelector('button');
+      button.style.cssText = 'width: 100px; height: 50px;';
+      button.addEventListener('mouseover', () => {
+        const selection = document.createElement('span');
+        selection.dataset.date = 'end';
+        button.append(selection);
+      }, { once: true });
+      button.addEventListener('click', () => { window.clicked = true; });
+    });
+    const end = page.locator('[data-date="end"]');
+    await expect(end).toHaveCount(1);
+    await end.click();
+    expect(await page.evaluate(() => window.clicked)).toBe(true);
+    await expect(end).toHaveCount(2);
+    await expect(end.click()).rejects.toThrow(/strict mode violation/);
+  });
+`, chrome));
+
 test('blur, clear, waitForFunction and drop act as in Playwright', live, t => passesOnBothTools(t, String.raw`
   import { writeFile } from 'node:fs/promises';
   import { test, expect } from '@playwright/test';
@@ -87,6 +111,41 @@ test('blur, clear, waitForFunction and drop act as in Playwright', live, t => pa
     await expect(yes.drop({ files: testInfo.outputPath('') })).rejects.toThrow('Dropping a directory is not supported');
     await yes.evaluate(element => { element.style.display = 'none'; });
     await expect(yes.drop({ data: { 'text/plain': 'x' } }, quick)).rejects.toThrow();
+  });
+`, chrome));
+
+test('keyboard and locator press emit modifier key events for chords', live, t => passesOnBothTools(t, String.raw`
+  import { test, expect } from '@playwright/test';
+
+  test('modifier events surround the primary key', async ({ page }) => {
+    await page.setContent('<button>Target</button>');
+    await page.evaluate(() => {
+      window.events = [];
+      for (const type of ['keydown', 'keyup']) {
+        document.addEventListener(type, event => {
+          events.push([type, event.code, event.shiftKey]);
+          event.preventDefault();
+        });
+      }
+    });
+    for (const press of [
+      key => page.keyboard.press(key),
+      key => page.locator('button').press(key),
+      key => page.keyboard.press(key, { delay: 10 }),
+    ]) {
+      await press('Shift+Space');
+      expect(await page.evaluate(() => events.splice(0))).toEqual([
+        ['keydown', 'ShiftLeft', true],
+        ['keydown', 'Space', true],
+        ['keyup', 'Space', true],
+        ['keyup', 'ShiftLeft', false],
+      ]);
+    }
+    await page.keyboard.press('Space');
+    expect(await page.evaluate(() => events.splice(0))).toEqual([
+      ['keydown', 'Space', false],
+      ['keyup', 'Space', false],
+    ]);
   });
 `, chrome));
 

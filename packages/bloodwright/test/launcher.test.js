@@ -106,7 +106,7 @@ test('headless launches prefer the newest complete headless shell from the Playw
   const chrome = join(dir, windows ? 'google-chrome.exe' : 'google-chrome');
   await writeFile(chrome, '', { mode: 0o700 });
   const env = { PATH: dir, BLOODWRIGHT_BROWSER_PATH: undefined, PLAYWRIGHT_BROWSERS_PATH: cache };
-  const discover = async options => (await discoverBrowser({ engine: 'chromium', env, ...options })).executablePath;
+  const discover = async options => (await discoverBrowser({ engine: 'chromium', env, chromiumSandbox: false, ...options })).executablePath;
   assert.equal(await discover(), chrome);
   await install(999);
   const shell = await install(1260);
@@ -116,6 +116,12 @@ test('headless launches prefer the newest complete headless shell from the Playw
   for (const options of [{ headless: false }, { profile: dir }, { args: ['--load-extension=/ext'] }, { executablePath: chrome },
     { env: { ...env, BLOODWRIGHT_BROWSER_PATH: chrome } }]) assert.equal(await discover(options), chrome);
   if (!windows) assert.equal(browserPath({ engine: 'chromium', env }), chrome);
+  const restricted = process.platform === 'linux'
+    && (await readFile('/proc/sys/kernel/apparmor_restrict_unprivileged_userns', 'utf8').catch(() => '')).trim() === '1';
+  if (restricted) {
+    assert.equal(await discover({ chromiumSandbox: undefined }), chrome);
+    assert.equal(await discover({ chromiumSandbox: undefined, args: ['--no-sandbox'] }), shell);
+  }
   const shellOnly = { ...env, PATH: '' };
   assert.equal(await discover({ env: shellOnly, profile: dir }), shell);
   assert.equal(browserPath({ engine: 'chromium', env: shellOnly }), shell);

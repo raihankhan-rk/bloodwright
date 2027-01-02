@@ -1,12 +1,24 @@
 import assert from 'node:assert/strict';
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
-import { test } from 'node:test';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { after, test } from 'node:test';
 import { launchDirectSession } from '../direct-session.js';
 import { findHeadlessShell } from '../playwright-cache.js';
 import { chromium } from '../runner.js';
 import { SessionManager } from '../session.js';
 
-const executablePath = findHeadlessShell();
+let executablePath = findHeadlessShell();
+if (executablePath && process.platform === 'linux') {
+  // Ubuntu blocks the shell's sandbox, and these tests only open their own pages.
+  const directory = mkdtempSync(join(tmpdir(), 'bloodwright-shell-'));
+  after(() => rmSync(directory, { recursive: true, force: true }));
+  const wrapper = join(directory, 'chrome-headless-shell');
+  writeFileSync(wrapper, `#!/bin/sh\nexec '${executablePath}' --no-sandbox "$@"\n`);
+  chmodSync(wrapper, 0o700);
+  executablePath = wrapper;
+}
 const options = { skip: !executablePath && 'Run `bloodwright install` for live headless shell tests', timeout: 60_000 };
 
 test('dialogs that nobody handles are dismissed in the headless shell', options, async t => {

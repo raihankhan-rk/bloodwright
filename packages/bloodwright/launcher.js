@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { accessSync, constants } from 'node:fs';
+import { accessSync, constants, readFileSync } from 'node:fs';
 import { access, mkdir, mkdtemp, readdir, readFile, realpath, rm, stat } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
@@ -157,6 +157,19 @@ export async function findBloodBrowser(env = process.env, searchInstalled = true
   }
 }
 
+/**
+ * Ubuntu and some hardened kernels let only approved browsers, such as an installed Google Chrome, create the user
+ * namespaces that the sandbox needs. `chrome-headless-shell` exits at launch there unless its sandbox is off.
+ */
+function sandboxRestricted() {
+  if (process.platform !== 'linux') return false;
+  const setting = name => {
+    try { return readFileSync('/proc/sys/' + name, 'utf8').trim(); } catch { return; }
+  };
+  return setting('kernel/apparmor_restrict_unprivileged_userns') === '1' || setting('kernel/unprivileged_userns_clone') === '0'
+    || setting('user/max_user_namespaces') === '0';
+}
+
 const extensionSwitch = /^--(?:load-extension|disable-extensions-except)=/;
 
 /**
@@ -164,7 +177,7 @@ const extensionSwitch = /^--(?:load-extension|disable-extensions-except)=/;
  * the full browser: the shell has no extensions, and an older build can discard a newer browser's profile data.
  */
 export async function discoverBrowser({
-  engine = 'auto', executablePath, channel, headless = true, profile, args = [], env = {},
+  engine = 'auto', executablePath, channel, headless = true, profile, args = [], chromiumSandbox, env = {},
 } = {}) {
   if (!['auto', 'blood', 'chromium'].includes(engine)) throw new Error('Unknown browser engine');
   const searchEnv = { ...process.env, ...env };
@@ -185,7 +198,8 @@ export async function discoverBrowser({
   }
   if (engine !== 'blood') {
     const shell = headless ? findHeadlessShell(searchEnv) : undefined;
-    if (shell && profile === undefined && !args.some(arg => extensionSwitch.test(arg))) {
+    const sandboxed = chromiumSandbox !== false && !args.includes('--no-sandbox');
+    if (shell && profile === undefined && !args.some(arg => extensionSwitch.test(arg)) && !(sandboxed && sandboxRestricted())) {
       return { executablePath: shell, engine: 'chromium' };
     }
     for (const name of chromiumNames) {

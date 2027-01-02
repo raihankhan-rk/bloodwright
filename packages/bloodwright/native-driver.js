@@ -163,7 +163,7 @@ export const chromium = {
       && findNativeBinary({ includeBundled: supportsNativeBundle() });
     if (!binary) {
       const { chromium: direct } = await import('./runner.js');
-      const resolved = await discoverBrowser({ engine: 'chromium', executablePath });
+      const resolved = await discoverBrowser({ engine: 'chromium', executablePath, headless });
       const browser = await direct.launch({ executablePath: resolved.executablePath, chromiumSandbox, headless });
       return Object.assign(browser, { backend: 'direct' });
     }

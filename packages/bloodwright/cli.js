@@ -13,6 +13,7 @@ const { version } = manifest;
 
 const help = `Usage: bloodwright [global options] <command>
 
+  install                  download chrome-headless-shell, the default for headless runs
   open <url> [--engine auto|blood|chromium] [--headed] [--cdp-url <url>] [--profile <dir>] [--capture] [--block-media] [--max-tabs N]
   snapshot [--diff|-d] [--interactive|-i]
   batch '<json array>' [--snap|--snap-diff]
@@ -273,6 +274,13 @@ async function main() {
   if (argv[testIndex] === 'test') {
     errorContext = { json: false, action: 'test' };
     return testCommand(argv.toSpliced(testIndex, 1));
+  }
+  if (argv[testIndex] === 'install') {
+    errorContext = { json: false, action: 'install' };
+    if (argv.length > 1) throw new Error('install takes no arguments');
+    const { installHeadlessShell } = await import('./playwright-cache.js');
+    process.stdout.write(await installHeadlessShell() + '\n');
+    return;
   }
   if (['merge-reports', 'show-report'].includes(argv[testIndex])) {
     const { reportCommand } = await import('./cli-test.js');

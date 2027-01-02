@@ -300,7 +300,7 @@ export class DirectPage extends EventEmitter {
         this.emit('frameprotocol', method, params, parentSessionId);
         return;
       }
-      if (method === 'Page.javascriptDialogOpening' && params.hasBrowserHandler !== false && !this.handlesDialogs()) {
+      if (method === 'Page.javascriptDialogOpening' && !this.handlesDialogs()) {
         void this.client.send('Page.handleJavaScriptDialog', { accept: false }, sessionId).catch(() => {});
       }
       if (method === 'Page.frameNavigated') {
@@ -376,7 +376,11 @@ export class DirectPage extends EventEmitter {
         this.closedSignal.removeEventListener('abort', done);
         resolve();
       };
-      const onProtocol = (method, params) => { if (method === 'Page.frameNavigated' && !params.frame.parentId) done(); };
+      const onProtocol = (method, params) => {
+        // `chrome-headless-shell` keeps a popup open when its first navigation turns into a download.
+        if ((method === 'Page.frameNavigated' && !params.frame.parentId)
+          || (method === 'Network.loadingFailed' && params.type === 'Document' && params.canceled)) done();
+      };
       this.on('protocol', onProtocol);
       this.closedSignal.addEventListener('abort', done);
     });

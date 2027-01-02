@@ -170,6 +170,7 @@
     "runner-emulation.js",
     "runner-options.js",
     "shared-browser.js",
+    "playwright-cache.js",
     "playwright-peer.js",
     "reporters",
     "playwright-selectors.js",

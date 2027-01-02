@@ -5,11 +5,20 @@ priv struct Version {
     @std.Json(rename: "Browser") priv browser: str
 }
 
+// The npm CLI sets BLOODWRIGHT_BLOOD_BROWSER, empty when there is none: the `blood-browser` npm puts on PATH
+// is a Node launcher that doesn't pass on the debugging pipe.
+priv fn discover_blood() -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    let name = std.sys.Env.var("BLOODWRIGHT_BLOOD_BROWSER") ?? "blood-browser"
+    if name == "" { return .None }
+    std.sys.which(name, .BinaryOnly)
+}
+
 priv fn discover() -> Option<str> needs { std.sys.Env, std.sys.Fs } {
     if std.sys.Env.var("BLOODWRIGHT_BROWSER_PATH") is .Some(browser) {
         return std.sys.which(browser, .BinaryOnly)
     }
-    for name in ["blood-browser", "google-chrome", "google-chrome-stable", "chromium", "chromium-browser", "chrome", "microsoft-edge", "brave-browser"] {
+    if discover_blood() is .Some(path) { return .Some(move path) }
+    for name in ["google-chrome", "google-chrome-stable", "chromium", "chromium-browser", "chrome", "microsoft-edge", "brave-browser"] {
         if std.sys.which(name, .BinaryOnly) is .Some(path) {
             return .Some(move path)
         }

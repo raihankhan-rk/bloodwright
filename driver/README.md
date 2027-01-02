@@ -57,7 +57,8 @@ available. Otherwise it silently falls back to Node direct CDP (unless
 `--native` was explicit, in which case it reports the fallback). Use
 `--no-native` or `BLOODWRIGHT_NATIVE=0` to force the Node server. The browser comes from
 `BLOODWRIGHT_BROWSER_PATH` or PATH; explicit `--engine blood` searches PATH only for
-`blood-browser`. It runs headless with its sandbox on and gets
+`blood-browser`. The npm CLI passes the installed Blood Browser program in `BLOODWRIGHT_BLOOD_BROWSER`,
+because the `blood-browser` npm puts on PATH is a Node launcher. It runs headless with its sandbox on and gets
 a private temporary profile by default. Use `--profile <dir>` or the `browser_open`
 `profile` argument to persist cookies and site storage across restarts. Close the
 session before changing profiles. With `--warm`, a standby browser and

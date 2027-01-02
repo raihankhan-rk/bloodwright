@@ -141,6 +141,21 @@ async function findPairedBloodBrowser() {
   if (await isExecutable(binary)) return binary;
 }
 
+/** Blood Browser itself, never the npm launcher, which doesn't pass on a debugging pipe. */
+export async function findBloodBrowser(env = process.env, searchInstalled = true) {
+  for (const name of bloodNames) {
+    const path = await findBinary(name, env, true);
+    if (path) return path;
+  }
+  if (!searchInstalled) return;
+  const paired = await findPairedBloodBrowser();
+  if (paired) return paired;
+  if (!windows && isAbsolute(env.HOME ?? '')) {
+    const local = join(env.HOME, '.local', 'bin', 'blood-browser');
+    if (await isExecutable(local)) return local;
+  }
+}
+
 export async function discoverBrowser({ engine = 'auto', executablePath, channel, env = {} } = {}) {
   if (!['auto', 'blood', 'chromium'].includes(engine)) throw new Error('Unknown browser engine');
   const searchEnv = { ...process.env, ...env };
@@ -155,18 +170,14 @@ export async function discoverBrowser({ engine = 'auto', executablePath, channel
     const kind = /^blood-browser(?:\.exe)?$/i.test(basename(path)) ? 'blood' : 'chromium';
     return { executablePath: path, engine: engine === 'auto' ? kind : engine };
   }
-  for (const kind of engine === 'auto' ? ['blood', 'chromium'] : [engine]) {
-    for (const name of kind === 'blood' ? bloodNames : chromiumNames) {
-      const path = await findBinary(name, searchEnv, kind === 'blood');
-      if (path) return { executablePath: path, engine: kind };
-    }
-    if (kind === 'blood' && !Object.hasOwn(env, 'PATH') && !Object.hasOwn(env, 'Path')) {
-      const paired = await findPairedBloodBrowser();
-      if (paired) return { executablePath: paired, engine: kind };
-      if (!windows && isAbsolute(searchEnv.HOME ?? '')) {
-        const local = join(searchEnv.HOME, '.local', 'bin', 'blood-browser');
-        if (await isExecutable(local)) return { executablePath: local, engine: kind };
-      }
+  if (engine !== 'chromium') {
+    const path = await findBloodBrowser(searchEnv, !Object.hasOwn(env, 'PATH') && !Object.hasOwn(env, 'Path'));
+    if (path) return { executablePath: path, engine: 'blood' };
+  }
+  if (engine !== 'blood') {
+    for (const name of chromiumNames) {
+      const path = await findBinary(name, searchEnv);
+      if (path) return { executablePath: path, engine: 'chromium' };
     }
   }
   throw new Error('No supported browser found; install one or set BLOODWRIGHT_BROWSER_PATH');

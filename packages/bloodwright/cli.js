@@ -3,7 +3,7 @@ import { resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { batchRequestTimeout } from './cli-timeout.js';
 import { ensureDaemon, getDaemonStatus, sendDaemonRequest, stopDaemon } from './daemon.js';
-import { operationTimeout } from './launcher.js';
+import { findBloodBrowser, operationTimeout } from './launcher.js';
 import { startMcpServer } from './mcp.js';
 import { findNativeBinary, getNativePlatform, spawnNativeBinary, supportsNativeBundle } from './native.js';
 import { actionError, isAction, SessionManager } from './session.js';
@@ -362,7 +362,9 @@ async function main() {
           if (values.warm) nativeArgs.push('--warm');
           if (values.profile !== undefined) nativeArgs.push('--profile', values.profile);
           if (values.engine !== undefined) nativeArgs.push('--engine', values.engine);
-          const { code, signal } = await spawnNativeBinary(nativeArgs, { binaryPath });
+          const { code, signal } = await spawnNativeBinary(nativeArgs, {
+            binaryPath, env: { ...process.env, BLOODWRIGHT_BLOOD_BROWSER: await findBloodBrowser() ?? '' },
+          });
           process.exitCode = code ?? (signal === 'SIGINT' ? 130 : signal === 'SIGTERM' ? 143 : 1);
           return;
         }

@@ -36,7 +36,7 @@ priv fn allowed_url(server: Server, url: str) -> Result<(), str> {
 }
 
 priv fn discover_for(engine: str) -> Option<str> needs { std.sys.Env, std.sys.Fs } {
-    if engine == "blood" { return std.sys.which("blood-browser", .BinaryOnly) }
+    if engine == "blood" { return discover_blood() }
     if engine == "chromium" { discover_chromium() } else { discover() }
 }
 
@@ -115,7 +115,7 @@ priv fn spawn_chrome(executable: str, requested: Option<str>, no_sandbox: bool) 
 // `chromium` skips Blood Browser unless BLOODWRIGHT_BROWSER_PATH names it.
 priv fn launch(engine: str, profile: Option<str>) -> Result<Browser, str> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock } {
     let .Some(executable) = discover_for(engine) else {
-        if engine == "blood" { return .Err("No blood-browser executable found on PATH") }
+        if engine == "blood" { return .Err("No blood-browser executable found") }
         return .Err("No browser executable found; set BLOODWRIGHT_BROWSER_PATH")
     }
     let browser = spawn_chrome(executable, profile, false)?

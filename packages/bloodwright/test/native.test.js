@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { copyFile, mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, mkdtemp, readdir, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { delimiter, dirname, join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { findNativeBinary, getNativePlatform, NATIVE_PLATFORMS, spawnNativeBinary } from 'bloodwright-core/native';
@@ -97,6 +97,33 @@ test('mcp selects native by default, honors opt-outs and handles Node-only flags
     assert.equal(result.status, 1, result.stderr);
     assert.match(result.stderr, message);
   }
+});
+
+test('mcp gives native the Blood Browser program rather than the npm launcher on PATH', {
+  skip: process.platform === 'win32' && 'the native stub is a POSIX shell script',
+}, async t => {
+  const dir = await fixture(t);
+  const binary = join(dir, 'bloodwright');
+  await writeFile(binary, '#!/bin/sh\nprintf "%s" "$BLOODWRIGHT_BLOOD_BROWSER"\n', { mode: 0o755 });
+  const launcher = join(dir, 'node_modules', '@context-dot-dev', 'blood-browser', 'launcher.cjs');
+  const bin = join(dir, 'node_modules', '.bin');
+  await mkdir(dirname(launcher), { recursive: true });
+  await mkdir(bin);
+  await writeFile(launcher, '#!/usr/bin/env node\n', { mode: 0o755 });
+  await symlink(launcher, join(bin, 'blood-browser'));
+  const run = path => {
+    const result = spawnSync(process.execPath, [cli, 'mcp'], {
+      encoding: 'utf8', timeout: 5_000,
+      env: { ...process.env, BLOODWRIGHT_NATIVE_BIN: binary, BLOODWRIGHT_NATIVE: '', PATH: path },
+    });
+    assert.ifError(result.error);
+    assert.equal(result.status, 0, result.stderr);
+    return result.stdout;
+  };
+  assert.notEqual(run(bin), join(bin, 'blood-browser'));
+  const program = join(dir, 'blood-browser');
+  await writeFile(program, '', { mode: 0o755 });
+  assert.equal(run(bin + delimiter + dir), program);
 });
 
 test('rejects a spawn error and removes the signal forwarding handlers', async t => {

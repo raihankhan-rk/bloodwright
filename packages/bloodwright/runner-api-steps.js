@@ -40,8 +40,9 @@ const elementActions = {
   setInputFiles: files => ({ title: 'Set input files', params: { files: filePaths(files) } }),
 };
 const attached = (title, params) => options => ({ title, params: { state: 'attached', ...params?.(options) } });
+const ariaSnapshots = { ariaSnapshot: titled('Aria snapshot'), ariaSnapshotJSON: titled('Aria snapshot JSON') };
 const locatorActions = {
-  ...elementActions, blur: titled('Blur'), clear: titled('Clear', { value: '' }), pressSequentially: text('Type', 'text'),
+  ...elementActions, ...ariaSnapshots, blur: titled('Blur'), clear: titled('Clear', { value: '' }), pressSequentially: text('Type', 'text'),
   count: titled('Query count'), allTextContents: titled('Evaluate'), allInnerTexts: titled('Evaluate'), evaluateAll: titled('Evaluate'),
   evaluate: attached('Evaluate'), evaluateHandle: attached('Evaluate'), boundingBox: attached('Bounding box'),
   screenshot: attached('Screenshot', pick('type')), scrollIntoViewIfNeeded: attached('Scroll into view'), selectText: attached('Select text'),
@@ -69,6 +70,7 @@ const bySelector = {
   waitForSelector: options => ({ title: 'Wait for selector', params: pick('state')(options) }),
 };
 const pageCalls = {
+  ...ariaSnapshots,
   reload: titled('Reload'), goBack: titled('Go back'), goForward: titled('Go forward'), bringToFront: titled('Bring to front'), close: titled('Close page'),
   pdf: titled('PDF'), screenshot: options => ({ title: 'Screenshot', params: pick('type', 'fullPage')(options) }),
   emulateMedia: options => ({ title: 'Emulate media', params: pick('media', 'colorScheme', 'reducedMotion', 'forcedColors', 'contrast')(options) }),

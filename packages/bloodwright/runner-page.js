@@ -13,6 +13,7 @@ import { mimeType } from './runner-mime.js';
 import { PageRoutes } from './runner-route.js';
 import { userAgentMetadata } from './runner-emulation.js';
 import { plainRoles, readElement } from './runner-read-element.js';
+import { ariaRefState, roleUtils } from './runner-role-utils.js';
 import { answerBinding, bindingChannel, disposable, installBinding } from './runner-bindings.js';
 import { Clock } from './runner-clock.js';
 import { Drag } from './runner-drag.js';
@@ -360,7 +361,7 @@ function whenModulesIdle(timeout) {
     && new Promise(resolve => requestIdleCallback(() => resolve(true), { timeout }));
 }
 
-async function inspect({ selectors, operation, value, remaining, previous, motionEv, readKey, position, frame, engineCount, force, scroll, roleRules, readElement, plainRoles }, element) {
+async function inspect({ selectors, operation, value, remaining, previous, motionEv, readKey, position, frame, engineCount, force, scroll, roleRules, readElement, plainRoles, ariaRefState }, element) {
   const normalize = text => String(text ?? '').replace(/\s+/g, ' ').trim();
   const match = (text, query, { rawRegex = false } = {}) => {
     if (query.pattern !== undefined) return new RegExp(query.pattern, query.flags).test(rawRegex ? text : normalize(text));
@@ -649,6 +650,17 @@ async function inspect({ selectors, operation, value, remaining, previous, motio
       if (error !== needsRoles) throw error;
       return { needsRoles: true };
     }
+  }
+  if (operation === 'aria-snapshot') {
+    if (!nodes.length || nodes.length > 1 && value.strict) return { count: nodes.length };
+    const root = nodes[0];
+    const doc = root.ownerDocument;
+    const state = ariaRefState(doc);
+    const options = { ...value, refState: state };
+    const snapshot = roleRules.generateAriaTree(root, options);
+    const rendered = roleRules.renderAriaTreeAsJSON(snapshot, options);
+    state.info = snapshot.info;
+    return { count: 1, ...rendered, baseURI: doc.baseURI, frameId: value.frameId };
   }
   if (operation === 'state') return { count: nodes.length, visible: nodes.length === 1 && visible(nodes[0]) };
   if (operation === 'element') return nodes.length === 1 ? nodes[0] : nodes.length;
@@ -1189,7 +1201,7 @@ const builtInEngines = new Set([
   'css', 'css:light', 'xpath', 'xpath:light', 'text', 'text:light', 'id', 'id:light', 'data-testid', 'data-testid:light',
   'data-test-id', 'data-test-id:light', 'data-test', 'data-test:light', 'nth', 'visible', 'role', 'internal:control', 'internal:has',
   'internal:has-not', 'internal:has-text', 'internal:has-not-text', 'internal:and', 'internal:or', 'internal:chain',
-  'internal:attr', 'internal:label', 'internal:text', 'internal:role', 'internal:testid', 'internal:describe',
+  'internal:attr', 'internal:label', 'internal:text', 'internal:role', 'internal:testid', 'internal:describe', 'aria-ref',
 ]);
 const customEngines = new Map();
 let testIdAttribute = 'data-testid';
@@ -1208,6 +1220,9 @@ export const selectors = {
 
 /** Installs the engines on the inspector function that `this` is. */
 const installEngines = () => 'function () { const engines = ' + enginesSource + ';'
+  + 'const ariaRefState = ' + ariaRefState + ';'
+  + 'engines.register("aria-ref", { queryAll(root, ref) { const doc = root.ownerDocument ?? root;'
+  + 'const element = ariaRefState(doc).info.get(ref)?.element; return element?.isConnected ? [element] : []; } });'
   + [...customEngines].map(([name, { source }]) => 'engines.register(' + JSON.stringify(name) + ', ' + source + '\n);').join('')
   + 'engines.count = ' + customEngines.size + '; this.engines = engines; }';
 
@@ -1244,7 +1259,8 @@ function selectorError(steps) {
   }
 }
 const inMainWorld = steps => steps.some(({ query, names = [] }) => Array.isArray(query) ? inMainWorld(query)
-  : names.some(name => customEngines.get(name)?.contentScript === false));
+  : names.some(name => name === 'aria-ref' || customEngines.get(name)?.contentScript === false));
+const frameRef = steps => steps[0]?.part?.name === 'aria-ref' && /^f\d+e\d+$/.test(steps[0].part.body);
 
 /** Applies the locateOnlyVisible option: hidden elements are dropped before nth() and from the result. */
 function onlyVisible(selectors, result = true) {
@@ -1504,13 +1520,73 @@ export function checkHeaders(headers) {
 /** The inspector, with the role rules that only some assertions need. */
 export const inspectorSource = roleRules => `(() => {
   const inspect = ${inspect}, readElement = ${readElement}, plainRoles = ${plainRoles}, roleRules = ${roleRules};
-  const run = (args, element) => inspect({ ...args, roleRules, readElement, plainRoles }, element);
+  const ariaRefState = ${ariaRefState};
+  const run = (args, element) => inspect({ ...args, roleRules, readElement, plainRoles, ariaRefState }, element);
   return Object.defineProperty(run, 'engines', { set(engines) { inspect.engines = engines; } });
 })()`;
 const inspectSource = inspectorSource();
 const needsEngines = 'bloodwright: needs engines';
 const isoInspectorSource = "if(typeof location!=='undefined'&&location.href==='about:blank'){}else{globalThis.__bwInspect=" + inspectSource + ';}';
 const defaultInspector = { name: '__bwInspect', script: inspectSource };
+const snapshotInspector = { name: '__bwAriaSnapshot', script: inspectorSource(`(${roleUtils})()`) };
+const snapshotRoot = 'body,frameset,:root:not(html)';
+const documentSnapshot = compileSelector(snapshotRoot);
+let renderAriaYaml;
+const renderSnapshot = (json, asJSON) => asJSON ? json : (renderAriaYaml ??= roleUtils().renderAriaSnapshotAsYaml)(json);
+
+async function captureAriaSnapshot(page, selectors, label, { mode = 'default', depth, boxes, timeout = page.options.timeout, signal } = {}) {
+  if (mode !== 'default' && mode !== 'ai') throw new Error('mode: expected one of (ai|default)');
+  if (depth !== undefined && typeof depth !== 'number') throw new TypeError('depth: expected number');
+  if (boxes !== undefined && typeof boxes !== 'boolean') throw new TypeError('boxes: expected boolean');
+  if (signal?.aborted) throw abortError(signal, 'The operation was aborted');
+  const signals = [page.closedSignal, page.signal, signal].filter(Boolean);
+  const combined = AbortSignal.any(signals);
+
+  async function snapshot(selectors, strict, depth) {
+    const { count, json, iframeDepths, baseURI, frameId } = await page.inspect({
+      selectors, operation: 'aria-snapshot', value: { mode, depth, boxes, strict },
+    }, { source: snapshotInspector, userGesture: false, useMainWorld: true });
+    combined.throwIfAborted();
+    if (count > 1) throw new Error('strict mode violation: locator resolved to ' + count + ' elements');
+    if (!count) return;
+    const path = page.frameById(frameId).path();
+    async function merge(node) {
+      if (typeof node === 'string') return;
+      if (node.role === 'iframe' && node.ref && Object.hasOwn(iframeDepths, node.ref)) {
+        const selection = compileSelector(`aria-ref=${node.ref} >> internal:control=enter-frame >> ${snapshotRoot}`);
+        const childDepth = depth ? depth - iframeDepths[node.ref] - 1 : undefined;
+        const child = await snapshot([...path, ...selection], false, childDepth).catch(() => undefined);
+        if (child) {
+          node.baseURI = child.baseURI;
+          if (child.json.length) {
+            delete node.text;
+            node.children = child.json;
+          }
+        }
+      } else if (node.children) await Promise.all(node.children.map(merge));
+    }
+    if (mode === 'ai') await Promise.all(json.map(merge));
+    return { json, baseURI };
+  }
+
+  const { promise: aborted, reject } = Promise.withResolvers();
+  const onAbort = () => reject(combined.reason);
+  combined.addEventListener('abort', onAbort, { once: true });
+  try {
+    const pending = poll(async remaining => {
+      if (mode !== 'ai' && selectors && page.hasLocatorHandlers) await page.runLocatorHandlers(remaining);
+      const result = await unlessNavigated(() => snapshot(selectors ?? documentSnapshot, Boolean(selectors), depth));
+      if (!result && selectors && mode === 'ai') throw new Error(`Selector "${label}" does not match any element`);
+      return result;
+    }, timeout, () => 'Timed out waiting for ' + label, combined);
+    const result = await Promise.race([pending, aborted]);
+    return result.json;
+  } catch (error) {
+    throw signal?.aborted ? abortError(signal) : error;
+  } finally {
+    combined.removeEventListener('abort', onAbort);
+  }
+}
 const callInspector = 'function (args) { return (0, this)(args); }';
 
 function mediaParams({ media, colorScheme, reducedMotion, forcedColors, contrast }) {
@@ -1651,6 +1727,10 @@ export class Page extends DirectPage {
   #isoCreating;
   #frameContexts = new Map();
   #childFrames = new Map();
+  #nextAriaFrame = 1;
+  #mainAriaFrame = 0;
+  #lastMainFrameURL;
+  #ariaFrames = new WeakMap();
   #childRuntimeEnabled = new Set();
   #network;
   #requests = new Map();
@@ -1894,7 +1974,11 @@ export class Page extends DirectPage {
       if (!frame) return;
       for (const child of frame.childFrames()) this.#detachFrame(child);
       frame.navigated(params.frame);
-      if (frame === this.mainFrame()) this.#messages.navigated();
+      if (frame === this.mainFrame()) {
+        if (this.#lastMainFrameURL && this.#lastMainFrameURL !== 'about:blank') this.#mainAriaFrame = this.#nextAriaFrame++;
+        this.#lastMainFrameURL = params.frame.url;
+        this.#messages.navigated();
+      }
       else this.announce('framenavigated', frame);
     } else if (method === 'Page.navigatedWithinDocument') {
       const frame = this.#childFrames.get(params.frameId);
@@ -1934,11 +2018,25 @@ export class Page extends DirectPage {
 
   childFrame(id, parent) {
     let frame = this.#childFrames.get(id);
-    if (!frame) this.#childFrames.set(id, frame = new Frame(this, id, parent));
+    if (!frame) {
+      this.#childFrames.set(id, frame = new Frame(this, id, parent));
+      this.#ariaFrames.set(frame, this.#nextAriaFrame++);
+    }
     return frame;
   }
 
   frameById(id) { return this.#childFrames.get(id) ?? this.mainFrame(); }
+
+  ariaRefPrefix(id) {
+    const frame = this.#childFrames.get(id);
+    const sequence = frame ? this.#ariaFrames.get(frame) : this.#mainAriaFrame;
+    return sequence ? 'f' + sequence : '';
+  }
+
+  ariaRefFrame(sequence) {
+    if (sequence === this.#mainAriaFrame) return this.mainFrame();
+    return this.frames().find(frame => this.#ariaFrames.get(frame) === sequence);
+  }
 
   createMainFrame() { return new Frame(this); }
   frames() { return [this.mainFrame(), ...this.#childFrames.values()]; }
@@ -2512,15 +2610,19 @@ export class Page extends DirectPage {
     });
   }
 
-  async #inspect(args, { returnByValue = true, userGesture = true, source = defaultInspector } = {}) {
+  async #inspect(args, { returnByValue = true, userGesture = true, source = defaultInspector, useMainWorld = false } = {}) {
     const payload = { ...args, engineCount: customEngines.size,
       ...(this.options.locateOnlyVisible && { selectors: onlyVisible(args.selectors) }),
       ...(this.#motionPromise && { motionEv: this.#motionEv }) };
-    const mainWorld = !returnByValue || inMainWorld(args.selectors);
-    if (hasFrameSelector(args.selectors)) {
+    const mainWorld = useMainWorld || !returnByValue || inMainWorld(args.selectors);
+    if (hasFrameSelector(args.selectors) || frameRef(args.selectors)) {
       return inspectAcrossFrames(this, payload, { returnByValue, userGesture, mainWorld }, {
         source, decode: remoteValue, thrown, needsEngines, installEngines,
       });
+    }
+    if (args.operation === 'aria-snapshot') {
+      const { frameId } = this.sessionInfo();
+      payload.value = { ...args.value, refPrefix: this.ariaRefPrefix(frameId), frameId };
     }
     if (!mainWorld && this.#isoInstalled && this.#isChromium() && this.url() !== 'about:blank') {
       const installed = 'globalThis.' + source.name;
@@ -3047,6 +3149,14 @@ export class Page extends DirectPage {
       + document.documentElement.outerHTML);
   }
 
+  #ariaSnapshot(method, options, asJSON) {
+    const label = 'page.' + method + '()';
+    return this.trackStep(label, async () => renderSnapshot(await captureAriaSnapshot(this, undefined, label, options), asJSON));
+  }
+  ariaSnapshot(options) { return this.#ariaSnapshot('ariaSnapshot', options, false); }
+  ariaSnapshotJSON(options) { return this.#ariaSnapshot('ariaSnapshotJSON', options, true); }
+  getByRef(ref) { return this.locator(`aria-ref=${ref}`); }
+
   locator(css, options) { return new Locator(this).locator(css, options); }
   frameLocator(selector) { return selector === undefined ? FrameLocator.any(this) : new Locator(this).frameLocator(selector); }
   getByRole(role, options) { return new Locator(this).getByRole(role, options); }
@@ -3261,6 +3371,13 @@ export class Locator {
   #find(operation, value, { timeout = this.#page.options.timeout, readKey, force } = {}, step) {
     return this.#retry(() => this.inspect(operation, value, { readKey, force }), timeout, step, operation !== 'read' && !force);
   }
+
+  #ariaSnapshot(method, options, asJSON) {
+    return this.#step(method, async step => renderSnapshot(
+      await captureAriaSnapshot(this.#page, this.selectors, step.label, options), asJSON), options);
+  }
+  ariaSnapshot(options) { return this.#ariaSnapshot('ariaSnapshot', options, false); }
+  ariaSnapshotJSON(options) { return this.#ariaSnapshot('ariaSnapshotJSON', options, true); }
 
   async #click(operation, value, { timeout = this.#page.options.timeout, delay: hold = 0, clickCount = 1, button = 'left',
     modifiers, position, trial = false, force = false, scroll, touch = false } = {}, step) {

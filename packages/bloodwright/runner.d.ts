@@ -38,6 +38,33 @@ interface Finders {
 type MouseButton = 'left' | 'right' | 'middle';
 interface MouseOptions { button?: MouseButton; clickCount?: number }
 interface ActionOptions extends Timed { signal?: AbortSignal }
+export interface AriaSnapshotOptions extends ActionOptions {
+  mode?: 'ai' | 'default';
+  depth?: number;
+  boxes?: boolean;
+}
+export interface AriaSnapshotNode {
+  role: string;
+  name?: string;
+  text?: string;
+  children?: (AriaSnapshotNode | string)[];
+  checked?: true | 'mixed';
+  disabled?: true;
+  expanded?: true;
+  active?: true;
+  invalid?: true | 'grammar' | 'spelling';
+  level?: number;
+  pressed?: true | 'mixed';
+  required?: true;
+  selected?: true;
+  ariaHidden?: true;
+  url?: string;
+  placeholder?: string;
+  baseURI?: string;
+  ref?: string;
+  cursor?: 'pointer';
+  box?: { x: number; y: number; width: number; height: number };
+}
 interface LocatorPointerOptions extends ActionOptions {
   modifiers?: readonly ('Alt' | 'Control' | 'ControlOrMeta' | 'Meta' | 'Shift')[];
   position?: { x: number; y: number };
@@ -425,6 +452,9 @@ export class Page implements Finders, AsyncDisposable, Bindings {
   locator: Finders['locator'];
   /** Without a selector, looks in the page and in every frame of it. */
   frameLocator(selector?: string): FrameLocator;
+  ariaSnapshot(options?: AriaSnapshotOptions): Promise<string>;
+  ariaSnapshotJSON(options?: AriaSnapshotOptions): Promise<AriaSnapshotNode[]>;
+  getByRef(ref: string): Locator;
   getByRole: Finders['getByRole'];
   getByLabel: Finders['getByLabel'];
   getByText: Finders['getByText'];
@@ -627,6 +657,8 @@ export class ElementHandle<Element = any> extends JSHandle<Element> {
 }
 
 export class Locator implements Finders {
+  ariaSnapshot(options?: AriaSnapshotOptions): Promise<string>;
+  ariaSnapshotJSON(options?: AriaSnapshotOptions): Promise<AriaSnapshotNode[]>;
   private constructor();
   locator: Finders['locator'];
   frameLocator: Finders['frameLocator'];
@@ -1110,8 +1142,14 @@ export interface Browser extends AsyncDisposable, EventSource<{ context: Browser
   newPage(options?: Omit<RunnerUseOptions, 'headless' | 'launchOptions' | 'channel' | 'connectOptions'>): Promise<Page>;
 }
 export type BrowserLaunchOptions = NonNullable<RunnerUseOptions['launchOptions']> & Pick<RunnerUseOptions, 'channel'>;
-export interface ConnectOptions { headers?: Record<string, string>; slowMo?: number; timeout?: number }
-export interface ConnectOverCDPOptions extends ConnectOptions { artifactsDir?: string; isLocal?: boolean; noDefaults?: boolean }
+export interface ConnectOptions {
+  /** Comma-separated rules for client-side network access through a Playwright server, e.g. `<loopback>`, `*.test:8080`, or `*`. */
+  exposeNetwork?: string;
+  headers?: Record<string, string>;
+  slowMo?: number;
+  timeout?: number;
+}
+export interface ConnectOverCDPOptions extends Omit<ConnectOptions, 'exposeNetwork'> { artifactsDir?: string; isLocal?: boolean; noDefaults?: boolean }
 export interface BrowserServer extends EventEmitter, AsyncDisposable {
   process(): ChildProcess;
   wsEndpoint(): string;
@@ -1265,6 +1303,9 @@ export const test: TestType<{
   testIdAttribute: string;
 },
   { browser: Browser; browserName: DeviceDescriptor['defaultBrowserType']; playwright: PlaywrightLibrary }>;
+type MergedTestFixtures<List> = List extends [TestType<infer Test, any>, ...infer Rest] ? Test & MergedTestFixtures<Rest> : {};
+type MergedWorkerFixtures<List> = List extends [TestType<any, infer Worker>, ...infer Rest] ? Worker & MergedWorkerFixtures<Rest> : {};
+export function mergeTests<List extends TestType<any, any>[]>(...tests: List): TestType<MergedTestFixtures<List>, MergedWorkerFixtures<List>>;
 export default test;
 export interface DeviceDescriptor {
   userAgent: string;

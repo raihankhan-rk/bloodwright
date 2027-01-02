@@ -1,5 +1,6 @@
 export const help = `Usage: bloodwright [global options] <command>
 
+  install                  download chrome-headless-shell, the default for headless runs
   open <url> [--engine auto|blood|chromium] [--headed] [--cdp-url <url>] [--profile <dir>] [--capture] [--block-media] [--max-tabs N]
   snapshot [--diff|-d] [--interactive|-i]
   batch '<json array>' [--snap|--snap-diff]

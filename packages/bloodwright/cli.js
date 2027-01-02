@@ -22,6 +22,10 @@ try {
   else if (['merge-reports', 'show-report'].includes(command)) {
     const { reportCommand } = await import('./cli-test.js');
     process.exit(await reportCommand(command, args));
+  } else if (command === 'install') {
+    if (args.length) throw new Error('install takes no arguments');
+    const { installHeadlessShell } = await import('./playwright-cache.js');
+    process.stdout.write(await installHeadlessShell() + '\n');
   } else await import('./cli-commands.js');
 } catch (error) {
   process.stderr.write('bloodwright: ' + error.message.split('\n')[0] + '\n');

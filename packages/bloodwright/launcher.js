@@ -1,11 +1,12 @@
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { accessSync, constants } from 'node:fs';
+import { accessSync, constants, readFileSync } from 'node:fs';
 import { access, mkdir, mkdtemp, readdir, readFile, realpath, rm, stat } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { basename, delimiter, dirname, isAbsolute, join, resolve, sep } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
+import { findHeadlessShell } from './playwright-cache.js';
 import { loadPeer } from './playwright-peer.js';
 
 const windows = process.platform === 'win32';
@@ -156,7 +157,28 @@ export async function findBloodBrowser(env = process.env, searchInstalled = true
   }
 }
 
-export async function discoverBrowser({ engine = 'auto', executablePath, channel, env = {} } = {}) {
+/**
+ * Ubuntu and some hardened kernels let only approved browsers, such as an installed Google Chrome, create the user
+ * namespaces that the sandbox needs. `chrome-headless-shell` exits at launch there unless its sandbox is off.
+ */
+function sandboxRestricted() {
+  if (process.platform !== 'linux') return false;
+  const setting = name => {
+    try { return readFileSync('/proc/sys/' + name, 'utf8').trim(); } catch { return; }
+  };
+  return setting('kernel/apparmor_restrict_unprivileged_userns') === '1' || setting('kernel/unprivileged_userns_clone') === '0'
+    || setting('user/max_user_namespaces') === '0';
+}
+
+const extensionSwitch = /^--(?:load-extension|disable-extensions-except)=/;
+
+/**
+ * Headless launches prefer `chrome-headless-shell`, as Playwright does. A named profile and extensions keep
+ * the full browser: the shell has no extensions, and an older build can discard a newer browser's profile data.
+ */
+export async function discoverBrowser({
+  engine = 'auto', executablePath, channel, headless = true, profile, args = [], chromiumSandbox, env = {},
+} = {}) {
   if (!['auto', 'blood', 'chromium'].includes(engine)) throw new Error('Unknown browser engine');
   const searchEnv = { ...process.env, ...env };
   if (channel !== undefined && executablePath === undefined) {
@@ -175,15 +197,21 @@ export async function discoverBrowser({ engine = 'auto', executablePath, channel
     if (path) return { executablePath: path, engine: 'blood' };
   }
   if (engine !== 'blood') {
+    const shell = headless ? findHeadlessShell(searchEnv) : undefined;
+    const sandboxed = chromiumSandbox !== false && !args.includes('--no-sandbox');
+    if (shell && profile === undefined && !args.some(arg => extensionSwitch.test(arg)) && !(sandboxed && sandboxRestricted())) {
+      return { executablePath: shell, engine: 'chromium' };
+    }
     for (const name of chromiumNames) {
       const path = await findBinary(name, searchEnv);
       if (path) return { executablePath: path, engine: 'chromium' };
     }
+    if (shell) return { executablePath: shell, engine: 'chromium' };
   }
   throw new Error('No supported browser found; install one or set BLOODWRIGHT_BROWSER_PATH');
 }
 
-/** The browser that a launch without a channel uses. Playwright's `executablePath()` is synchronous, so this search is too. */
+/** The full browser, which also runs headed, or the headless shell when that is all there is. Playwright's `executablePath()` is synchronous, so this search is too. */
 export function browserPath({ engine = 'auto', executablePath, env = {} } = {}) {
   const searchEnv = { ...process.env, ...env };
   const find = name => (isAbsolute(name) ? [name] : (searchEnv.PATH ?? searchEnv.Path ?? '').split(delimiter).map(directory => join(directory, name)))
@@ -194,6 +222,8 @@ export function browserPath({ engine = 'auto', executablePath, env = {} } = {}) 
     const path = find(name);
     if (path) return path;
   }
+  const shell = given === undefined && engine !== 'blood' ? findHeadlessShell(searchEnv) : undefined;
+  if (shell) return shell;
   throw new Error('No supported browser found; install one or set BLOODWRIGHT_BROWSER_PATH');
 }
 
@@ -265,7 +295,7 @@ export const trackedProfileEnv = 'BLOODWRIGHT_TRACKED_PROFILE';
 
 export function launchArgs(engine, profile, {
   headless = true, args = [], lowMemory = true, chromiumSandbox, ignoreDefaultArgs = false, proxy,
-  autoplay = false, muteAudio = false,
+  autoplay = false, muteAudio = false, isolateSites = false,
 } = {}, pipe = false) {
   if (typeof ignoreDefaultArgs !== 'boolean' && !Array.isArray(ignoreDefaultArgs)) {
     throw new TypeError('ignoreDefaultArgs must be a boolean or an array of flags');
@@ -288,6 +318,7 @@ export function launchArgs(engine, profile, {
     ...(engine === 'chromium' ? mediaArgs(autoplay, muteAudio) : []),
     ...(engine !== 'chromium' ? [...args, ...defaults(['about:blank'])] : mergeFeatures(defaults([
       ...(headless ? ['--headless=new', ...chromiumHeadlessFlags] : []),
+      ...(isolateSites ? ['--site-per-process'] : []),
       '--no-first-run', '--no-default-browser-check',
       ...chromiumAutomationFlags,
       ...(opensPage(args) ? [] : ['--no-startup-window']),

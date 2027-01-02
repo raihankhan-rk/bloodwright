@@ -1919,7 +1919,7 @@ export class Page extends DirectPage {
     return (pageFirst ? handled : this.emit(event, value)) || inContext;
   }
 
-  #openDialog({ type, message, defaultPrompt, hasBrowserHandler }, sessionId) {
+  #openDialog({ type, message, defaultPrompt }, sessionId) {
     const answer = async (verb, params) => {
       if (this.#dialog?.value !== dialog || this.#dialog.handled) throw new Error(`Cannot ${verb} dialog which is already handled!`);
       this.#dialog.handled = true;
@@ -1932,7 +1932,7 @@ export class Page extends DirectPage {
       dismiss: () => answer('dismiss', { accept: false }),
     };
     this.#dialog = { value: dialog, handled: false };
-    if (!this.announce('dialog', dialog) && hasBrowserHandler !== false) {
+    if (!this.announce('dialog', dialog)) {
       void (type === 'beforeunload' ? dialog.accept() : dialog.dismiss()).catch(() => {});
     }
   }

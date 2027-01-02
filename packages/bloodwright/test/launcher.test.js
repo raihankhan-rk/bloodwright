@@ -5,7 +5,7 @@ import fs, { access, chmod, copyFile, mkdir, mkdtemp, readdir, readFile, realpat
 import { createServer } from 'node:http';
 import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
-import { join, relative } from 'node:path';
+import { dirname, join, relative } from 'node:path';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
@@ -14,7 +14,7 @@ import { runInNewContext } from 'node:vm';
 import { chromium, devices } from 'bloodwright-core/compat';
 import { CDPClient, connectDirect, launchDirect } from 'bloodwright-core/direct';
 import { launch } from '../launch.js';
-import { browserEnvironment, discoverBrowser, launchArgs, launchBrowser, linuxGroupHasLiveProcesses, timeoutSignal } from '../launcher.js';
+import { browserEnvironment, browserPath, discoverBrowser, launchArgs, launchBrowser, linuxGroupHasLiveProcesses, timeoutSignal } from '../launcher.js';
 import { pauseStorage } from './fixtures/pause-storage.js';
 
 const executablePath = process.env.BLOODWRIGHT_TEST_CHROME;
@@ -75,7 +75,7 @@ test('discovers Blood first, supports Chromium and explicit overrides, rejects m
     await writeFile(path, '');
     await chmod(path, 0o700);
   }
-  const env = { PATH: dir, BLOODWRIGHT_BROWSER_PATH: undefined };
+  const env = { PATH: dir, BLOODWRIGHT_BROWSER_PATH: undefined, PLAYWRIGHT_BROWSERS_PATH: join(dir, 'cache') };
   assert.deepEqual(await discoverBrowser({ env }), { executablePath: blood, engine: 'blood' });
   assert.deepEqual(await discoverBrowser({ engine: 'chromium', env }), { executablePath: chrome, engine: 'chromium' });
   assert.deepEqual(await discoverBrowser({ env: { ...env, BLOODWRIGHT_BROWSER_PATH: chrome } }),
@@ -86,6 +86,46 @@ test('discovers Blood first, supports Chromium and explicit overrides, rejects m
   await assert.rejects(discoverBrowser({ env: { ...env, PATH: '' } }), /No supported browser/);
   await assert.rejects(discoverBrowser({ env: { ...env, PATH: relative(process.cwd(), dir) } }), /No supported browser/);
   await assert.rejects(discoverBrowser({ engine: 'unknown', env }), /Unknown browser engine/);
+});
+
+test('headless launches prefer the newest complete headless shell from the Playwright cache', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'bloodwright-shell-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const windows = process.platform === 'win32';
+  const platform = { linux: process.arch === 'arm64' ? 'linux-arm64' : 'linux64',
+    darwin: process.arch === 'arm64' ? 'mac-arm64' : 'mac-x64', win32: 'win64' }[process.platform];
+  const cache = join(dir, 'cache');
+  const install = async (revision, complete = true) => {
+    const root = join(cache, 'chromium_headless_shell-' + revision);
+    const path = join(root, 'chrome-headless-shell-' + platform, 'chrome-headless-shell' + (windows ? '.exe' : ''));
+    await mkdir(dirname(path), { recursive: true });
+    await writeFile(path, '', { mode: 0o700 });
+    if (complete) await writeFile(join(root, 'INSTALLATION_COMPLETE'), '');
+    return path;
+  };
+  const chrome = join(dir, windows ? 'google-chrome.exe' : 'google-chrome');
+  await writeFile(chrome, '', { mode: 0o700 });
+  const env = { PATH: dir, BLOODWRIGHT_BROWSER_PATH: undefined, PLAYWRIGHT_BROWSERS_PATH: cache };
+  const discover = async options => (await discoverBrowser({ engine: 'chromium', env, chromiumSandbox: false, ...options })).executablePath;
+  assert.equal(await discover(), chrome);
+  await install(999);
+  const shell = await install(1260);
+  await install(1300, false);
+  assert.equal(await discover(), shell);
+  assert.equal(await discover({ headless: true }), shell);
+  for (const options of [{ headless: false }, { profile: dir }, { args: ['--load-extension=/ext'] }, { executablePath: chrome },
+    { env: { ...env, BLOODWRIGHT_BROWSER_PATH: chrome } }]) assert.equal(await discover(options), chrome);
+  if (!windows) assert.equal(browserPath({ engine: 'chromium', env }), chrome);
+  const restricted = process.platform === 'linux'
+    && (await readFile('/proc/sys/kernel/apparmor_restrict_unprivileged_userns', 'utf8').catch(() => '')).trim() === '1';
+  if (restricted) {
+    assert.equal(await discover({ chromiumSandbox: undefined }), chrome);
+    assert.equal(await discover({ chromiumSandbox: undefined, args: ['--no-sandbox'] }), shell);
+  }
+  const shellOnly = { ...env, PATH: '' };
+  assert.equal(await discover({ env: shellOnly, profile: dir }), shell);
+  assert.equal(browserPath({ engine: 'chromium', env: shellOnly }), shell);
+  await assert.rejects(discover({ env: shellOnly, headless: false }), /No supported browser/);
 });
 
 test('discovers the paired native browser without using the npm launcher', async (t) => {
@@ -101,7 +141,7 @@ test('discovers the paired native browser without using the npm launcher', async
   await writeFile(join(dir, 'package.json'), '{"type":"module"}');
   await writeFile(join(wrapper, 'package.json'), '{}');
   await writeFile(join(platform, 'package.json'), '{}');
-  for (const file of ['launcher.js', 'playwright-peer.js']) {
+  for (const file of ['launcher.js', 'playwright-cache.js', 'playwright-peer.js']) {
     await copyFile(new URL('../' + file, import.meta.url), join(dir, file));
   }
   for (const file of [binary, chrome]) await writeFile(file, '', { mode: 0o700 });

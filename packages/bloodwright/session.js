@@ -545,7 +545,8 @@ export class SessionManager {
 
   async #launchBrowser({ profile, ...options }) {
     if (this.#driver === 'direct') {
-      return { browser: await launchDirectSession({ ...options, profile, [profileParent]: this.#profileDir }) };
+      // Snapshots read cross-site iframes through their own targets, which `chrome-headless-shell` creates only with this switch.
+      return { browser: await launchDirectSession({ ...options, isolateSites: true, profile, [profileParent]: this.#profileDir }) };
     }
     if (profile !== undefined) throw new Error('Profile requires the direct CDP driver');
     const playwright = loadPeer('playwright');
@@ -561,7 +562,7 @@ export class SessionManager {
 
   // Identifies launch options that would start the same browser.
   async #launchKey({ engine, executablePath, headless = true, lowMemory = true, timeout }) {
-    const browser = await discoverBrowser({ engine, executablePath });
+    const browser = await discoverBrowser({ engine, executablePath, headless });
     return JSON.stringify([browser.engine, browser.executablePath, headless, lowMemory, operationTimeout(timeout)]);
   }
 

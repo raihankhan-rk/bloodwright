@@ -21,6 +21,25 @@ export function filterProjects(projects, names) {
   return found;
 }
 
+/** Keeps Firefox and WebKit out of the CDP runner without bypassing required setup or teardown projects. */
+export function filterBrowserProjects(projects) {
+  const unsupported = ({ project: { use } }) => {
+    const browser = use.browserName === undefined ? use.defaultBrowserType : use.browserName;
+    return browser === 'firefox' || browser === 'webkit' ? browser : undefined;
+  };
+  const describe = projects => projects.map(item =>
+    (item.project.name ? JSON.stringify(item.project.name) : '(unnamed project)') + ' (' + unsupported(item) + ')').join(', ');
+  const reason = 'Bloodwright only supports Chromium/CDP browsers. Use playwright test for Firefox or WebKit.';
+  const skipped = projects.filter(unsupported);
+  const runnable = projects.filter(item => !unsupported(item));
+  if (skipped.length && !runnable.length) throw new Error('No supported projects to run: ' + describe(skipped) + '. ' + reason);
+  const closure = projectClosure(runnable);
+  const required = [...closure.keys()].filter(unsupported);
+  if (required.length) throw new Error('Selected projects require unsupported setup or teardown projects: ' + describe(required) + '. ' + reason);
+  if (skipped.length) console.warn('bloodwright test: Skipping unsupported projects: ' + describe(skipped) + '. ' + reason);
+  return { projects: runnable, closure };
+}
+
 /** Every project that must run for `projects`: a map to 'top-level', or 'dependency' for setups and teardowns. */
 export function projectClosure(projects, hasTests = () => true) {
   const closure = new Map();

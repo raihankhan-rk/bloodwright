@@ -128,6 +128,66 @@ test('use, context and launch options without an effect are rejected, or warn wh
   await assert.rejects(run(dir, 'b.spec.mjs'), /Unsupported lightweight runner fixture option: browserName/);
 });
 
+test('mixed browser projects run only Chromium projects and warn about the rest', async t => {
+  const dir = await fixture(t, {
+    'playwright.config.mjs': `
+      import { devices } from '@playwright/test';
+      export default { use: { defaultBrowserType: 'firefox' }, projects: [
+        { name: 'chromium', use: { browserName: 'chromium' } },
+        { name: 'firefox' },
+        { name: 'webkit', use: devices['Desktop Safari'] },
+        { name: 'chrome', use: { defaultBrowserType: 'chromium' } },
+      ] };
+    `,
+    'browser.spec.mjs': `
+      import assert from 'node:assert/strict';
+      import { test } from '@playwright/test';
+      test('uses Chromium', ({ browserName }, info) => {
+        assert.equal(browserName, 'chromium');
+        assert.ok(['chromium', 'chrome'].includes(info.project.name));
+      });
+    `,
+  });
+  const { stdout, stderr } = await run(dir);
+  assert.match(stdout, /2 passed, 0 failed/);
+  assert.match(stderr, /Skipping unsupported projects: "firefox" \(firefox\), "webkit" \(webkit\)\. Bloodwright only supports Chromium\/CDP browsers/);
+
+  const selected = await run(dir, '--project=chromium');
+  assert.match(selected.stdout, /1 passed, 0 failed/);
+  assert.doesNotMatch(selected.stderr, /Skipping unsupported projects/);
+});
+
+test('a selection with only unsupported browser projects fails even with --pass-with-no-tests', async t => {
+  const dir = await fixture(t, {
+    'playwright.config.mjs': `export default { projects: [
+      { name: 'chromium' },
+      { name: 'firefox', use: { browserName: 'firefox', defaultBrowserType: 'chromium' } },
+      { name: 'webkit', use: { browserName: 'webkit' } },
+    ] };`,
+    'unsupported.config.mjs': "export default { use: { browserName: 'webkit' } };",
+  });
+  for (const browser of ['firefox', 'webkit']) {
+    await assert.rejects(run(dir, '--project=' + browser, '--pass-with-no-tests'), error =>
+      error.code === 1 && error.stderr.includes('No supported projects to run: "' + browser + '" (' + browser
+        + '). Bloodwright only supports Chromium/CDP browsers.'));
+  }
+  await assert.rejects(run(dir, '--config=unsupported.config.mjs', '--pass-with-no-tests'), error =>
+    error.code === 1 && /No supported projects to run: \(unnamed project\) \(webkit\)/.test(error.stderr));
+});
+
+test('a Chromium project does not bypass a required unsupported setup', async t => {
+  const dir = await fixture(t, {
+    'playwright.config.mjs': `export default { projects: [
+      { name: 'chromium', dependencies: ['setup'] },
+      { name: 'setup', use: { browserName: 'firefox' } },
+    ] };`,
+    'browser.spec.mjs': "import { test } from '@playwright/test'; test('runs', () => {});",
+  });
+  await assert.rejects(run(dir, '--project=chromium'), error =>
+    error.code === 1 && /require unsupported setup or teardown projects: "setup" \(firefox\)/.test(error.stderr));
+  assert.match((await run(dir, '--project=chromium', '--no-deps')).stdout, /1 passed, 0 failed/);
+});
+
 test('use, context and launch options reach the browser', live, async t => {
   const dir = await fixture(t, {
     'playwright.config.mjs': `

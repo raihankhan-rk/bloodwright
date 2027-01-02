@@ -13,7 +13,7 @@ import { parseArgs } from 'node:util';
 import { processChildren } from './memory.mjs';
 
 /** @typedef {'stock' | 'direct' | 'native'} Arm */
-/** @typedef {'suite' | 'agents' | 'drivers'} Workload */
+/** @typedef {'suite' | 'agents' | 'drivers' | 'mcp'} Workload */
 /** @typedef {{ arm: Arm, chrome: string, base: string, suite: boolean, agent: number }} WorkerConfig */
 /** @typedef {{ totalPssMiB: number, nonChromePssMiB: number }} Pss */
 /** @typedef {Pss & { elapsedMs: number, chromeProcesses: number, measuredPids: number[] }} Sample */
@@ -308,8 +308,11 @@ function nodeAgent(config) {
 
 /** @param {Arm} arm @param {string} chrome @returns {StandaloneAgent} */
 function mcpAgent(arm, chrome) {
+  const stock = arm === 'stock';
   const child = spawn(arm === 'native' ? native : process.execPath,
-    arm === 'native' ? ['mcp', '--native', '--engine', 'chromium'] : [join(pkg, 'cli.js'), 'mcp', '--engine', 'chromium'], {
+    arm === 'native' ? ['mcp', '--native', '--engine', 'chromium']
+      : stock ? [join(pkg, 'node_modules/playwright/cli.js'), 'mcp', '--headless', '--isolated', '--executable-path', chrome]
+        : [join(pkg, 'cli.js'), 'mcp', '--no-native', '--engine', 'chromium'], {
       env: { ...process.env, BLOODWRIGHT_BROWSER_PATH: chrome, BLOODWRIGHT_DRIVER: 'direct' },
       stdio: ['pipe', 'pipe', 'inherit'],
     });
@@ -365,10 +368,12 @@ function mcpAgent(arm, chrome) {
       child.stdin.write('{"jsonrpc":"2.0","method":"notifications/initialized"}\n');
     }),
     async run(url, item) {
-      await tool('open', { url });
-      await tool('fill', { target: '#task', value: item });
+      await tool(stock ? 'navigate' : 'open', { url });
+      await tool(stock ? 'type' : 'fill', { target: '#task', [stock ? 'text' : 'value']: item });
       await tool('click', { target: '#add' });
-      assert((await tool('text', { target: '#summary' })).includes('3 tasks'));
+      const summary = stock ? await tool('evaluate', { function: "() => document.querySelector('#summary').textContent" })
+        : await tool('text', { target: '#summary' });
+      assert(summary.includes('3 tasks'));
       assert((await tool('snapshot', {})).includes(item), 'Task missing from MCP snapshot');
     },
     closeBrowser: () => tool('close', {}),
@@ -436,9 +441,9 @@ async function runTrial({ workload, n, arm, chrome, base, stockStart }) {
   let excludedMs = 0;
   let phaseStart = 0;
   try {
-    if (workload === 'drivers') {
+    if (workload === 'drivers' || workload === 'mcp') {
       const drivers = Array.from({ length: n }, () => {
-        const agent = arm === 'stock' ? stockDriver(chrome, stockStart) : mcpAgent(arm, chrome);
+        const agent = arm === 'stock' && workload === 'drivers' ? stockDriver(chrome, stockStart) : mcpAgent(arm, chrome);
         agents.push(agent);
         return agent;
       });
@@ -532,6 +537,8 @@ function printTables(results) {
     agents: [['wallMs', 'Wall ms'], ['totalPssMiB', 'Total PSS MiB'], ['nonChromePssMiB', 'Non-Chrome PSS MiB']],
     drivers: [['readyMs', 'Ready ms'], ['driverPssMiB', 'Driver-only PSS MiB'], ['wallMs', 'Wall ms'],
       ['totalPssMiB', 'Total PSS MiB'], ['nonChromePssMiB', 'Non-Chrome PSS MiB']],
+    mcp: [['readyMs', 'Ready ms'], ['driverPssMiB', 'Server-only PSS MiB'], ['wallMs', 'Wall ms'],
+      ['totalPssMiB', 'Total PSS MiB'], ['nonChromePssMiB', 'Non-Chrome PSS MiB']],
   };
   for (const [workload, columns] of Object.entries(fields)) {
     console.log('\n' + workload + ': medians (stock / arm ratio)');
@@ -569,9 +576,10 @@ async function main() {
   const base = 'http://127.0.0.1:' + address.port;
   const rows = [];
   /** @type {[Workload, number][]} */
-  const plan = options.smoke ? [['suite', 1], ['agents', 1], ['drivers', 1], ['drivers', 16]] : [
+  const plan = options.smoke ? [['suite', 1], ['agents', 1], ['drivers', 1], ['drivers', 16], ['mcp', 1]] : [
     ['suite', 1], ['agents', 1], ['agents', 4], ['agents', 8],
     ['drivers', 1], ['drivers', 4], ['drivers', 8], ['drivers', 16],
+    ['mcp', 1], ['mcp', 4], ['mcp', 8],
   ];
   try {
     for (const [workload, n] of plan) {

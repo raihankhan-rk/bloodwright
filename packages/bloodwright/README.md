@@ -30,7 +30,7 @@ try {
 }
 ```
 
-Omit `engine` to use Blood Browser by default. The optional npm dependency `@context-dot-dev/blood-browser` supplies its native binary on supported platforms. If Blood Browser is unavailable, headless launches use `chrome-headless-shell` from Playwright's browser cache, as Playwright does; run `npx bloodwright install` to download it. Headed launches, launches with a `profile` or an extension, machines without the shell, and Linux systems that block its sandbox (Ubuntu 23.10 and later, unless `chromiumSandbox` is `false`) use Chrome, Chromium, Edge, or Brave. `channel`, `executablePath`, and `BLOODWRIGHT_BROWSER_PATH` always win. Set `engine: 'chromium'` (CLI: `--engine chromium`) to skip Blood Browser, set `executablePath` or `BLOODWRIGHT_BROWSER_PATH` to select a binary, or pass `cdpUrl` to attach to a running browser.
+Omit `engine` to use Blood Browser by default. The optional npm dependency `@context-dot-dev/blood-browser` supplies its native binary on supported platforms. If Blood Browser is unavailable, headless launches use `chrome-headless-shell` from Playwright's browser cache, as Playwright does; run `npx bloodwright install` to download it. Headed launches, launches with a `profile` or an extension, and machines without the shell use Chrome, Chromium, Edge, or Brave. `channel`, `executablePath`, and `BLOODWRIGHT_BROWSER_PATH` always win. Set `engine: 'chromium'` (CLI: `--engine chromium`) to skip Blood Browser, set `executablePath` or `BLOODWRIGHT_BROWSER_PATH` to select a binary, or pass `cdpUrl` to attach to a running browser.
 
 `bloodwright-core/direct` remains a backward-compatible alias. For Playwright APIs, use the [optional compatibility adapter](#playwright-compatibility). The CLI and MCP use direct CDP by default and accept snapshot refs, CSS selectors, and `text=` selectors.
 
@@ -270,7 +270,7 @@ Run `npm install bloodwright-core playwright` and use `import { chromium } from 
 `chromium.launch` also accepts these options; others throw.
 
 - `channel`: run an installed `chrome`, `msedge` (and their `-beta`, `-dev`, `-canary` builds), or `chromium` (from `npx playwright install chromium`). `executablePath` takes precedence.
-- `chromiumSandbox`: `false` adds `--no-sandbox`. Unlike Playwright, the sandbox is on by default.
+- `chromiumSandbox`: `false` adds `--no-sandbox`. Unlike Playwright, the sandbox is on by default. Ubuntu 23.10 and later blocks the sandbox of browsers it does not know, so there `chrome-headless-shell` uses the sandbox helper that comes with Google Chrome, Edge, Brave, or Debian's Chromium, or the one in `CHROME_DEVEL_SANDBOX`. Without a helper, launches use the full browser.
 - `ignoreDefaultArgs`: `true` or a list of flags to drop from Bloodwright's defaults. The CDP and profile flags it needs are always kept.
 - `proxy`: `{ server, bypass, username, password }`. Credentials apply to contexts created with `browser.newContext` or `browser.newPage`, not the browser's default context.
 - `downloadsPath`: directory for downloaded files. Playwright also keeps its temporary artifacts there.

@@ -1,5 +1,6 @@
 import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
+import { shellSandbox } from './linux-sandbox.js';
 import { browserEnvironment, discoverBrowser, launchArgs, launchBrowser, operationTimeout, opensPage } from './launcher.js';
 
 const supportedOptions = new Set([
@@ -30,12 +31,13 @@ const pipeManaged = /^--(?:remote-debugging-(?:address|port)|user-data-dir|headl
 // hundreds of ES modules ~1.5x slower, so local Chromium launches go through it with Bloodwright's flags.
 function pipeOptions(executablePath, options) {
   const { headless = true, chromiumSandbox, ignoreDefaultArgs, muteAudio = false, lowMemory = true } = options;
+  const sandbox = shellSandbox(executablePath, options);
   const args = launchArgs('chromium', '', { ...options, chromiumSandbox: true, proxy: undefined })
     .filter(flag => !pipeManaged.test(flag));
   return {
     executablePath,
     headless,
-    args,
+    args: [...sandbox.args, ...args],
     // Playwright mutes headless audio and disables the back/forward cache, which Bloodwright leaves to
     // `muteAudio` and `lowMemory`.
     ignoreDefaultArgs: [
@@ -44,7 +46,7 @@ function pipeOptions(executablePath, options) {
       ...(lowMemory ? [] : ['--disable-back-forward-cache']),
     ],
     chromiumSandbox: chromiumSandbox !== false,
-    env: browserEnvironment(options.env),
+    env: browserEnvironment({ ...options.env, ...sandbox.env }),
     timeout: operationTimeout(options.timeout),
     slowMo: options.slowMo,
     proxy: options.proxy,

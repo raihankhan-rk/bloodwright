@@ -5,7 +5,8 @@ import { attachDevTools } from 'bloodwright-core/devtools';
 import { ensureDaemon, getDaemonStatus, sendDaemonRequest, startDaemonServer, stopDaemon } from 'bloodwright-core/daemon';
 import * as directAlias from 'bloodwright-core/direct';
 import { createMcpServer, startMcpServer, type McpOptions } from 'bloodwright-core/mcp';
-import { findNativeBinary, getNativePlatform, NATIVE_PLATFORMS, spawnNativeBinary } from 'bloodwright-core/native';
+import { findNativeBinary, getNativePlatform, NATIVE_PLATFORMS, spawnNativeBinary, supportsNativeBundle } from 'bloodwright-core/native';
+import { chromium as nativeChromium, type Browser as NativeBrowser, type LaunchOptions as NativeLaunchOptions } from 'bloodwright-core/native-driver';
 import { BrowserPool, reapZombieProfiles, type BrowserLeaseIds, type BrowserPoolOptions, type PoolStatus } from 'bloodwright-core/pool';
 import { defineConfig, expect as fastExpect, mergeExpects, mergeTests, request as runnerRequest, runTests, test as fastTest, type APIRequestContext, type Clock, type Page, type Response, type StorageState, type TestInfo } from 'bloodwright-core/runner';
 import { chromium as runnerChromium, devices as runnerDevices, type APIResponse, type AttachedBrowser, type DeviceDescriptor, type FrameLocator, type RouteFetchOptions, type RouteFulfillOptions } from 'bloodwright-core/runner';
@@ -112,9 +113,26 @@ export async function checkMcp(options: McpOptions, listen = false): Promise<voi
 export async function checkNative(): Promise<number | null> {
   const [platform, arch] = NATIVE_PLATFORMS[0].split('-');
   const target: string = getNativePlatform(platform, arch);
-  const binaryPath = findNativeBinary({ platform, arch });
+  const binaryPath = findNativeBinary({ platform, arch, includeBundled: supportsNativeBundle() });
   if (!target || !binaryPath) return null;
   return (await spawnNativeBinary(['--help'], { binaryPath })).code;
+}
+
+export async function checkNativeDriver(options: NativeLaunchOptions): Promise<NativeBrowser['backend']> {
+  const browser = await nativeChromium.launch(options);
+  try {
+    const context = await browser.newContext();
+    const page = await context.newPage();
+    const response = await page.goto('about:blank', { waitUntil: 'load' });
+    const status: number | undefined = response?.status();
+    const value: string = await page.evaluate(async (code: number) => String(code), status ?? 0);
+    await page.locator('input').fill(value);
+    await page.close();
+    await context.close();
+    return browser.backend;
+  } finally {
+    await browser.close();
+  }
 }
 
 export async function checkLaunchOptions(): Promise<void> {

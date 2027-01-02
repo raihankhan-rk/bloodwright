@@ -1,12 +1,11 @@
 #!/usr/bin/env node
-import { release } from 'node:os';
 import { resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { batchRequestTimeout } from './cli-timeout.js';
 import { ensureDaemon, getDaemonStatus, sendDaemonRequest, stopDaemon } from './daemon.js';
 import { operationTimeout } from './launcher.js';
 import { startMcpServer } from './mcp.js';
-import { findNativeBinary, getNativePlatform, spawnNativeBinary } from './native.js';
+import { findNativeBinary, getNativePlatform, spawnNativeBinary, supportsNativeBundle } from './native.js';
 import { actionError, isAction, SessionManager } from './session.js';
 import manifest from './package.json' with { type: 'json' };
 
@@ -31,7 +30,8 @@ const help = `Usage: bloodwright [global options] <command>
   status | sessions | close
   daemon start | stop | status
   pool status | warm [count] | reap | drain
-  mcp [--engine auto|blood|chromium] [--headed] [--cdp-url <url>] [--warm] [--native] [--profile <dir>]
+  mcp [--engine auto|blood|chromium] [--headed] [--cdp-url <url>] [--warm] [--native|--no-native] [--profile <dir>]
+       Native is the default when available and compatible with the requested flags.
   test [paths[:line[:column]]...] [--config|-c PATH] [--project NAME...] [--workers|-j N|PERCENT] [--grep|-g PATTERN] [--grep-invert|-G PATTERN] [--durations]
        [--browser NAME] [--executable-path PATH] [--headless|--headed] [--no-sandbox] [--share-browser] [--timeout MS] [--global-timeout MS]
        [--retries N] [--repeat-each N] [--max-failures N|-x] [--fail-on-flaky-tests] [--forbid-only] [--pass-with-no-tests] [--list] [--no-deps] [--reporter NAME|PATH,...] [--add-reporter NAME|PATH,...]
@@ -105,7 +105,7 @@ const commandOptions = {
   console: ['clear'],
   network: ['clear'],
   cookies: ['all', 'clear'],
-  mcp: [...browserOptions, 'warm', 'native', 'profile'],
+  mcp: [...browserOptions, 'warm', 'native', 'no-native', 'profile'],
   snapshot: ['diff', ...snapshotOptions],
   screenshot: ['full-page'],
   'run-trace start': ['include-input-values', 'no-redact'],
@@ -258,16 +258,6 @@ function humanOutput(method, result) {
 
 let errorContext;
 
-function supportsNativeBundle() {
-  if (process.platform === 'linux') {
-    const version = process.report.getReport().header.glibcVersionRuntime;
-    const [major, minor] = version?.split('.').map(Number) ?? [];
-    return major > 2 || (major === 2 && minor >= 36);
-  }
-  if (process.platform === 'darwin') return Number.parseInt(release(), 10) >= 24;
-  return true;
-}
-
 async function testCommand(args) {
   const { runSuite } = await import('./runner.js');
   const { testArguments } = await import('./cli-test.js');
@@ -324,6 +314,7 @@ async function main() {
       'no-sandbox': { type: 'boolean' },
       warm: { type: 'boolean' },
       native: { type: 'boolean' },
+      'no-native': { type: 'boolean' },
     },
   });
   if (values.help || (!positionals.length && !values.version)) {
@@ -360,11 +351,13 @@ async function main() {
   let result;
   switch (command) {
     case 'mcp': {
-      if (values.native) {
+      if (values.native && values['no-native']) throw new Error('Use either --native or --no-native, not both');
+      const unsupported = ['headed', 'cdp-url', 'session', 'timeout'].find(flag => values[flag] !== undefined);
+      const nativeAllowed = !values['no-native'] && process.env.BLOODWRIGHT_NATIVE !== '0';
+      if (nativeAllowed && values.native && unsupported) throw new Error('--' + unsupported + ' is not supported by native MCP');
+      if (nativeAllowed && !unsupported) {
         const binaryPath = findNativeBinary({ includeBundled: supportsNativeBundle() });
         if (binaryPath) {
-          const unsupported = ['headed', 'cdp-url', 'session', 'timeout'].find(flag => values[flag] !== undefined);
-          if (unsupported) throw new Error('--' + unsupported + ' is not supported by native MCP');
           const nativeArgs = ['mcp', '--native'];
           if (values.warm) nativeArgs.push('--warm');
           if (values.profile !== undefined) nativeArgs.push('--profile', values.profile);
@@ -373,10 +366,12 @@ async function main() {
           process.exitCode = code ?? (signal === 'SIGINT' ? 130 : signal === 'SIGTERM' ? 143 : 1);
           return;
         }
-        process.stderr.write(`bloodwright: native binary unavailable for ${getNativePlatform()}, falling back to Node direct-CDP MCP server\n`);
+        if (values.native) {
+          process.stderr.write(`bloodwright: native binary unavailable for ${getNativePlatform()}, falling back to Node direct-CDP MCP server\n`);
+        }
       }
       await startMcpServer({
-        sessionManager: values.native ? new SessionManager({ driver: 'direct' }) : undefined,
+        sessionManager: nativeAllowed && !unsupported ? new SessionManager({ driver: 'direct' }) : undefined,
         warm: values.warm,
         defaults: {
           defaultEngine: values.engine, defaultHeadless: values.headed ? false : undefined,

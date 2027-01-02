@@ -44,35 +44,59 @@ test('discovers override, bundled, then host checkout binaries', async t => {
   assert.equal(findNativeBinary({ ...options, env: {} }), null);
 });
 
-test('mcp --native falls back to Node MCP when the package has no binary', async t => {
+test('mcp falls back to Node when the package has no binary and warns only for --native', async t => {
   const packageDir = await fixture(t);
   for (const name of await readdir(dirname(cli))) {
     if (name.endsWith('.js') || name === 'package.json') {
       await copyFile(join(dirname(cli), name), join(packageDir, name));
     }
   }
-  const result = spawnSync(process.execPath, [join(packageDir, 'cli.js'), 'mcp', '--native'], {
-    encoding: 'utf8', timeout: 5_000, env: { ...process.env, BLOODWRIGHT_NATIVE_BIN: packageDir },
-    input: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }) + '\n',
-  });
-  assert.ifError(result.error);
-  assert.equal(result.status, 0, result.stderr);
-  assert.match(result.stderr, /native binary unavailable for .+, falling back to Node direct-CDP MCP server/);
-  assert.ok(JSON.parse(result.stdout).result.tools.some(({ name }) => name === 'browser_open'));
+  for (const args of [[], ['--native']]) {
+    const result = spawnSync(process.execPath, [join(packageDir, 'cli.js'), 'mcp', ...args], {
+      encoding: 'utf8', timeout: 5_000, env: { ...process.env, BLOODWRIGHT_NATIVE: '', BLOODWRIGHT_NATIVE_BIN: packageDir },
+      input: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }) + '\n',
+    });
+    assert.ifError(result.error);
+    assert.equal(result.status, 0, result.stderr);
+    if (args.length) assert.match(result.stderr, /native binary unavailable for .+, falling back to Node direct-CDP MCP server/);
+    else assert.equal(result.stderr, '');
+    assert.ok(JSON.parse(result.stdout).result.tools.some(({ name }) => name === 'browser_open'));
+  }
 });
 
-test('mcp --native forwards arguments and the exit code to and from the native binary', {
+test('mcp selects native by default, honors opt-outs and handles Node-only flags', {
   skip: process.platform === 'win32' && 'the native stub is a POSIX shell script',
 }, async t => {
   const binary = join(await fixture(t), 'bloodwright');
   await writeFile(binary, '#!/bin/sh\nprintf "%s\\n" "$BLOODWRIGHT_NODE_CLI" "$@"\nexit 7\n', { mode: 0o755 });
-  const args = ['mcp', '--native', '--warm', '--profile', 'path with spaces', '--engine', 'chromium'];
-  const result = spawnSync(process.execPath, [cli, ...args], {
-    encoding: 'utf8', timeout: 5_000, env: { ...process.env, BLOODWRIGHT_NATIVE_BIN: binary },
+  const run = (args, native = '') => spawnSync(process.execPath, [cli, 'mcp', ...args], {
+    encoding: 'utf8', timeout: 5_000,
+    input: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }) + '\n',
+    env: { ...process.env, BLOODWRIGHT_NATIVE_BIN: binary, BLOODWRIGHT_NATIVE: native },
   });
-  assert.ifError(result.error);
-  assert.equal(result.status, 7, result.stderr);
-  assert.deepEqual(result.stdout.trimEnd().split('\n'), [cli, ...args]);
+  const forwarded = ['--warm', '--profile', 'path with spaces', '--engine', 'chromium'];
+  for (const mode of [[], ['--native']]) {
+    const result = run([...mode, ...forwarded]);
+    assert.ifError(result.error);
+    assert.equal(result.status, 7, result.stderr);
+    assert.deepEqual(result.stdout.trimEnd().split('\n'), [cli, 'mcp', '--native', ...forwarded]);
+  }
+  for (const [args, native] of [[['--no-native']], [[], '0'], [['--native'], '0'], [['--headed']], [['--session', 'fixture']]]) {
+    const result = run(args, native);
+    assert.ifError(result.error);
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stderr, '');
+    assert.ok(JSON.parse(result.stdout).result.tools.some(({ name }) => name === 'browser_screenshot'));
+  }
+  for (const [flag, message] of [
+    ['--no-native', /Use either --native or --no-native, not both/],
+    ['--headed', /--headed is not supported by native MCP/],
+  ]) {
+    const result = run(['--native', flag]);
+    assert.ifError(result.error);
+    assert.equal(result.status, 1, result.stderr);
+    assert.match(result.stderr, message);
+  }
 });
 
 test('rejects a spawn error and removes the signal forwarding handlers', async t => {

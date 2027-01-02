@@ -40,6 +40,26 @@ browser = p.chromium.launch(engine="chromium", autoplay=True, mute_audio=True)
 
 See [audio and video](https://github.com/raihankhan-rk/bloodwright/blob/main/docs/MIGRATION.md#audio-and-video) for codec and browser limits.
 
+## Agent quickstart
+
+Use the base package (`pip install bloodwright`) with Chrome or Chromium:
+
+```python
+from bloodwright import launch_native
+
+with launch_native() as browser:
+    context = browser.new_context()
+    page = context.new_page()
+    page.goto("https://example.com")
+    print(browser.backend, page.title())
+```
+
+`launch_native()` shares one browser across isolated contexts and pages.
+It uses the native Blood driver when a compatible binary is available and
+otherwise uses Python direct CDP without requiring Playwright or Node.js.
+Pass `native=False` or set `BLOODWRIGHT_NATIVE=0` to force direct CDP.
+Page action timeouts are in milliseconds.
+
 ## Direct CDP quickstart
 
 For raw CDP without Playwright, install the base package:

@@ -108,6 +108,7 @@ priv fn spawn_chrome(executable: str, requested: Option<str>, no_sandbox: bool) 
         chrome: move chrome, pending: std.bytes.Bytes.new(), loads: Vec.new(), profile: move profile,
         persistent, capture: new_capture(), next: 0u64, tab: "", oopifs: Vec.new(), deadline: 0u64,
         dispatched: false, url: "about:blank", frame: "", same_document: false, driver_response: .None,
+        driver: DriverState { contexts: Vec.new(), pages: Vec.new() },
     })
 }
 
@@ -316,9 +317,9 @@ priv fn stitch_oopif(mut browser: Browser, mut nodes: Vec<Node>, frame: Oopif) -
 }
 
 priv fn snapshot_nodes(mut server: Server, mut browser: Browser) -> Result<Vec<Node>, str> needs { std.sys.Clock } {
-    if server.plain_snapshot && browser.oopifs.len() == 0u64 {
+    if server.plain_snapshot && !page_has_oopifs(browser) {
         let fast = plain_html_nodes(mut browser)?
-        if browser.oopifs.len() == 0u64 {
+        if !page_has_oopifs(browser) {
             if (move fast) is .Some(nodes) { return .Ok(move nodes) }
             server.plain_snapshot = false
         }
@@ -326,6 +327,7 @@ priv fn snapshot_nodes(mut server: Server, mut browser: Browser) -> Result<Vec<N
     let nodes = ax_nodes(mut browser, "")?
     let frames = browser.oopifs.clone()
     for frame in frames {
+        if frame.page_session != browser.tab { continue }
         if stitch_oopif(mut browser, mut nodes, frame) is .Err(error) && has_oopif(browser, frame.session_id) {
             return .Err(error.clone())
         }
@@ -1398,7 +1400,6 @@ priv fn serve_protocol(warm: bool, default_engine: str, default_profile: Option<
     needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock, std.sys.Stdio, std.sys.Poll }
 {
     let server = new_server(warm, default_engine, default_profile)
-    let state = DriverState { context: "", target: "" }
     if warm { start_standby(mut server) }
     let input = std.bytes.Bytes.new()
     let discarding = false
@@ -1427,7 +1428,7 @@ priv fn serve_protocol(warm: bool, default_engine: str, default_profile: Option<
             } else {
                 let line = (std.bytes.to_str(input.view_of()[from..i]) ?? "").trim().clone()
                 if line != "" {
-                    send_reply(if driver { driver_reply(mut server, mut state, line) } else { answer_line(mut server, line) })
+                    send_reply(if driver { driver_reply(mut server, line) } else { answer_line(mut server, line) })
                 }
             }
         }

@@ -927,6 +927,7 @@ Tracing.stopHar
 UseOption.acceptDownloads
 UseOption.actionTimeout
 UseOption.baseURL
+UseOption.browserName
 UseOption.bypassCSP
 UseOption.channel
 UseOption.clientCertificates

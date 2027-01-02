@@ -44,6 +44,8 @@ curl --fail --silent --show-error --location --retry 3 -o "$toolchain/SHA256SUMS
 mkdir -p "$(dirname -- "$output")"
 cd "$root/driver"
 export BLOOD_CPU=${BLOOD_CPU:-generic}
+# Packed relative relocations make glibc older than 2.36 refuse the binary.
+export BLOOD_NO_RELR=1
 "$toolchain/blood" check
 "$toolchain/blood" test
 "$toolchain/blood" build --opt 3 -o "$output"
